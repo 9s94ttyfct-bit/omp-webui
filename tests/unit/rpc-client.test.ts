@@ -333,4 +333,27 @@ function handle(cmd) {
 			process.off("unhandledRejection", record);
 		}
 	});
+
+	test("whenExited resolves only after onExit has run and isExited is true", async () => {
+		let exitedCallbackRan = false;
+		const bin = fakeOmp(`${SERVER_PRELUDE}
+function handle(cmd) {
+  if (cmd.type === "negotiate_protocol") out({ id: cmd.id, type: "response", command: cmd.type, success: true });
+  if (cmd.type === "die") process.exit(0);
+}`);
+		const c = new RpcClient({
+			bin,
+			args: [],
+			cwd: tmpdir(),
+			onFrame: () => {},
+			onExit: () => {
+				exitedCallbackRan = true;
+			},
+		});
+		await c.ready;
+		void c.call({ type: "die" }).catch(() => {});
+		await c.whenExited;
+		expect(c.isExited).toBe(true);
+		expect(exitedCallbackRan).toBe(true);
+	});
 });

@@ -198,6 +198,7 @@ export class RpcClient {
 	readonly started: Promise<void>;
 	private resolveReady: () => void;
 	private rejectReady: (e: Error) => void;
+	private readonly settled: Promise<unknown>;
 	/** Request ids start with this: a client that took over a running omp must not mistake its predecessor's late answers for its own. */
 	private readonly idPrefix: string;
 
@@ -248,7 +249,7 @@ export class RpcClient {
 			console.error(`omp-webui: reading omp's ${what} stopped: ${e instanceof Error ? e.message : String(e)}`);
 		void this.readStdout().catch(reading("output"));
 		const stderrDone = this.readStderr().catch(reading("error output"));
-		void this.proc.exited.then(async (code) => {
+		this.settled = this.proc.exited.then(async (code) => {
 			// Let the stderr reader drain so the error can say why omp stopped: until the pipe ends, which it does with the
 			// process unless something omp started still holds it. 250 ms could be overtaken on a loaded machine, and the reason
 			// came out empty; the cap is for that held pipe only.
@@ -265,6 +266,7 @@ export class RpcClient {
 			this.pending.clear();
 			this.rejectReady(err);
 			opts.onExit(signal ? null : code, this.stderrBuf, signal);
+			return code;
 		});
 	}
 
@@ -298,9 +300,9 @@ export class RpcClient {
 		return this.proc.exitCode === null && this.proc.signalCode === null;
 	}
 
-	/** Resolves once the omp process has exited. */
+	/** Resolves once the omp process has exited, stderr has drained, and `onExit` has run. */
 	get whenExited(): Promise<unknown> {
-		return this.proc.exited;
+		return this.settled;
 	}
 
 	get stderr(): string {

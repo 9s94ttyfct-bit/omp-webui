@@ -285,8 +285,8 @@ function withWithdrawn(r: RpcResponse, held: HeldPrompt[]): RpcResponse {
 
 /** After SIGTERM: how long omp, and what it started, get to end before they are killed. */
 const STOP_TERM_MS = 1500;
-/** After SIGKILL: how long the exit is waited for. */
-const STOP_KILL_MS = 2000;
+/** After SIGKILL: how long the exit and its stderr drain / exit callback are waited for. */
+const STOP_KILL_MS = 2500;
 /** Between two rounds of what Stop sends again while omp has not ended the turn. */
 const STOP_NUDGE_MS = 1000;
 /** How often Stop looks at whether the turn is over. */
