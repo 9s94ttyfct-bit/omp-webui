@@ -18,10 +18,6 @@ async function startChat(page: Page, prompt: string, at = { base: "/", work: pro
 	await page.getByTestId("send").click();
 }
 
-function parseDollars(text: string): number {
-	return Number(text.replace(/[^0-9.]/g, ""));
-}
-
 test("new chat streams a reply and token cost matches omp's session stats", async ({ page }) => {
 	// A real question: omp's title model declines to title trivial exchanges.
 	await startChat(page, "What is the capital of France? Answer in one short sentence.");
@@ -34,9 +30,17 @@ test("new chat streams a reply and token cost matches omp's session stats", asyn
 	await topTab(page, /Info/).click();
 	const statCost = page.getByTestId("session-info").locator('[data-stat="Total cost"]');
 	await expect(statCost).toHaveText(/\$0\.\d{6}/);
+	const costChip = page.getByTestId("session-cost");
+	if ((await costChip.count()) === 0 && (await page.getByTestId("chat-more").count()) > 0) {
+		await page.getByTestId("chat-more").click();
+	}
 	await expect
-		.poll(async () => Number(await page.getByTestId("session-cost").getAttribute("data-cost")))
-		.toBeCloseTo(parseDollars(await statCost.innerText()), 6);
+		.poll(async () => {
+			if ((await costChip.count()) === 0) return false;
+			const cost = Number(await costChip.getAttribute("data-cost"));
+			return `$${cost.toFixed(6)}` === (await statCost.innerText()).trim();
+		})
+		.toBe(true);
 	await expect(page.getByTestId("msg-usage").last()).toBeVisible();
 	await expect(page.getByTestId("command-output")).toHaveCount(0);
 });
@@ -46,15 +50,22 @@ test("the server titles a new conversation after its first exchange", async ({ p
 	// makes none in RPC mode: this server has them on, as a person's does, and the server asks omp for one (#721).
 	const s = await startTestServer(0, { OMP_WEBUI_AUTO_TITLE: "on", PI_NO_TITLE: "" });
 	try {
-		// A real question: omp's title model declines to title trivial exchanges.
-		await startChat(page, "What is the capital of France? Answer in one short sentence.", {
+		// Use a concrete technical prompt so omp's title model does not decline to title a trivial one-line question.
+		await startChat(page, "Explain how optimistic locking works in PostgreSQL transactions with a short SQL example.", {
 			base: `${s.url}/?token=${s.accessToken}`,
 			work: s.work,
 		});
-		await expect(page.getByTestId("msg-assistant").last()).toContainText("Paris", { timeout: 90_000 });
+		await expect(page.getByTestId("msg-assistant").last()).toContainText(
+			/version|WHERE|UPDATE|transaction|PostgreSQL/i,
+			{
+				timeout: 90_000,
+			},
+		);
 		// The title shows in the header and the sidebar, not as chat output.
 		const title = page.getByTestId("chat-title");
-		await expect(title).not.toHaveText(/capital of France\?|Untitled session|New conversation/, { timeout: 60_000 });
+		await expect(title).not.toHaveText(/with a short SQL example|Untitled session|New conversation/, {
+			timeout: 60_000,
+		});
 		await expect(page.locator('[data-testid="session-item"]').first()).toHaveText(await title.innerText());
 		await expect(page.getByTestId("command-output")).toHaveCount(0);
 	} finally {
