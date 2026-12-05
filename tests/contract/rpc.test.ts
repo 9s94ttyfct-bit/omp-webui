@@ -104,9 +104,16 @@ describe("sessions", () => {
 		expect(r.cancelled).toBe(false);
 		expect(r.text).toBe("And what about quokka mode?");
 		const after = await c.call<{ sessionFile?: string }>({ type: "get_state" });
-		const { entries, leafId } = await c.call<{ entries: { id: string }[]; leafId: string }>({ type: "get_entries" });
-		expect(leafId).toBe("f0000003");
-		expect(entries.map((e) => e.id)).toEqual(["f0000001", "f0000002", "f0000003"]);
+		const { entries, leafId } = await c.call<{
+			entries: { id: string; parentId?: string | null; type?: string; customType?: string }[];
+			leafId: string;
+		}>({ type: "get_entries" });
+		// omp 19.4+ appends a `session_activation` custom entry on resume/branch.
+		const chatEntries = entries.filter((e) => !(e.type === "custom" && e.customType === "session_activation"));
+		expect(chatEntries.map((e) => e.id)).toEqual(["f0000001", "f0000002", "f0000003"]);
+		const leaf = entries.find((e) => e.id === leafId);
+		const logicalLeaf = leaf?.type === "custom" && leaf.customType === "session_activation" ? leaf.parentId : leafId;
+		expect(logicalLeaf).toBe("f0000003");
 		if (after.sessionFile && after.sessionFile !== before.sessionFile) {
 			// The branch file materializes lazily; when written, its header names the parent.
 			try {
@@ -135,8 +142,13 @@ describe("sessions", () => {
 		expect(r.cancelled).toBe(false);
 		const after = await c.call<{ sessionFile: string }>({ type: "get_state" });
 		expect(after.sessionFile).not.toBe(before.sessionFile);
-		const { leafId } = await c.call<{ leafId: string }>({ type: "get_entries" });
-		expect(leafId).toBe("f0000003");
+		const { entries, leafId } = await c.call<{
+			entries: { id: string; parentId?: string | null; type?: string; customType?: string }[];
+			leafId: string;
+		}>({ type: "get_entries" });
+		const leaf = entries.find((e) => e.id === leafId);
+		const logicalLeaf = leaf?.type === "custom" && leaf.customType === "session_activation" ? leaf.parentId : leafId;
+		expect(logicalLeaf).toBe("f0000003");
 		c.close();
 	}, 60_000);
 

@@ -366,7 +366,8 @@ jobs:
       # are compiled with the same Bun.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.4
+          bun-version: 1.4.5
+          no-cache: true
       # The launcher is compiled for the processor the Bun that builds and tests it runs on: an x64 Bun emulated on Arm
       # would build and test the wrong program.
       - run: bun -e 'if (process.arch !== "${{ matrix.arch }}") throw new Error("this Bun is " + process.arch)'

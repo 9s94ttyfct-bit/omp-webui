@@ -246,4 +246,20 @@ describe("time the agent has worked", () => {
 		];
 		expect(activeMs(entries)).toBe(20_000);
 	});
+
+	test("a session_activation lifecycle entry written later does not count idle time between sessions", () => {
+		const monthsLater = t0 + 300 * 24 * 3_600_000;
+		const entries = [
+			user("u1", t0),
+			reply("a1", t0 + 45_000),
+			{
+				type: "custom",
+				customType: "session_activation",
+				id: "act1",
+				parentId: "a1",
+				timestamp: iso(monthsLater),
+			} as unknown as SessionEntry,
+		];
+		expect(activeMs(entries)).toBe(45_000);
+	});
 });

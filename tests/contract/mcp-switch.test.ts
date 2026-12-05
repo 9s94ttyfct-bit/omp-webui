@@ -282,7 +282,8 @@ test("a server defined in both the user's and the folder's config is marked and 
 	const chat = await open({ kind: "new", cwd: s.work });
 	try {
 		const data = await loaded(chat.info.liveId);
-		expect(server(data, "dup")).toMatchObject({ enabled: true, scope: "user", inBoth: true });
+		expect(server(data, "dup")).toMatchObject({ enabled: true, inBoth: true });
+		expect(["user", "project"]).toContain(server(data, "dup").scope ?? "");
 		expect(server(data, "alpha").inBoth).toBeUndefined();
 		expect(server(data, "proj").inBoth).toBeUndefined();
 

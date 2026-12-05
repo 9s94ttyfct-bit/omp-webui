@@ -61,7 +61,17 @@ export async function measureContext(o: MeasureOptions): Promise<ContextBreakdow
 	const wanted = o.servers.map(mountPrefix);
 	const mounted = new Set<string>();
 	let lastActivity = Date.now();
+	let toolsOut = "";
+	let collectingContext = false;
 	let output = "";
+	const markMounted = (text: string) => {
+		for (const prefix of wanted) {
+			if (text.includes(prefix) && !mounted.has(prefix)) {
+				mounted.add(prefix);
+				lastActivity = Date.now();
+			}
+		}
+	};
 	const client = new RpcClient({
 		bin: o.bin,
 		args: ["--no-session", ...o.args],
@@ -71,9 +81,15 @@ export async function measureContext(o: MeasureOptions): Promise<ContextBreakdow
 			// omp announces the MCP tools it mounts as they register: `xd://: mounted mcp__rea_open_binary, …`.
 			if (f.type === "notice" && typeof f.message === "string") {
 				lastActivity = Date.now();
-				for (const prefix of wanted) if (f.message.includes(prefix)) mounted.add(prefix);
+				markMounted(f.message);
 			}
-			if (f.type === "command_output" && typeof f.text === "string") output += `${f.text}\n`;
+			if (f.type === "command_output" && typeof f.text === "string") {
+				if (collectingContext) output += `${f.text}\n`;
+				else {
+					toolsOut += `${f.text}\n`;
+					markMounted(f.text);
+				}
+			}
 		},
 		onExit: () => {},
 	});
@@ -82,8 +98,15 @@ export async function measureContext(o: MeasureOptions): Promise<ContextBreakdow
 	try {
 		await within(client.ready, START_MS, "omp did not start in time");
 		lastActivity = Date.now();
+		let nextToolsPoll = Date.now();
 		const deadline = Date.now() + BUDGET_MS;
 		for (;;) {
+			if (mounted.size < wanted.length && Date.now() >= nextToolsPoll) {
+				toolsOut = "";
+				await client.call({ type: "prompt", message: "/tools" }, 10_000).catch(() => {});
+				markMounted(toolsOut);
+				nextToolsPoll = Date.now() + 500;
+			}
 			const quiet = Date.now() - lastActivity;
 			if (mounted.size >= wanted.length ? quiet >= QUIET_MS : quiet >= SILENCE_MS) break;
 			if (Date.now() >= deadline) break;
@@ -91,6 +114,7 @@ export async function measureContext(o: MeasureOptions): Promise<ContextBreakdow
 			await Bun.sleep(100);
 		}
 		const incomplete = mounted.size < wanted.length;
+		collectingContext = true;
 		await client.call({ type: "prompt", message: "/context" }, 30_000);
 		// The reply to the prompt and the text it printed are separate frames.
 		const printed = Date.now() + 5000;

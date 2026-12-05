@@ -304,7 +304,10 @@ test("the process that answers is the conversation's own command line on a copy,
 		expectMode(forkDir(), 0o700);
 		expectMode(run, 0o700);
 		// Everything under it, what omp wrote there as well as the copies: no group or other bits anywhere.
-		await pollUntil(() => existsSync(join(run, "session")), "omp to checkpoint the question");
+		await pollUntil(
+			() => readdirSync(run).some((f) => f === "session" || (f.endsWith(".jsonl") && f !== "session.jsonl")),
+			"omp to checkpoint the question",
+		);
 		expect(reachableBy(forkDir())).toEqual([]);
 		expect(readdirSync(run)).toContain("session.jsonl");
 

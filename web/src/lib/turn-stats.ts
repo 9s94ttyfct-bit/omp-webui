@@ -273,6 +273,7 @@ function stepClock(clock: ActiveClock, entries: readonly SessionEntry[], from: n
 	let { total, start, end } = clock;
 	for (let i = from; i < entries.length; i++) {
 		const e = entries[i];
+		if (e.type === "custom" && (e as { customType?: unknown }).customType === "session_activation") continue;
 		const m = messageOf(e);
 		const at = Date.parse(e.timestamp);
 		if (m && (isPrompt(m) || isUserCommand(m))) {

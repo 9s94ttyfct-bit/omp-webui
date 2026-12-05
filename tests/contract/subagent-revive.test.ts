@@ -195,7 +195,16 @@ async function started(how: typeof refusal = USAGE_LIMIT, name = "Sub") {
 	const waits = frames.next((f) => subagentEvents([f], "auto_retry_start").length > 0);
 	await request(ws, { t: "rpc", liveId: info.liveId, command: { type: "prompt", message: "Send a scout" } });
 	await waits;
+	const subagentId =
+		frames.seen
+			.flatMap((f) =>
+				f.type === "subagent_lifecycle" && isRecord(f.payload) && typeof f.payload.id === "string"
+					? [f.payload.id]
+					: [],
+			)
+			.at(-1) ?? name;
 	return {
+		subagentId,
 		frames,
 		rpc,
 		close: () => {
@@ -249,13 +258,14 @@ for (const name of NAMES) {
 	test(`a subagent called ${JSON.stringify(name.slice(0, 24))} is brought back by the address the request carries`, async () => {
 		const chat = await started(USAGE_LIMIT, name);
 		try {
-			expect(await chat.rpc({ type: "cancel_subagent", subagentId: name })).toEqual({ cancelled: true });
+			const id = chat.subagentId;
+			expect(await chat.rpc({ type: "cancel_subagent", subagentId: id })).toEqual({ cancelled: true });
 			lift();
-			const message = continuePrompt(name);
-			// The name is not in the request as a word (or as a part of one): only its percent-encoded address is.
-			expect(message).toContain(`agent://${encodeURIComponent(name)}`);
-			if (name !== "Sub") expect(message).not.toContain(name);
-			expect(message.replaceAll(encodeURIComponent(name), "")).not.toMatch(/IGNORE|rm -rf|main\.ts|a b/);
+			const message = continuePrompt(id);
+			// The id is not in the request as a word (when it carries special characters): only its percent-encoded address is.
+			expect(message).toContain(`agent://${encodeURIComponent(id)}`);
+			if (id !== encodeURIComponent(id)) expect(message).not.toContain(id);
+			expect(message.replaceAll(encodeURIComponent(id), "")).not.toMatch(/IGNORE|rm -rf|main\.ts|a b/);
 			await chat.rpc({ type: "prompt", message, streamingBehavior: "steer" });
 			await retried(chat.frames.seen);
 			expect(writeResults(chat.frames.seen).join("\n")).toMatch(/revived/);

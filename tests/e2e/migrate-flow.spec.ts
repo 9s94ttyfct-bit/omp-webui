@@ -101,6 +101,12 @@ for (const [lang, theme] of [
 				"providers:\n  local:\n    apiKey: sk-test-0123456789abcdefghijklmnop\n",
 			);
 			const logins = new DatabaseSync(join(old.agentDir, "agent.db"));
+			logins.exec(
+				"CREATE TABLE IF NOT EXISTS auth_schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);" +
+					"CREATE TABLE IF NOT EXISTS auth_change_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL);" +
+					"CREATE TABLE IF NOT EXISTS auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, credential_type TEXT NOT NULL, data TEXT NOT NULL, disabled_cause TEXT DEFAULT NULL, identity_key TEXT DEFAULT NULL, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);" +
+					"INSERT OR IGNORE INTO auth_schema_version VALUES (1, 8); INSERT OR IGNORE INTO auth_change_revision VALUES (1, 0);",
+			);
 			// One login, whatever the fixtures put there.
 			logins.exec("DELETE FROM auth_credentials");
 			logins
@@ -219,6 +225,12 @@ for (const [lang, theme] of [
 				"providers:\n  local:\n    apiKey: sk-test-0123456789abcdefghijklmnop\n",
 			);
 			const logins = new DatabaseSync(join(old.agentDir, "agent.db"));
+			logins.exec(
+				"CREATE TABLE IF NOT EXISTS auth_schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);" +
+					"CREATE TABLE IF NOT EXISTS auth_change_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL);" +
+					"CREATE TABLE IF NOT EXISTS auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, credential_type TEXT NOT NULL, data TEXT NOT NULL, disabled_cause TEXT DEFAULT NULL, identity_key TEXT DEFAULT NULL, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);" +
+					"INSERT OR IGNORE INTO auth_schema_version VALUES (1, 8); INSERT OR IGNORE INTO auth_change_revision VALUES (1, 0);",
+			);
 			logins.exec("DELETE FROM auth_credentials");
 			logins
 				.prepare(

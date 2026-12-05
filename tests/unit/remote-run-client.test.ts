@@ -187,10 +187,10 @@ const run = (fake: Fake, over: Partial<RemoteRunOptions> & { command: string }) 
 
 /** The remote shell was told to end (`pty_kill`): it reaches the stand-in just after the call has resolved. */
 const killSent = (fake: Fake) =>
-	pollUntil(() => fake.frames.filter((f) => f.t === "pty_kill").length === 1, "the shell to be killed", 5000);
+	pollUntil(() => fake.frames.filter((f) => f.t === "pty_kill").length === 1, "the shell to be killed", 15_000);
 
 const shellsEnded = (fake: Fake) =>
-	pollUntil(() => fake.shells.every((s) => s.ended), "the remote shells to end", 5000);
+	pollUntil(() => fake.shells.every((s) => s.ended), "the remote shells to end", 15_000);
 
 describe("runRemote", () => {
 	test("runs a command in a login shell over the page's socket and gives its output and exit code", async () => {

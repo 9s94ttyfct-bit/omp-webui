@@ -187,6 +187,7 @@ function lineStamp(line: string): number {
  * agent's behalf), so every one begins a turn; any other entry moves the turn's end on to its time.
  */
 export function foldUsageLine(fold: UsageFold, line: string): void {
+	if (line.includes('"customType":"session_activation"') || line.includes('"customType": "session_activation"')) return;
 	const mentionsUsage = line.includes('"usage"') || line.includes('"stopReason"');
 	const mayPrompt = line.includes('"role":"user"');
 	if (fold.sawHeader && !mentionsUsage && !mayPrompt) {
@@ -202,6 +203,7 @@ export function foldUsageLine(fold: UsageFold, line: string): void {
 		return; // a line the writer has not finished
 	}
 	if (!obj || typeof obj !== "object") return;
+	if (obj.type === "custom" && obj.customType === "session_activation") return;
 	if (!fold.sawHeader && obj.type === "session") {
 		fold.sawHeader = true;
 		const at = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : Number.NaN;

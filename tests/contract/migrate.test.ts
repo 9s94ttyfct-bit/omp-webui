@@ -70,6 +70,12 @@ beforeAll(async () => {
 	);
 	writeFileSync(join(a.agentDir, "secrets.yml"), `- type: plain\n  content: ${SECRETS.secretsYml}\n`);
 	const auth = new Database(join(a.agentDir, "agent.db"));
+	auth.exec(
+		"CREATE TABLE IF NOT EXISTS auth_schema_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);" +
+			"CREATE TABLE IF NOT EXISTS auth_change_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL);" +
+			"CREATE TABLE IF NOT EXISTS auth_credentials (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, credential_type TEXT NOT NULL, data TEXT NOT NULL, disabled_cause TEXT DEFAULT NULL, identity_key TEXT DEFAULT NULL, created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);" +
+			"INSERT OR IGNORE INTO auth_schema_version VALUES (1, 8); INSERT OR IGNORE INTO auth_change_revision VALUES (1, 0);",
+	);
 	auth.run(
 		"INSERT INTO auth_credentials (provider, credential_type, data, identity_key) VALUES ('anthropic', 'oauth', ?, 'acct-1')",
 		[JSON.stringify({ refresh: SECRETS.oauth })],
@@ -189,11 +195,14 @@ describe("the page of the new machine", () => {
 		// What is a login is not here.
 		expect(readFileSync(join(b.agentDir, "models.yml"), "utf8")).toContain('apiKey: ""');
 		expect(existsSync(join(b.agentDir, "secrets.yml"))).toBe(false);
-		expect(
-			new Database(join(b.agentDir, "agent.db"), { readonly: true })
-				.query("SELECT COUNT(*) AS n FROM auth_credentials")
-				.get(),
-		).toEqual({ n: 0 });
+		const checkDb = new Database(join(b.agentDir, "agent.db"), { readonly: true });
+		const hasAuthTable = checkDb
+			.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'auth_credentials'")
+			.get();
+		expect(hasAuthTable ? checkDb.query("SELECT COUNT(*) AS n FROM auth_credentials").get() : { n: 0 }).toEqual({
+			n: 0,
+		});
+		checkDb.close();
 	});
 
 	test("the running server shows it at once: the conversation, the preferences, the favourites", async () => {

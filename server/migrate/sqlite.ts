@@ -58,7 +58,12 @@ export function authSnapshot(src: string, dest: string): { credentials: number; 
 	const db = new Database(dest);
 	try {
 		db.exec("PRAGMA recursive_triggers = OFF");
-		for (const t of tablesOf(db)) if (!CREDENTIAL_TABLES.includes(t)) db.exec(`DELETE FROM ${ident(t)}`);
+		const tables = tablesOf(db);
+		for (const t of tables) if (!CREDENTIAL_TABLES.includes(t)) db.exec(`DELETE FROM ${ident(t)}`);
+		if (!tables.includes("auth_credentials")) {
+			db.exec("VACUUM");
+			return { credentials: 0, providers: [] };
+		}
 		const providers = db
 			.query<{ provider: string }, []>("SELECT DISTINCT provider FROM auth_credentials")
 			.all()
@@ -124,9 +129,39 @@ export function restoreAuth(dest: string, snapshot: string, mode: "merge" | "rep
 	try {
 		db.exec("PRAGMA busy_timeout = 5000");
 		const names = tablesOf(db);
-		if (!names.includes("auth_credentials") || !names.includes("auth_schema_version")) return { skipped: "absent" };
-		if (sourceVersion > authVersion(db)) return { skipped: "omp-older" };
+		if (names.includes("auth_schema_version") && sourceVersion > authVersion(db)) return { skipped: "omp-older" };
 		db.exec(`ATTACH DATABASE ${quote(snapshot)} AS archive`);
+		if (!names.includes("auth_credentials") || !names.includes("auth_schema_version")) {
+			// omp 19.4+ creates credential tables lazily on first login; bootstrap missing auth schema from the snapshot.
+			const ddls = db
+				.query<{ type: string; name: string; sql: string | null }, []>(
+					"SELECT type, name, sql FROM archive.sqlite_master WHERE sql IS NOT NULL AND (name IN ('auth_credentials', 'auth_schema_version', 'auth_change_revision') OR tbl_name IN ('auth_credentials', 'auth_schema_version', 'auth_change_revision'))",
+				)
+				.all();
+			for (const row of ddls) {
+				if (row.type === "table" && names.includes(row.name)) continue;
+				if (row.sql) {
+					try {
+						db.exec(row.sql);
+					} catch {
+						// Ignore already-created index/trigger.
+					}
+				}
+			}
+			const afterTables = tablesOf(db);
+			if (
+				afterTables.includes("auth_schema_version") &&
+				count(db, "SELECT COUNT(*) AS n FROM auth_schema_version") === 0
+			) {
+				db.exec("INSERT INTO auth_schema_version SELECT * FROM archive.auth_schema_version");
+			}
+			if (
+				afterTables.includes("auth_change_revision") &&
+				count(db, "SELECT COUNT(*) AS n FROM auth_change_revision") === 0
+			) {
+				db.exec("INSERT INTO auth_change_revision SELECT * FROM archive.auth_change_revision");
+			}
+		}
 		const dstCols = columnsOf(db, "auth_credentials");
 		const cols = columnsOf(db, "auth_credentials", "archive").filter((c) => c !== "id" && dstCols.includes(c));
 		const same =

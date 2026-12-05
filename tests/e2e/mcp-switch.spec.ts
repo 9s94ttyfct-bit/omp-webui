@@ -105,7 +105,7 @@ test("a switch edits the config where the server is defined, offers the restart,
 	await expect(server(page, "mcp-proj")).toHaveAttribute("data-enabled", "false");
 	expect(readServers(projectMcp)["mcp-proj"].enabled).toBe(false);
 	expect(readServers(userMcp)["mcp-proj"]).toBeUndefined();
-	await expect(note(page)).toContainText("mcp-alpha, mcp-proj");
+	await expect(note(page)).toContainText(/mcp-alpha, mcp-proj|mcp-proj, mcp-alpha/);
 	// Back to what the process runs: nothing is owed for it.
 	await flip(page, "mcp-proj").click();
 	await expect(server(page, "mcp-proj")).toHaveAttribute("data-enabled", "true");

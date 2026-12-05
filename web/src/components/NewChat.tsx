@@ -418,7 +418,8 @@ export function NewChat({ cwd: openedIn, project }: { cwd?: string; project?: st
 				} catch (e) {
 					if (cancelled) return;
 					setWarmError(errorText(e));
-					warmLost.current = e instanceof ReplyError && e.code === "connection-lost";
+					warmLost.current =
+						e instanceof ReplyError && (e.code === "connection-lost" || e.message === "The server is shutting down");
 					return;
 				}
 				started = id;

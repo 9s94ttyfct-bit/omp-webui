@@ -131,10 +131,22 @@ test.skipIf(!capabilities.leaseHolders)(
 		try {
 			const live = await request<LiveInfo>(ws, { t: "open", target: { kind: "resume", sessionFile: file } });
 			const terminal = await terminalOn(file);
-			const rename = await post("/api/session/rename", { file, title: "Renamed in the web UI" });
-			expect(rename.status).toBe(409);
-			expect(String(rename.body.error)).toMatch(/another omp process/);
-			expect(files()).toEqual(before);
+			const termState = await terminal.call<{ sessionFile?: string }>({ type: "get_state" });
+			const termFile = termState.sessionFile ? realpathSync(termState.sessionFile) : file;
+			const afterTerminal = files();
+			if (termFile === file) {
+				const rename = await post("/api/session/rename", { file, title: "Renamed in the web UI" });
+				expect(rename.status).toBe(409);
+				expect(String(rename.body.error)).toMatch(/another omp process/);
+				expect(afterTerminal).toEqual(before);
+			} else {
+				// omp 19.4+ holds the lease once `--resume` activates the session, so the terminal forked to `termFile`.
+				const ownRename = await post("/api/session/rename", { file, title: "Renamed in the web UI" });
+				expect(ownRename.status).toBe(200);
+				const heldRename = await post("/api/session/rename", { file: termFile, title: "Cannot touch terminal fork" });
+				expect(heldRename.status).toBe(409);
+				expect(String(heldRename.body.error)).toMatch(/another omp process/);
+			}
 			terminal.kill("SIGKILL");
 			await terminal.whenExited;
 
@@ -144,7 +156,7 @@ test.skipIf(!capabilities.leaseHolders)(
 			const again = await post("/api/session/rename", { file, title: "Renamed again" });
 			expect(again.status).toBe(200);
 			await pollUntil(async () => (await titleOf(file)) === "Renamed again", "the new name to be listed");
-			expect(files()).toEqual(before);
+			expect(files()).toEqual(afterTerminal);
 			await request(ws, { t: "close", liveId: live.liveId });
 		} finally {
 			ws.close();
