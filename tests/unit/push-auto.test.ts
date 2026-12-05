@@ -160,11 +160,30 @@ describe("PWA push auto-renewal & banner flags", () => {
 		expect(subscribes).toBe(0);
 	});
 
-	test("automatically subscribes when granted, not opted out, and missing on server", async () => {
+	test("automatically subscribes when granted in standalone mode, not opted out, and missing local ref", async () => {
 		expect(await autoRenewPush()).toBe(true);
 		expect(subscribes).toBe(1);
 		expect(fetchPosts.some((p) => p.url.includes("/api/push/subscribe"))).toBe(true);
 		expect(storageMap.get(PUSH_DEVICE_KEY)).toContain("dev-1");
+	});
+
+	test("honors remote revocation when local ref is missing on server", async () => {
+		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d1", id: "dev-revoked" }));
+		serverDevices = [];
+		let unsubscribed = false;
+		existingSub = {
+			options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer },
+			toJSON: () => ({ endpoint: "https://push.example/sub", keys: { p256dh: "a", auth: "b" } }),
+			unsubscribe: async () => {
+				unsubscribed = true;
+				return true;
+			},
+		};
+		expect(await autoRenewPush()).toBe(false);
+		expect(subscribes).toBe(0);
+		expect(unsubscribed).toBe(true);
+		expect(storageMap.get(PUSH_DEVICE_KEY)).toBeUndefined();
+		expect(isPushOptedOut()).toBe(true);
 	});
 
 	test("does not re-subscribe when device and VAPID key already match", async () => {

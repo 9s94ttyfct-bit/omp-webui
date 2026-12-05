@@ -66,6 +66,7 @@ async function openRig(
 			baseURL: use.e2eServer.url,
 			storageState: use.workerStorageState,
 			locale: "en-US",
+			serviceWorkers: "block",
 		});
 		page = await context.newPage();
 		close = () => browser.close();

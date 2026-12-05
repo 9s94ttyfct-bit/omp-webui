@@ -24,6 +24,7 @@ export default defineConfig({
 		channel: process.env.PLAYWRIGHT_CHANNEL ?? "chrome",
 		viewport: { width: 1400, height: 900 },
 		locale: "en-US",
+		serviceWorkers: "block",
 		trace: "retain-on-failure",
 		screenshot: "only-on-failure",
 	},

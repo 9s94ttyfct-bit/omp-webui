@@ -183,14 +183,31 @@ async function runAutoRenewPush(): Promise<boolean> {
 		const list = await pushApi.list();
 		const ref = pushDevice();
 		const sub = await registration.pushManager.getSubscription();
-		const serverHasDevice = ref !== null && list.devices.some((d) => d.id === ref.id);
-		const subMatchesKey = sub !== null && sameBytes(sub.options.applicationServerKey, bytesOf(list.publicKey));
-		if (serverHasDevice && subMatchesKey) return true;
+		if (ref !== null) {
+			const serverHasDevice = list.devices.some((d) => d.id === ref.id);
+			if (!serverHasDevice) {
+				// Revoked from another page or session: honor the server state and clean up locally instead of re-subscribing.
+				setPushOptOut(true);
+				await sub?.unsubscribe().catch(() => {});
+				rememberPushDevice(null);
+				return false;
+			}
+			const subMatchesKey = sub !== null && sameBytes(sub.options.applicationServerKey, bytesOf(list.publicKey));
+			if (subMatchesKey) return true;
+			await syncPushSubscription({
+				registration,
+				list,
+				preview: false,
+				activateMaster: false,
+			});
+			return true;
+		}
+		if (!standalone()) return false;
 		await syncPushSubscription({
 			registration,
 			list,
 			preview: false,
-			activateMaster: ref === null,
+			activateMaster: true,
 		});
 		return true;
 	} catch {

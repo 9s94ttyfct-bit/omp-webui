@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
 	type CSSProperties,
+	lazy,
 	type MouseEvent,
 	type ReactNode,
 	type PointerEvent as ReactPointerEvent,
@@ -77,6 +78,7 @@ const { Chunk: SessionSearch, preload: preloadSearch } = lazyChunk(() =>
 const { Chunk: ProjectsSection, preload: preloadProjects } = lazyChunk(() =>
 	import("./ProjectsSection.tsx").then((m) => ({ default: m.ProjectsSection })),
 );
+const PushPromptBanner = lazy(() => import("./PushPromptBanner.tsx"));
 // The delete dialogs, with what they offer to move to the Trash: a chunk of their own, fetched when one opens.
 const { Chunk: DeleteDialog } = lazyChunk(() =>
 	import("./DeleteDialog.tsx").then((m) => ({ default: m.DeleteDialog })),
@@ -768,6 +770,11 @@ export function Sidebar() {
 				</div>
 			) : (
 				<div className="border-t border-border">
+					{connected && globalThis.Notification?.permission === "default" ? (
+						<Suspense fallback={null}>
+							<PushPromptBanner sidebar />
+						</Suspense>
+					) : null}
 					<StarPrompt />
 					<div className="space-y-0.5 p-2" data-testid="sidebar-footer" data-folded={navFolded ? "on" : "off"}>
 						{navFolded ? (

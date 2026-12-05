@@ -4,14 +4,9 @@ import { useApp } from "../store/app.ts";
 import { useOmp } from "../store/omp.ts";
 import { fullViewOpen, isPopOut } from "./agent-full.ts";
 import { useChangeFolder } from "./change-folder.ts";
-import { clearOfflineCache, getCachedSessions, putCachedSessions } from "./offline-cache.ts";
-import { cancelOfflinePrefetch, scheduleOfflinePrefetch } from "./offline-prefetch.ts";
 import { offlineCacheEnabled } from "./offline-settings.ts";
 import { useProjectAsk } from "./project-actions.ts";
-import { autoRenewPush, PUSH_OPT_OUT_KEY } from "./push.ts";
 import { inRemoteShell, inShell } from "./shell-notify.ts";
-import { mountMobileDrawerSwipe } from "./sidebar-swipe.ts";
-import { clearSwCache, registerServiceWorker } from "./sw-register.ts";
 
 export interface SessionsSnapshot {
 	cursor: string | null;
@@ -26,6 +21,7 @@ export interface SessionsSnapshot {
 /** Hydrate cached sessions from IndexedDB into the store if offline cache is active. */
 export async function pwaHydrateSessions(setCursor: (cursor: string | null) => void): Promise<void> {
 	if (!offlineCacheEnabled()) return;
+	const { getCachedSessions } = await import("./offline-cache.ts");
 	const cached = await getCachedSessions();
 	const now = useApp.getState();
 	if (!cached || now.locked || now.sessionsLoaded) return;
@@ -54,48 +50,50 @@ export function pwaPersistSessions(cursor: string | null, state: Omit<SessionsSn
 		chatProjectsExcluded: state.chatProjectsExcluded,
 		chatProjectsProblem: state.chatProjectsProblem,
 	};
-	void putCachedSessions(snap);
-	scheduleOfflinePrefetch(snap.sessions, snap.archived);
+	void import("./offline-cache.ts").then((m) => m.putCachedSessions(snap));
+	void import("./offline-prefetch.ts").then((m) => m.scheduleOfflinePrefetch(snap.sessions, snap.archived));
 }
 
 /** Wipe all offline caches (IndexedDB + SW static caches) and cancel any queued prefetch. */
 export function pwaClearAll(): void {
-	cancelOfflinePrefetch();
-	void clearOfflineCache();
-	void clearSwCache();
+	void import("./offline-prefetch.ts").then((m) => m.cancelOfflinePrefetch());
+	void import("./offline-cache.ts").then((m) => m.clearOfflineCache());
+	void import("./sw-register.ts").then((m) => m.clearSwCache());
 }
 
 /** Register SW, attach network listeners + mobile drawer swipe, and silently verify/renew Web Push if already granted. */
 export function pwaBoot(authenticated: boolean, getCursor?: () => string | null): void {
-	void registerServiceWorker();
+	void import("./sw-register.ts").then((m) => m.registerServiceWorker());
 	if (typeof location !== "undefined" && !isPopOut(location.search)) {
-		mountMobileDrawerSwipe({
-			isLocked: () => useApp.getState().locked,
-			isOpen: () => useApp.getState().sidebarOpen,
-			setOpen: (sidebarOpen) => useApp.setState({ sidebarOpen }),
-			setSwipingOpen: (swipingOpen) => useApp.setState({ swipingOpen }),
-			isBlocked: () => {
-				const st = useApp.getState();
-				return (
-					fullViewOpen() ||
-					st.paletteOpen ||
-					st.feedbackOpen ||
-					st.goalRequest !== null ||
-					useChangeFolder.getState().ask !== null ||
-					useProjectAsk.getState().ask !== null
-				);
-			},
-			subscribeLocked: (cb) =>
-				useApp.subscribe((s, prev) => {
-					if (s.locked !== prev.locked) cb();
-				}),
-		});
+		void import("./sidebar-swipe.ts").then(({ mountMobileDrawerSwipe }) =>
+			mountMobileDrawerSwipe({
+				isLocked: () => useApp.getState().locked,
+				isOpen: () => useApp.getState().sidebarOpen,
+				setOpen: (sidebarOpen) => useApp.setState({ sidebarOpen }),
+				setSwipingOpen: (swipingOpen) => useApp.setState({ swipingOpen }),
+				isBlocked: () => {
+					const st = useApp.getState();
+					return (
+						fullViewOpen() ||
+						st.paletteOpen ||
+						st.feedbackOpen ||
+						st.goalRequest !== null ||
+						useChangeFolder.getState().ask !== null ||
+						useProjectAsk.getState().ask !== null
+					);
+				},
+				subscribeLocked: (cb) =>
+					useApp.subscribe((s, prev) => {
+						if (s.locked !== prev.locked) cb();
+					}),
+			}),
+		);
 	}
 	if (typeof window !== "undefined") {
 		window.addEventListener("online", () => useApp.setState({ online: true }));
 		window.addEventListener("offline", () => {
 			useApp.setState({ online: false });
-			cancelOfflinePrefetch();
+			void import("./offline-prefetch.ts").then((m) => m.cancelOfflinePrefetch());
 		});
 		window.addEventListener("ompw-unauthorized", pwaClearAll);
 	}
@@ -119,10 +117,14 @@ export function pwaBoot(authenticated: boolean, getCursor?: () => string | null)
 		typeof Notification !== "undefined" &&
 		Notification.permission === "granted"
 	) {
+		let optedOut = false;
 		try {
-			if (localStorage.getItem(PUSH_OPT_OUT_KEY) !== "1") void autoRenewPush();
+			optedOut = localStorage.getItem("ompw.pushOptOut") === "1";
 		} catch {
-			void autoRenewPush();
+			// Ignore storage read errors.
+		}
+		if (!optedOut) {
+			void import("./push.ts").then((m) => m.autoRenewPush());
 		}
 	}
 }

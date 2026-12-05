@@ -5,6 +5,7 @@ import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { isPopOut } from "../lib/agent-full.ts";
 import { jobErrorText } from "../lib/error-text.ts";
+import { isStandalone } from "../lib/offline-settings.ts";
 import { describeHolds, needsYou } from "../lib/omp-holds.ts";
 import { useApp } from "../store/app.ts";
 import { dismissedNotices, dismissNotice, OmpRequestError, ompApi, useOmp } from "../store/omp.ts";
@@ -94,6 +95,7 @@ export function OmpUpdateNotice() {
 	const connected = useApp((s) => s.connected);
 	const showPush =
 		connected &&
+		isStandalone() &&
 		typeof location !== "undefined" &&
 		!isPopOut(location.search) &&
 		globalThis.Notification?.permission === "default";

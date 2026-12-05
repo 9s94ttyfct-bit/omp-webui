@@ -19,6 +19,7 @@ import {
 	withLater,
 	withStats,
 } from "../lib/history.ts";
+import { offlineCacheEnabled } from "../lib/offline-settings.ts";
 import { noteSavedEntries } from "./app.ts";
 
 /**
@@ -187,7 +188,6 @@ export function useHistory(opts: HistoryOptions): History {
 						onNetworkAnswer?: (etag: string | null, answer: Answer) => void;
 				  }
 				| undefined;
-			const { offlineCacheEnabled } = await import("../lib/offline-settings.ts");
 			if (offlineCacheEnabled()) {
 				const { getCachedConversation, putCachedConversation } = await import("../lib/offline-cache.ts");
 				const cached = await getCachedConversation(file, leaf);
