@@ -159,8 +159,8 @@ const MIN_GAP_MS = 10_000;
 const PROGRESS_MS = 250;
 /** How long the Windows launcher waits after the handover before it exits: the pages are told the phase first. */
 const QUIT_DELAY_MS = 1000;
-/** How long `helper.ps1` has to say it runs (it does so first thing; PowerShell starts in a second or two). */
-const HELPER_START_MS = 10_000;
+/** How long `helper.ps1` has to say it runs (matching `startHidden`'s 30 s PowerShell budget on slower/ARM64 Windows machines). */
+const HELPER_START_MS = 30_000;
 /** How long past `quitSecs` a server that is still here looks whether the helper gave up: it has ended and written why by then. */
 const HANDOVER_SLACK_SECS = 20;
 

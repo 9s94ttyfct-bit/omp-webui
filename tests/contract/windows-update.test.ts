@@ -192,7 +192,7 @@ async function diagnosis(install: Install): Promise<string> {
 /** Wait for `condition`; a wait that ends without it says everything `diagnosis` finds. */
 async function untilHelper(install: Install, condition: () => boolean, what: string, ms: number): Promise<void> {
 	try {
-		await pollUntil(condition, what, ms);
+		await pollUntil(condition, what, ms, 250);
 	} catch (e) {
 		throw new Error(`${(e as Error).message}\n${await diagnosis(install)}`);
 	}
