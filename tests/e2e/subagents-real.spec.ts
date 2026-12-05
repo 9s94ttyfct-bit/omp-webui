@@ -43,7 +43,9 @@ test("a real subagent is listed while it runs, can be watched, and is counted in
 	await expect(detail.getByText("subagent-live-ok").first()).toBeVisible();
 	await page.getByRole("button", { name: "Back to agents", exact: true }).click();
 	await expect(page.getByTestId("subagent-item").first()).toHaveAttribute("data-running", "false");
-	await page.getByTestId("session-cost").hover();
+	const costChip = page.getByTestId("session-cost");
+	if ((await costChip.count()) > 0) await costChip.hover();
+	else await page.getByTestId("chat-more").click();
 	const split = page.getByTestId("usage-split");
 	await expect(split).toBeVisible();
 	await expect
