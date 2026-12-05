@@ -54,4 +54,8 @@ export const en = {
 	loadFailed: "Could not read the devices: {error}",
 	changeFailed: "Could not change it: {error}",
 	remoteNote: "Through the tunnel, a device is notified only while remote access is on.",
+	bannerTitle: "Enable notifications to hear when a reply finishes or needs your answer, even in the background.",
+	bannerEnable: "Enable notifications",
+	bannerLater: "Not now",
+	bannerFailed: "Could not turn notifications on: {error}",
 } as const;

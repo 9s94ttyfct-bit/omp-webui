@@ -2,6 +2,7 @@
 export const en = {
 	// App
 	appReconnecting: "Reconnecting to the omp-webui server…",
+	appOffline: "Offline — showing cached conversations in read-only mode.",
 	appShowSidebar: "Show sidebar",
 	resizeHint: "Drag or use the arrow keys to resize. Double-click or press Enter for the default size.",
 	resizeSidebar: "Resize sidebar",

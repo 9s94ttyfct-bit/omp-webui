@@ -57,6 +57,10 @@ const GuardSettings = lazy(() => import("./GuardSettings.tsx").then((m) => ({ de
 const ProjectsSettings = lazy(() => import("./ProjectsSettings.tsx").then((m) => ({ default: m.ProjectsSettings })));
 // Web Push notifications for a closed page (#629): a chunk of its own, with its strings and the code that subscribes.
 const PushSettings = lazy(() => import("./PushSettings.tsx").then((m) => ({ default: m.PushSettings })));
+// Offline PWA App Shell + IndexedDB conversation cache controls: lazy chunk of its own.
+const OfflineCacheSettings = lazy(() =>
+	import("./OfflineCacheSettings.tsx").then((m) => ({ default: m.OfflineCacheSettings })),
+);
 // Every keyboard binding (#639): read once in a while, so it is not in the page's own chunk either.
 const ShortcutsSettings = lazy(() => import("./ShortcutsSettings.tsx").then((m) => ({ default: m.ShortcutsSettings })));
 // The model guidance templates (#641): a chunk of its own, with its strings. A page that is not this computer's sees the
@@ -502,6 +506,10 @@ export function SettingsPage() {
 							{/* Notifications when no page is open (Web Push): for a browser or a Home Screen app, not for the macOS app. */}
 							<Suspense fallback={null}>
 								<PushSettings />
+							</Suspense>
+							{/* Offline App Shell + IndexedDB conversation cache (PWA / opt-in browser tabs). */}
+							<Suspense fallback={null}>
+								<OfflineCacheSettings />
 							</Suspense>
 							{/* omp's long-term memory is a page of Settings: this card opens it. */}
 							<section className="rounded-2xl border border-border bg-surface p-4" data-setting="memory">

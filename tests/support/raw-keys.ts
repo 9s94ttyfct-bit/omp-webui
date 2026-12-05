@@ -30,6 +30,7 @@ import { en as migrate } from "../../web/src/i18n/migrate.ts";
 import { en as mode } from "../../web/src/i18n/mode.ts";
 import { en as modeLater } from "../../web/src/i18n/mode-later.ts";
 import { en as navLayout } from "../../web/src/i18n/nav-layout.ts";
+import { en as offline } from "../../web/src/i18n/offline.ts";
 import { en as omp } from "../../web/src/i18n/omp.ts";
 import { en as ompLater } from "../../web/src/i18n/omp-later.ts";
 import { en as pages } from "../../web/src/i18n/pages.ts";
@@ -86,6 +87,7 @@ export const NAMESPACES: Record<string, object[]> = {
 	chatProjects: [chatProjects],
 	macs: [macs],
 	push: [push],
+	offline: [offline],
 	settingsHelp: [settingsHelp],
 	plugins: [plugins],
 };

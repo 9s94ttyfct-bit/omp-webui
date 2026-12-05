@@ -295,6 +295,14 @@ export const SETTINGS: readonly SettingEntry[] = [
 		target: '[data-testid="push-settings"]',
 	},
 	{
+		id: "offline-cache",
+		group: "offline.title",
+		label: "offline.title",
+		hint: "offline.hint",
+		aliases: ["offline", "cache", "pwa", "storage", "clear", "离线", "缓存", "清理"],
+		target: '[data-testid="offline-cache-settings"]',
+	},
+	{
 		id: "projects-folder",
 		group: "projects.title",
 		label: "projects.title",

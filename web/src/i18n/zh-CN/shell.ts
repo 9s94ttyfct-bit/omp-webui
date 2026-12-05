@@ -22,6 +22,7 @@ export const zh: Record<keyof typeof en, string> = {
 	sidebarSearchFailed: "搜索消息失败。重试",
 	sidebarSearchCapped: "消息：只列出前 {n} 个对话。输入更多关键词以缩小范围",
 	appReconnecting: "正在重新连接 omp-webui 服务器…",
+	appOffline: "当前处于离线状态 — 正在以只读方式显示本地缓存的对话。",
 	appShowSidebar: "显示侧边栏",
 	resizeHint: "拖动或用方向键调整大小。双击或按 Enter 恢复默认大小。",
 	resizeSidebar: "调整侧边栏大小",

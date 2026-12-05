@@ -354,6 +354,7 @@
     "tests/unit/guidance-conflict.test.ts": 97,
     "tests/unit/prefs-sync.test.ts": 96,
     "tests/unit/store-advisor.test.ts": 93,
+    "tests/unit/offline-cache.test.ts": 90,
     "tests/unit/stats-db-analysis.test.ts": 90,
     "tests/unit/guard-bench.test.ts": 89,
     "tests/unit/platform-imports.test.ts": 89,
@@ -493,6 +494,7 @@
     "tests/unit/new-chat-picks.test.ts": 14,
     "tests/unit/omp-store.test.ts": 14,
     "tests/unit/preset-agent-models.test.ts": 14,
+    "tests/unit/push-auto.test.ts": 14,
     "tests/unit/relay-dir.test.ts": 14,
     "tests/unit/attachment.test.ts": 13,
     "tests/unit/config-read.test.ts": 13,
@@ -681,6 +683,7 @@
     "tests/unit/session-roots-paths.test.ts": 4,
     "tests/unit/disk-space-rows.test.ts": 2,
     "tests/unit/page-build.test.ts": 2,
-    "tests/unit/ask-checks.test.ts": 1
+    "tests/unit/ask-checks.test.ts": 1,
+    "tests/unit/sidebar-swipe.test.ts": 1
   }
 }

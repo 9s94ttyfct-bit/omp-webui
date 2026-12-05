@@ -130,6 +130,7 @@ export const NO_BASH: RunningBash[] = [];
 interface AppState {
 	meta: Meta | null;
 	connected: boolean;
+	online: boolean;
 	sessions: SessionSummary[];
 	sessionsLoaded: boolean;
 	/** Why the first load of the list failed (`sessionsLoaded` stays false); null while it loads or once it has. */
@@ -160,6 +161,8 @@ interface AppState {
 	predictionUnavailable: boolean;
 	toasts: Toast[];
 	sidebarOpen: boolean;
+	/** True briefly while dragging open the mobile sidebar drawer before releasing. */
+	swipingOpen: boolean;
 	/** The sidebar lists the archived conversations instead of the others (its Archived button, or the palette's *Go to › Archived conversations*, #707). */
 	sidebarArchived: boolean;
 	/** Keep thinking blocks expanded instead of folding them once the reply arrives. */
@@ -210,6 +213,7 @@ function runToastClock(id: number): void {
 export const useApp = create<AppState>((set, get) => ({
 	meta: null,
 	connected: false,
+	online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
 	sessions: [],
 	favoriteModels: [],
 	archived: [],
@@ -226,6 +230,7 @@ export const useApp = create<AppState>((set, get) => ({
 	predictionUnavailable: false,
 	toasts: [],
 	sidebarOpen: true,
+	swipingOpen: false,
 	sidebarArchived: false,
 	keepThinkingOpen: localStorage.getItem(PREF.keepThinking) === "on",
 	panelOpen: false,
@@ -1769,6 +1774,18 @@ let started = false;
 export async function startApp(): Promise<void> {
 	if (started) return;
 	started = true;
+	const metaPromise = fetch("/api/meta").catch(() => null);
+	const pwaDone = import("../lib/pwa-runtime.ts")
+		.then((m) =>
+			m.pwaStart(
+				metaPromise,
+				() => sessionsCursor,
+				(c) => {
+					sessionsCursor = c;
+				},
+			),
+		)
+		.catch(() => false);
 	// A Cloudflare login the AI started waits for the browser: its link is for the person, who finds it here (and on the card).
 	onLoginNotice((url) => {
 		const target = webUrl(url);
@@ -1805,7 +1822,7 @@ export async function startApp(): Promise<void> {
 		);
 	});
 	// The API needs the per-install token (cookie); without it show the unlock screen instead of connecting.
-	const res = await fetch("/api/meta").catch(() => null);
+	const res = await metaPromise;
 	if (res?.status === 401) {
 		useApp.setState({ locked: true });
 		return;
@@ -1839,8 +1856,10 @@ export async function startApp(): Promise<void> {
 		first = false;
 	});
 	if (res?.ok) useApp.setState({ meta: await res.json() });
-	// Before the page connects: whether omp is installed decides what it shows.
-	await ompApi.load().catch(() => {});
+	if (!(await pwaDone)) {
+		// Before the page connects: whether omp is installed decides what it shows.
+		await ompApi.load().catch(() => {});
+	}
 	// The sidebar's indicator shows the tunnel; a page that is not the person's own is refused the routes.
 	if (hasRemoteRoutes()) void remoteApi.load();
 	socket.connect();

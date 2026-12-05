@@ -170,6 +170,7 @@ export function useHistory(opts: HistoryOptions): History {
 		askedMissing.current = missingOk;
 		const around = !same && first.current ? first.current : null;
 		first.current = null;
+		let hydratedAnswer: Answer | null = null;
 		const ask = async (): Promise<Answer> => {
 			if (around) {
 				try {
@@ -179,19 +180,50 @@ export function useHistory(opts: HistoryOptions): History {
 					if (!(e instanceof ApiError && e.code === "unknown_entry")) throw e;
 				}
 			}
-			return api.history(file, { kind: "tail", leaf });
+			let cacheHint:
+				| {
+						knownEtag?: string | null;
+						cachedAnswer?: Answer | null;
+						onNetworkAnswer?: (etag: string | null, answer: Answer) => void;
+				  }
+				| undefined;
+			const { offlineCacheEnabled } = await import("../lib/offline-settings.ts");
+			if (offlineCacheEnabled()) {
+				const { getCachedConversation, putCachedConversation } = await import("../lib/offline-cache.ts");
+				const cached = await getCachedConversation(file, leaf);
+				if (token !== newest.current || mine !== epoch.current) {
+					throw new DOMException("Aborted", "AbortError");
+				}
+				if (cached) {
+					if (!heldRef.current || heldRef.current.file !== file || heldRef.current.asked !== leaf) {
+						hydratedAnswer = cached.answer;
+						lastAnswer.current = cached.answer;
+						const hydrated = heldFrom(cached.answer, leaf);
+						commit(cached.stats ? withStats(hydrated, cached.stats) : hydrated);
+						setError(null);
+					}
+				}
+				cacheHint = {
+					knownEtag: cached?.etag ?? null,
+					cachedAnswer: cached?.answer ?? null,
+					onNetworkAnswer: (etag, answer) => {
+						if (offlineCacheEnabled()) void putCachedConversation({ file, leaf, etag, answer });
+					},
+				};
+			}
+			return api.history(file, { kind: "tail", leaf }, undefined, cacheHint);
 		};
 		ask()
 			.then((answer) => {
 				if (token !== newest.current || mine !== epoch.current) return;
-				// The same answer again (a 304): nothing changed, nothing is drawn again.
-				if (same && answer === lastAnswer.current && heldRef.current) return;
-				lastAnswer.current = answer;
+				// The same answer again (a 304 or IDB-hydrated 304): nothing changed, nothing is drawn again.
 				const current = heldRef.current;
+				if ((same || answer === hydratedAnswer) && answer === lastAnswer.current && current?.file === file) return;
+				lastAnswer.current = answer;
 				// The window around an entry on another branch than the file's last: that branch is what the page shows.
 				const onBranch = answer.view.kind === "around" && answer.view.leaf !== answer.view.head;
 				const next =
-					same && current && current.file === answer.file && current.asked === leaf
+					current && current.file === answer.file && current.asked === leaf
 						? refreshed(current, answer)
 						: heldFrom(answer, onBranch ? answer.view.leaf : leaf);
 				if (onBranch && answer.view.leaf !== leaf) {
@@ -212,6 +244,9 @@ export function useHistory(opts: HistoryOptions): History {
 				if (missingOk && e instanceof ApiError && e.status === 404) {
 					commit(null);
 					setEmpty(true);
+					setError(null);
+				} else if (heldRef.current?.file === file && !(e instanceof ApiError && e.status === 404)) {
+					// Already hydrated from offline cache: keep the cached view visible when offline revalidation fails.
 					setError(null);
 				} else {
 					setError(messageOf(e));
@@ -255,6 +290,10 @@ export function useHistory(opts: HistoryOptions): History {
 					if (!now || now.file !== file) return false;
 					const next = withStats(now, stats);
 					commit(next);
+					void import("../lib/offline-settings.ts").then(({ offlineCacheEnabled }) => {
+						if (!offlineCacheEnabled()) return;
+						return import("../lib/offline-cache.ts").then((m) => m.updateCachedStats(file, stats, now.asked));
+					});
 					return figuresOf(next, figureEntriesRef.current) !== null;
 				},
 			),

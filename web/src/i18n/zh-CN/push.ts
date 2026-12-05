@@ -46,4 +46,8 @@ export const zh: Record<keyof typeof en, string> = {
 	loadFailed: "无法读取设备：{error}",
 	changeFailed: "无法更改：{error}",
 	remoteNote: "通过隧道访问时，设备只在远程访问开启期间收到通知。",
+	bannerTitle: "开启通知权限后，即使应用在后台或关闭，也会在回复完成或需要你确认时自动推送提醒。",
+	bannerEnable: "开启通知",
+	bannerLater: "暂不",
+	bannerFailed: "开启通知失败：{error}",
 };

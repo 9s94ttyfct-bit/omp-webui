@@ -1,7 +1,7 @@
 ---
 title: Conversations, sidebar and history
 summary: The sidebar list of conversations (grouping, filter, message search, semantic search, sort, pins, archive), ⌘K search, rename, delete, branches, export, automatic titles and how a transcript is shown.
-settings: auto-title, keep-thinking, tool-timer, semantic-search
+settings: auto-title, keep-thinking, tool-timer, semantic-search, offline-cache
 ---
 
 # Conversations, sidebar and history
@@ -45,6 +45,7 @@ Edit a prompt or regenerate a reply to create a branch and flip between versions
 - ⌘K / Ctrl+K anywhere: search palette.
 - Conversation header: rename pencil, download button (export).
 - Settings › Conversations & files › Conversations: *Name new conversations automatically*, *Keep thinking expanded*, *Show how long tool calls run* (All tool calls / Shell commands only / Off).
+- Settings › Conversations & files › Offline cache (PWA): per-device toggle (`ompw.offlineCache`, default on in standalone PWA mode and off in normal browser tabs) to cache the sidebar list and up to 20 recently opened conversations in IndexedDB (`ompw-offline-v1`) for offline read-only browsing, plus a button to clear cached conversations and static App Shell caches; automatically cleared on `401`.
 
 ## Settings
 

@@ -41,6 +41,9 @@ export class ApiError extends Error {
 }
 
 async function fail(res: Response): Promise<never> {
+	if (res.status === 401 && typeof window !== "undefined") {
+		window.dispatchEvent(new Event("ompw-unauthorized"));
+	}
 	const body = await res.json().catch(() => ({ error: httpText(res) }));
 	throw new ApiError(body.error ?? httpText(res), res.status, body.code, body.params);
 }
@@ -146,17 +149,29 @@ function takeEarly(url: string): { res: Promise<Response | null>; known: Early["
  * A window of a conversation's history: the end of the path (`tail`), the stretch above or below an entry, or the one around
  * it. `file` is the conversation's file; the answer names its canonical path. A server that sends no ETag is simply asked in full each time.
  */
-async function loadHistory(file: string, req: HistoryRequest, signal?: AbortSignal): Promise<Answer> {
+async function loadHistory(
+	file: string,
+	req: HistoryRequest,
+	signal?: AbortSignal,
+	cacheHint?: {
+		knownEtag?: string | null;
+		cachedAnswer?: Answer | null;
+		onNetworkAnswer?: (etag: string | null, answer: Answer) => void;
+	},
+): Promise<Answer> {
 	const q = historyQuery(file, req);
 	const key = req.kind === "tail" ? q.toString() : null;
 	const url = `/api/family?${q}`;
 	let known = key ? tails.get(key) : undefined;
+	if (!known && key && cacheHint?.knownEtag && cacheHint?.cachedAnswer) {
+		known = { etag: cacheHint.knownEtag, answer: cacheHint.cachedAnswer };
+	}
 	let res: Response | null = null;
 	const soon = key ? takeEarly(url) : null;
 	if (soon) {
 		res = await soon.res;
 		// What a 304 means is what the browser held when it asked, which is not always what is held now.
-		if (res) known = soon.known;
+		if (res && soon.known) known = soon.known;
 	}
 	res ??= await fetch(url, { signal, headers: known ? { "if-none-match": known.etag } : {} });
 	if (res.status === 304 && known && key) {
@@ -174,6 +189,7 @@ async function loadHistory(file: string, req: HistoryRequest, signal?: AbortSign
 			tails.set(key, { etag, answer });
 			for (const old of [...tails.keys()].slice(0, -KEPT_TAILS)) tails.delete(old);
 		}
+		cacheHint?.onNetworkAnswer?.(etag, answer);
 	}
 	return answer;
 }

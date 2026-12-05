@@ -8,7 +8,6 @@ import { NewChat } from "./components/NewChat.tsx";
 import { Rail } from "./components/Rail.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Toasts } from "./components/Toasts.tsx";
-import { Unlock } from "./components/Unlock.tsx";
 import { cx, IconButton, ignoreToastRegion, Spinner } from "./components/ui.tsx";
 import { useT } from "./i18n/index.ts";
 import { fullViewOpen, isPopOut } from "./lib/agent-full.ts";
@@ -58,6 +57,7 @@ const BrowserFull = lazy(() => import("./components/BrowserFull.tsx").then((m) =
 // Without omp, or right after installing it, these stand in for the whole app.
 const FirstRun = lazy(() => import("./components/FirstRun.tsx").then((m) => ({ default: m.FirstRun })));
 const Onboarding = lazy(() => import("./components/Onboarding.tsx").then((m) => ({ default: m.Onboarding })));
+const Unlock = lazy(() => import("./components/Unlock.tsx").then((m) => ({ default: m.Unlock })));
 // The feedback dialog: opened from the sidebar or a shortcut, never on the first paint.
 const { Chunk: Feedback, retry: retryFeedback } = lazyChunk(() =>
 	import("./components/Feedback.tsx").then((m) => ({ default: m.Feedback })),
@@ -89,17 +89,20 @@ const POP_OUT = isPopOut(location.search);
  * The sidebar as a drawer: a modal dialog, so that Esc closes it, focus stays inside while it is open and comes back
  * to the button that opens it, and what is behind it is not reachable by screen readers or Tab.
  */
-function SidebarDrawer({ onClose, children }: { onClose: () => void; children: ReactNode }) {
+function SidebarDrawer({ modal, onClose, children }: { modal: boolean; onClose: () => void; children: ReactNode }) {
 	const t = useT();
 	return (
-		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
+		<Dialog.Root modal={modal} open onOpenChange={(open) => !open && onClose()}>
 			<Dialog.Portal>
-				<Dialog.Overlay className="fixed inset-0 z-30 bg-black/40" />
+				<Dialog.Overlay className="fixed inset-0 z-30 bg-black/40" data-testid="sidebar-overlay" />
 				<Dialog.Content
 					aria-describedby={undefined}
-					aria-modal="true"
-					className="fixed inset-y-0 left-0 z-40 outline-none"
+					aria-modal={modal || undefined}
+					className="fixed inset-y-0 left-0 z-40 touch-pan-y outline-none"
 					data-testid="sidebar-drawer"
+					onOpenAutoFocus={(e) => {
+						modal || e.preventDefault();
+					}}
 					// The button that opened it is not on the page while it is open (it comes back with the page): focus its new self.
 					onCloseAutoFocus={(e) => {
 						e.preventDefault();
@@ -119,13 +122,15 @@ export function App() {
 	const t = useT();
 	const drawer = useMediaQuery(DRAWER_QUERY);
 	// Not `useApp()` whole: it would render the app, and with it the sidebar, for every token a conversation streams.
-	const { view, sidebarOpen, set, setView, connected, locked, toast } = useApp(
+	const { view, sidebarOpen, swipingOpen, set, setView, connected, online, locked, toast } = useApp(
 		useShallow((s) => ({
 			view: s.view,
 			sidebarOpen: s.sidebarOpen,
+			swipingOpen: s.swipingOpen,
 			set: s.set,
 			setView: s.setView,
 			connected: s.connected,
+			online: s.online,
 			locked: s.locked,
 			toast: s.toast,
 		})),
@@ -225,7 +230,18 @@ export function App() {
 		if (matchMedia(PANEL_SHEET_QUERY).matches) set({ panelOpen: false });
 	}, [set, pageKey]);
 
-	if (locked) return <Unlock />;
+	if (locked)
+		return (
+			<Suspense
+				fallback={
+					<div className="flex h-full">
+						<PageFallback />
+					</div>
+				}
+			>
+				<Unlock />
+			</Suspense>
+		);
 	if (screen === "loading") {
 		return (
 			<div className="flex h-full">
@@ -263,9 +279,9 @@ export function App() {
 	return (
 		<Tooltip.Provider>
 			<div className="app-shell flex h-full overflow-hidden">
-				{sidebarOpen ? (
+				{sidebarOpen || (drawer && swipingOpen) ? (
 					drawer ? (
-						<SidebarDrawer onClose={() => set({ sidebarOpen: false })}>
+						<SidebarDrawer modal={sidebarOpen} onClose={() => set({ sidebarOpen: false })}>
 							<Sidebar />
 						</SidebarDrawer>
 					) : (
@@ -277,7 +293,7 @@ export function App() {
 				<main className="relative flex min-w-0 flex-1 flex-col">
 					{!connected ? (
 						<div className="bg-warning/15 px-4 py-1 text-center text-xs text-warning" role="status">
-							{t("shell.appReconnecting")}
+							{t(online ? "shell.appReconnecting" : "shell.appOffline")}
 						</div>
 					) : null}
 					{/* A chunk that cannot be loaded leaves the strip out: the rest of the page stays. */}

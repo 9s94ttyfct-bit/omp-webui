@@ -18,6 +18,14 @@ interface Shown {
 	title: string;
 	options: { body: string; tag: string; renotify: boolean; icon: string; data: { hash: string } };
 }
+interface MockResponse {
+	ok: boolean;
+	status: number;
+	type?: string;
+	body?: string;
+	clone: () => MockResponse;
+}
+
 interface Worker {
 	listeners: Record<string, (event: unknown) => void>;
 	shown: Shown[];
@@ -27,10 +35,38 @@ interface Worker {
 	closed: number;
 	skipped: number;
 	claimed: number;
+	fetches: { url: string; init?: Record<string, unknown> }[];
+	cacheStore: Map<string, Map<string, MockResponse>>;
+	subscribedWith: unknown[];
+}
+
+function mockResponse(body = "", init: { status?: number; type?: string } = {}): MockResponse {
+	const status = init.status ?? 200;
+	const res: MockResponse = {
+		ok: status >= 200 && status < 300,
+		status,
+		type: init.type ?? "basic",
+		body,
+		clone: () => mockResponse(body, { status, type: init.type }),
+	};
+	return res;
 }
 
 /** The worker's code run against a stand-in of the service worker's global scope. */
-function load(options: { windows?: string[]; language?: string; origin?: string } = {}) {
+function load(
+	options: {
+		windows?: string[];
+		language?: string;
+		origin?: string;
+		initialCaches?: Record<string, Record<string, MockResponse>>;
+		fetchImpl?: (url: string, init?: Record<string, unknown>) => Promise<MockResponse>;
+		renewedSub?: { toJSON: () => Record<string, unknown> };
+	} = {},
+) {
+	const cacheStore = new Map<string, Map<string, MockResponse>>();
+	for (const [name, entries] of Object.entries(options.initialCaches ?? {})) {
+		cacheStore.set(name, new Map(Object.entries(entries)));
+	}
 	const w: Worker = {
 		listeners: {},
 		shown: [],
@@ -40,6 +76,9 @@ function load(options: { windows?: string[]; language?: string; origin?: string 
 		closed: 0,
 		skipped: 0,
 		claimed: 0,
+		fetches: [],
+		cacheStore,
+		subscribedWith: [],
 	};
 	const origin = options.origin ?? "https://omp.example.com";
 	const windows = (options.windows ?? []).map((url) => ({
@@ -49,6 +88,37 @@ function load(options: { windows?: string[]; language?: string; origin?: string 
 		},
 		postMessage: (message: unknown) => w.posted.push({ to: url, message }),
 	}));
+	const caches = {
+		open: async (name: string) => {
+			let map = cacheStore.get(name);
+			if (!map) {
+				map = new Map();
+				cacheStore.set(name, map);
+			}
+			const bucket = map;
+			return {
+				put: async (key: string, res: MockResponse) => {
+					bucket.set(key, res);
+				},
+				match: async (key: string) => bucket.get(key),
+			};
+		},
+		match: async (key: string) => {
+			for (const map of cacheStore.values()) {
+				const hit = map.get(key);
+				if (hit) return hit;
+			}
+			return undefined;
+		},
+		keys: async () => [...cacheStore.keys()],
+		delete: async (name: string) => cacheStore.delete(name),
+	};
+	const fetch = async (input: string | { url: string }, init?: Record<string, unknown>) => {
+		const url = typeof input === "string" ? input : input.url;
+		w.fetches.push({ url, init });
+		if (options.fetchImpl) return options.fetchImpl(url, init);
+		return mockResponse("ok");
+	};
 	const self = {
 		addEventListener: (type: string, fn: (event: unknown) => void) => {
 			w.listeners[type] = fn;
@@ -56,7 +126,7 @@ function load(options: { windows?: string[]; language?: string; origin?: string 
 		skipWaiting: () => {
 			w.skipped++;
 		},
-		navigator: { language: options.language ?? "en-US" },
+		navigator: { language: options.language ?? "en-US", userAgent: "TestPWA/1.0" },
 		location: { origin },
 		clients: {
 			claim: async () => {
@@ -71,9 +141,15 @@ function load(options: { windows?: string[]; language?: string; origin?: string 
 			showNotification: async (title: string, shown: Shown["options"]) => {
 				w.shown.push({ title, options: shown });
 			},
+			pushManager: {
+				subscribe: async (opts: unknown) => {
+					w.subscribedWith.push(opts);
+					return options.renewedSub ?? { toJSON: () => ({ endpoint: "https://push.example/new" }) };
+				},
+			},
 		},
 	};
-	vm.runInNewContext(source, { self, URL, encodeURIComponent });
+	vm.runInNewContext(source, { self, URL, encodeURIComponent, caches, fetch });
 	return w;
 }
 
@@ -112,23 +188,156 @@ const payload = (over: Partial<PushPayload> = {}): PushPayload => ({
 	...over,
 });
 
+async function dispatchFetch(
+	w: Worker,
+	request: { url: string; method?: string; mode?: string; accept?: string },
+): Promise<{ responded: boolean; response?: MockResponse }> {
+	let promise: Promise<MockResponse> | null = null;
+	w.listeners.fetch({
+		request: {
+			url: request.url,
+			method: request.method ?? "GET",
+			mode: request.mode ?? "same-origin",
+			headers: { get: (name: string) => (name.toLowerCase() === "accept" ? (request.accept ?? "") : null) },
+		},
+		respondWith: (p: Promise<MockResponse>) => {
+			promise = p;
+		},
+	});
+	if (!promise) return { responded: false };
+	return { responded: true, response: await promise };
+}
+
 describe("what the worker may do", () => {
-	test("it has no fetch handler and no cache: what the server answers a signed-in page is never kept by it", () => {
-		expect(code).not.toMatch(/addEventListener\(\s*["']fetch["']/);
-		expect(code).not.toMatch(/\bcaches\b/);
-		expect(code).not.toMatch(/\bfetch\s*\(/);
+	test("it only registers expected lifecycle, push, message, and static fetch listeners (no XHR/IndexedDB/localStorage)", () => {
 		expect(code).not.toMatch(/\bXMLHttpRequest\b|\bindexedDB\b|\blocalStorage\b|\bimportScripts\b/);
-		expect(Object.keys(load().listeners).sort()).toEqual(["activate", "install", "notificationclick", "push"]);
+		expect(Object.keys(load().listeners).sort()).toEqual([
+			"activate",
+			"fetch",
+			"install",
+			"message",
+			"notificationclick",
+			"push",
+			"pushsubscriptionchange",
+		]);
 	});
 
-	test("a new worker takes over at once, so that a fix of it reaches the pages that are open", async () => {
+	test("fetch strictly bypasses APIs, WebSocket, browser-engine, token URLs, non-GET, and cross-origin requests", async () => {
 		const w = load();
-		w.listeners.install({});
+		for (const req of [
+			{ url: "https://omp.example.com/api/sessions" },
+			{ url: "https://omp.example.com/ws" },
+			{ url: "https://omp.example.com/browser-engine/frame" },
+			{ url: "https://omp.example.com/?token=secret-123", mode: "navigate" },
+			{ url: "https://omp.example.com/assets/index.js", method: "POST" },
+			{ url: "https://cdn.example.net/assets/index.js" },
+			{ url: "https://omp.example.com/some-other-file.json" },
+		]) {
+			expect(await dispatchFetch(w, req)).toEqual({ responded: false });
+		}
+		expect(w.fetches).toHaveLength(0);
+	});
+
+	test("navigation requests use Network-First, keep App Shell fallback for offline launch, and never cache 401", async () => {
+		let failNetwork = false;
+		let status = 200;
+		const w = load({
+			fetchImpl: async () => {
+				if (failNetwork) throw new Error("offline");
+				return mockResponse(`<html>status=${status}</html>`, { status });
+			},
+		});
+
+		const live = await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" });
+		expect(live.responded).toBe(true);
+		expect(live.response?.body).toBe("<html>status=200</html>");
+		expect(w.cacheStore.get("ompw-shell-v1")?.get("/__app_shell__")?.body).toBe("<html>status=200</html>");
+
+		status = 401;
+		const locked = await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" });
+		expect(locked.response?.status).toBe(401);
+		expect(w.cacheStore.get("ompw-shell-v1")?.get("/__app_shell__")?.body).toBe("<html>status=200</html>");
+
+		failNetwork = true;
+		const offline = await dispatchFetch(w, { url: "https://omp.example.com/#/s/chat", mode: "navigate" });
+		expect(offline.response?.status).toBe(200);
+		expect(offline.response?.body).toBe("<html>status=200</html>");
+	});
+
+	test("static assets use Cache-First, never cache 404 or opaque responses, and clear on message", async () => {
+		const w = load({
+			fetchImpl: async (url) => {
+				if (url.endsWith("/missing.js")) return mockResponse("not found", { status: 404 });
+				if (url.endsWith("/opaque.js")) return mockResponse("opaque", { status: 200, type: "opaque" });
+				return mockResponse("console.log('bundle')");
+			},
+		});
+
+		const first = await dispatchFetch(w, { url: "https://omp.example.com/assets/app-abc123.js" });
+		expect(first.response?.body).toBe("console.log('bundle')");
+		expect(w.fetches).toHaveLength(1);
+
+		const second = await dispatchFetch(w, { url: "https://omp.example.com/assets/app-abc123.js" });
+		expect(second.response?.body).toBe("console.log('bundle')");
+		expect(w.fetches).toHaveLength(1);
+
+		await dispatchFetch(w, { url: "https://omp.example.com/assets/missing.js" });
+		await dispatchFetch(w, { url: "https://omp.example.com/assets/opaque.js" });
+		expect(w.cacheStore.get("ompw-assets-v1")?.has("/assets/missing.js")).toBe(false);
+		expect(w.cacheStore.get("ompw-assets-v1")?.has("/assets/opaque.js")).toBe(false);
+
+		const waits: Promise<unknown>[] = [];
+		w.listeners.message({
+			data: { type: "ompw-clear-cache" },
+			waitUntil: (p: Promise<unknown>) => waits.push(p),
+		});
+		await Promise.all(waits);
+		expect(w.cacheStore.has("ompw-assets-v1")).toBe(false);
+		expect(w.cacheStore.has("ompw-shell-v1")).toBe(false);
+	});
+
+	test("a new worker takes over at once, precaches icons, and cleans old ompw-* caches on activate", async () => {
+		const w = load({
+			initialCaches: {
+				"ompw-shell-v0": { "/__app_shell__": mockResponse("old") },
+				"unrelated-cache": { "/keep": mockResponse("keep") },
+			},
+			fetchImpl: async (url) => {
+				if (url.includes("apple-touch-icon")) throw new Error("optional missing");
+				return mockResponse("asset");
+			},
+		});
+		const installWaits: Promise<unknown>[] = [];
+		w.listeners.install({ waitUntil: (p: Promise<unknown>) => installWaits.push(p) });
 		expect(w.skipped).toBe(1);
+		await Promise.all(installWaits);
+		expect(w.cacheStore.get("ompw-shell-v1")?.has("/icon-192.png")).toBe(true);
+
 		const waits: Promise<unknown>[] = [];
 		w.listeners.activate({ waitUntil: (p: Promise<unknown>) => waits.push(p) });
 		await Promise.all(waits);
 		expect(w.claimed).toBe(1);
+		expect(w.cacheStore.has("ompw-shell-v0")).toBe(false);
+		expect(w.cacheStore.has("unrelated-cache")).toBe(true);
+	});
+
+	test("pushsubscriptionchange notifies open windows and renews subscription when key is present", async () => {
+		const w = load({ windows: ["https://omp.example.com/#/"] });
+		const waits: Promise<unknown>[] = [];
+		w.listeners.pushsubscriptionchange({
+			oldSubscription: { options: { applicationServerKey: new Uint8Array([1, 2, 3]) } },
+			waitUntil: (p: Promise<unknown>) => waits.push(p),
+		});
+		await Promise.all(waits);
+		expect(w.posted).toContainEqual({
+			to: "https://omp.example.com/#/",
+			message: { type: "ompw-push-change" },
+		});
+		expect(w.subscribedWith).toHaveLength(1);
+		expect(w.fetches).toContainEqual({
+			url: "/api/push/subscribe",
+			init: expect.objectContaining({ method: "POST" }),
+		});
 	});
 });
 

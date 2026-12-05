@@ -30,6 +30,7 @@ import type * as migrate from "./migrate.ts";
 import * as mode from "./mode.ts";
 import type * as modeLater from "./mode-later.ts";
 import type * as navLayout from "./nav-layout.ts";
+import type * as offline from "./offline.ts";
 import * as omp from "./omp.ts";
 import type * as ompLater from "./omp-later.ts";
 import * as pages from "./pages.ts";
@@ -119,6 +120,7 @@ type LazyKey =
 	| `projects.${Extract<keyof typeof projects.en, string>}`
 	| `chatProjects.${Extract<keyof typeof chatProjects.en, string>}`
 	| `macs.${Extract<keyof typeof macs.en, string>}`
+	| `offline.${Extract<keyof typeof offline.en, string>}`
 	| `push.${Extract<keyof typeof push.en, string>}`
 	| `questions.${Extract<keyof typeof questions.en, string>}`
 	| `guidance.${Extract<keyof typeof guidance.en, string>}`

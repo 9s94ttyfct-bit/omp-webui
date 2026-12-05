@@ -1,8 +1,9 @@
 import type { OmpRelease } from "@shared/omp-install.ts";
 import { CircleCheck, ExternalLink, RefreshCw, TriangleAlert } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
+import { isPopOut } from "../lib/agent-full.ts";
 import { jobErrorText } from "../lib/error-text.ts";
 import { describeHolds, needsYou } from "../lib/omp-holds.ts";
 import { useApp } from "../store/app.ts";
@@ -87,7 +88,28 @@ const ICON_TONES: Record<Tone, string> = {
  * an update — an installed omp outside the versions this web UI is made for. One notice at a time, the most
  * pressing first; a release or a version warning can be put away until the version it names changes.
  */
+const PushPromptBanner = lazy(() => import("./PushPromptBanner.tsx"));
+
 export function OmpUpdateNotice() {
+	const connected = useApp((s) => s.connected);
+	const showPush =
+		connected &&
+		typeof location !== "undefined" &&
+		!isPopOut(location.search) &&
+		globalThis.Notification?.permission === "default";
+	return (
+		<>
+			{showPush ? (
+				<Suspense fallback={null}>
+					<PushPromptBanner />
+				</Suspense>
+			) : null}
+			<OmpNoticeBody />
+		</>
+	);
+}
+
+function OmpNoticeBody() {
 	const t = useT();
 	const state = useOmp((s) => s.state);
 	const log = useOmp((s) => s.log);

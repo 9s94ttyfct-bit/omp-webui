@@ -123,7 +123,12 @@ export function followPushClicks(): () => void {
 	if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return () => {};
 	const listener = (e: MessageEvent) => {
 		const data: unknown = e.data;
-		if (!isRecord(data) || data.type !== "ompw-open") return;
+		if (!isRecord(data)) return;
+		if (data.type === "ompw-push-change") {
+			void import("./push.ts").then((m) => m.autoRenewPush()).catch(() => {});
+			return;
+		}
+		if (data.type !== "ompw-open") return;
 		const target = viewOfPushHash(data.hash);
 		const st = useApp.getState();
 		if (!target) return st.setView({ kind: "new" });
