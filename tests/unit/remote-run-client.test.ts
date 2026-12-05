@@ -125,18 +125,18 @@ function fakeRemote(
 						return;
 					}
 					const ptyId = `P${fake.shells.length + 1}`;
-					const terminal = new Bun.Terminal({
-						cols: msg.cols,
-						rows: msg.rows,
-						data: (_t, data) => {
-							const text = new TextDecoder().decode(data);
-							fake.printed += text;
-							ws.send(JSON.stringify({ t: "pty_data", ptyId, data: text }));
-						},
-					});
 					const proc = Bun.spawn(o.shell ?? ["/bin/bash", "--noprofile", "--norc", "-i"], {
 						cwd: scratch,
-						terminal,
+						// Made with the process (matching `server/pty.ts` #369) so interactive bash/zsh get the PTY as controlling terminal.
+						terminal: {
+							cols: msg.cols,
+							rows: msg.rows,
+							data: (_t, data) => {
+								const text = new TextDecoder().decode(data);
+								fake.printed += text;
+								ws.send(JSON.stringify({ t: "pty_data", ptyId, data: text }));
+							},
+						},
 						// A session of its own, as the remote server's shells are: an interactive shell that is hung up passes the
 						// hangup on to its jobs' group, which without this can be this test process's own (it then dies of SIGHUP).
 						detached: true,
@@ -148,10 +148,13 @@ function fakeRemote(
 							...o.env,
 						},
 					});
+					const terminal = proc.terminal;
+					if (!terminal) throw new Error("the terminal could not be opened");
 					const shell = { proc, ended: false };
 					fake.shells.push(shell);
 					void proc.exited.then((code) => {
 						shell.ended = true;
+						terminal.close();
 						ws.send(JSON.stringify({ t: "pty_exit", ptyId, code }));
 					});
 					ws.data.terminals.set(ptyId, { terminal, proc });

@@ -13,7 +13,7 @@ test("omp waits out the usage limit and the turn continues at the reset, through
 	await api("/api/usage-reset-wait", { enabled: true });
 	const chat = await conversation();
 	try {
-		fixture.backend.limitUntil = Date.now() + 8000;
+		fixture.backend.limitUntil = Date.now() + 10_000;
 		const refusedBefore = turnRefusals(fixture.backend);
 		const chatsBefore = turnChats(fixture.backend).length;
 		const started = chat.next("auto_retry_start");
