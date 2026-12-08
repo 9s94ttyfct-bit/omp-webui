@@ -2300,6 +2300,7 @@
 		"worker-isolation.spec.ts › the worker's API, files and browser all address its isolated server": 0.9,
 		"worker-isolation.spec.ts › worker reporter colors cannot change omp's machine-readable settings": 1.4,
 		"worktrees-tab.spec.ts › a repository that is not looked at says why, in Chinese too": 6.1,
-		"worktrees-tab.spec.ts › lists each worktree with its branch, what is uncommitted and its commits not on the main branch; Refresh looks again": 3.9
+		"worktrees-tab.spec.ts › lists each worktree with its branch, what is uncommitted and its commits not on the main branch; Refresh looks again": 3.9,
+		"files-transfer.spec.ts › downloading › in an iPhone Home Screen app a file goes to the share sheet and the app stays; a sheet iOS refuses is offered on a toast": 2.8
 	}
 }

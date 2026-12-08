@@ -422,6 +422,7 @@
     "tests/unit/terminal-links.test.ts": 31,
     "tests/unit/panel-panes.test.ts": 30,
     "tests/unit/projects.test.ts": 30,
+    "tests/unit/save-share.test.ts": 30,
     "tests/unit/browser-cef.test.ts": 29,
     "tests/unit/palettes.test.ts": 29,
     "tests/unit/kbd.test.ts": 28,

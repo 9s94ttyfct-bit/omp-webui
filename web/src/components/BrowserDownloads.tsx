@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useT } from "../i18n/index.ts";
 import { ownerPage } from "../lib/api.ts";
 import { formatBytes } from "../lib/app-update.ts";
+import { saveLinkClick } from "../lib/save-link.ts";
 import { useApp } from "../store/app.ts";
 import { sendScreen, useScreen } from "../store/browser-screen.ts";
 import { Button, cx } from "./ui.tsx";
@@ -130,6 +131,7 @@ function Row({ d, local }: { d: BrowserDownload; local: boolean }) {
 					<a
 						href={`/api/browser/downloads/${encodeURIComponent(d.id)}/file`}
 						download={d.name}
+						onClick={saveLinkClick}
 						className="inline-flex h-7 shrink-0 items-center rounded-md px-2 text-xs text-accent hover:bg-hover hover:underline"
 						data-testid="browser-download-fetch"
 					>

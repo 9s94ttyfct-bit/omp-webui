@@ -210,6 +210,46 @@ test.describe("downloading", () => {
 		}
 	});
 
+	test("in an iPhone Home Screen app a file goes to the share sheet and the app stays; a sheet iOS refuses is offered on a toast", async ({
+		page,
+	}) => {
+		// What iOS gives a Home Screen app: `navigator.standalone`, a touch screen, and a share sheet (recorded here). The
+		// first share is refused as iOS refuses one too long after the tap; the toast's button then opens it.
+		await page.addInitScript(() => {
+			const shared: { name: string; text: string }[] = [];
+			let refuse = true;
+			Object.assign(window, { shared });
+			Object.defineProperty(navigator, "standalone", { get: () => true });
+			Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+			Object.defineProperty(navigator, "canShare", { value: (d: { files?: File[] }) => Boolean(d.files?.length) });
+			Object.defineProperty(navigator, "share", {
+				value: async (d: { files: File[] }) => {
+					if (refuse) {
+						refuse = false;
+						throw new DOMException("no tap", "NotAllowedError");
+					}
+					for (const f of d.files) shared.push({ name: f.name, text: await f.text() });
+				},
+			});
+		});
+		page.on("download", () => {
+			throw new Error("a Home Screen app must not be sent a download");
+		});
+		await openFiles(page);
+		const url = page.url();
+		await row(page, "README.md").click();
+		await page.getByTestId("file-download").click();
+		const action = page.getByTestId("toast-action").filter({ hasText: "Save" });
+		await expect(action).toBeVisible();
+		await action.click();
+		const shared = () =>
+			page.evaluate(() => (window as unknown as { shared: { name: string; text: string }[] }).shared);
+		await expect.poll(shared).toEqual([{ name: "README.md", text: body("README.md") }]);
+		// The app is where it was: the preview is still on screen, and the page was not navigated.
+		expect(page.url()).toBe(url);
+		await expect(page.getByTestId("file-preview")).toBeVisible();
+	});
+
 	test("a folder is a ZIP: what it holds is said first, hidden things are left out unless asked, and the ZIP has the rest", async ({
 		page,
 	}) => {

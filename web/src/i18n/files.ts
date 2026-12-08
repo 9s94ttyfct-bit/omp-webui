@@ -183,6 +183,13 @@ export const en = {
 	downloadFailed: "Stopped before the end",
 	downloadCancelled: "Cancelled",
 	downloadCancel: "Cancel the download of {name}",
+	shareReady: "{name} is ready",
+	shareSave: "Save",
+	shareUnsupported:
+		"This iOS cannot save a file from the Home Screen app. Open omp-webui in Safari to download {name}.",
+	shareFailed: "Couldn't save {name}: {reason}",
+	shareTooLarge:
+		"{name} is larger than {size}, too large to save from the Home Screen app. Open omp-webui in Safari to download it.",
 	transferCancelAll: "Cancel all",
 	transferCancelOne: "Cancel {name}",
 	transferStateWaiting: "Waiting",

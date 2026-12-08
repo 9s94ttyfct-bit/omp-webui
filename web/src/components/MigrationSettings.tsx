@@ -29,6 +29,7 @@ import { ownerPage } from "../lib/api.ts";
 import { useCopy } from "../lib/clipboard.ts";
 import { codedText } from "../lib/error-text.ts";
 import { formatBytes, isNetworkError, migrateApi } from "../lib/migrate-api.ts";
+import { saveLinkClick } from "../lib/save-link.ts";
 import { useApp } from "../store/app.ts";
 import { GenerateButton, MadePassword, PasswordField } from "./MigratePassword.tsx";
 import { Switch } from "./Switch.tsx";
@@ -628,8 +629,15 @@ function ExportDone({ ex, onDone }: { ex: ExportStatus; onDone: () => void }) {
 			<div className="flex flex-wrap items-center gap-2">
 				{file ? (
 					// A plain navigation, not fetch and a blob: the archive can be many gigabytes, and the macOS shell saves it
-					// through its own download sheet.
-					<a href={MIGRATE_API.exportFile} download={file.name} className={linkButton} data-testid="migrate-download">
+					// through its own download sheet. In an iPhone or iPad Home Screen app it is fetched for the share sheet
+					// (`saveLinkClick`): followed, it would take the app's place.
+					<a
+						href={MIGRATE_API.exportFile}
+						download={file.name}
+						className={linkButton}
+						onClick={saveLinkClick}
+						data-testid="migrate-download"
+					>
 						<Download size={14} /> {t("migrate.download")}
 					</a>
 				) : null}
