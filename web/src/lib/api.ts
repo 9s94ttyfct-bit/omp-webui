@@ -145,6 +145,20 @@ function takeEarly(url: string): { res: Promise<Response | null>; known: Early["
 	return mine;
 }
 
+/** What the offline cache adds to asking for the end of a conversation (`store/history.ts`, `lib/offline-prefetch.ts`). */
+export interface CacheHint {
+	/** The end kept on this device, and its ETag: a 304 answers with it when the page itself holds none. */
+	knownEtag?: string | null;
+	cachedAnswer?: Answer | null;
+	/** Called with an end the server sent in full, to keep it. */
+	onNetworkAnswer?: (etag: string | null, answer: Answer) => void;
+	/**
+	 * False: the answer is not one the reader asked for (the prefetch): it is not put among the ends the page holds, which are
+	 * few and kept for the conversations the reader goes back to, and it does not take the end the document asked for early.
+	 */
+	remember?: boolean;
+}
+
 /**
  * A window of a conversation's history: the end of the path (`tail`), the stretch above or below an entry, or the one around
  * it. `file` is the conversation's file; the answer names its canonical path. A server that sends no ETag is simply asked in full each time.
@@ -153,21 +167,18 @@ async function loadHistory(
 	file: string,
 	req: HistoryRequest,
 	signal?: AbortSignal,
-	cacheHint?: {
-		knownEtag?: string | null;
-		cachedAnswer?: Answer | null;
-		onNetworkAnswer?: (etag: string | null, answer: Answer) => void;
-	},
+	cacheHint?: CacheHint,
 ): Promise<Answer> {
 	const q = historyQuery(file, req);
 	const key = req.kind === "tail" ? q.toString() : null;
+	const remember = cacheHint?.remember !== false;
 	const url = `/api/family?${q}`;
 	let known = key ? tails.get(key) : undefined;
 	if (!known && key && cacheHint?.knownEtag && cacheHint?.cachedAnswer) {
 		known = { etag: cacheHint.knownEtag, answer: cacheHint.cachedAnswer };
 	}
 	let res: Response | null = null;
-	const soon = key ? takeEarly(url) : null;
+	const soon = key && remember ? takeEarly(url) : null;
 	if (soon) {
 		res = await soon.res;
 		// What a 304 means is what the browser held when it asked, which is not always what is held now.
@@ -176,18 +187,22 @@ async function loadHistory(
 	res ??= await fetch(url, { signal, headers: known ? { "if-none-match": known.etag } : {} });
 	if (res.status === 304 && known && key) {
 		// In use: the next end pushes out an older one, not this one.
-		tails.delete(key);
-		tails.set(key, known);
+		if (remember) {
+			tails.delete(key);
+			tails.set(key, known);
+		}
 		return known.answer;
 	}
 	if (!res.ok) return fail(res);
 	const answer = answerOf(await res.json());
 	const etag = res.headers.get("etag");
 	if (key) {
-		tails.delete(key);
-		if (etag) {
-			tails.set(key, { etag, answer });
-			for (const old of [...tails.keys()].slice(0, -KEPT_TAILS)) tails.delete(old);
+		if (remember) {
+			tails.delete(key);
+			if (etag) {
+				tails.set(key, { etag, answer });
+				for (const old of [...tails.keys()].slice(0, -KEPT_TAILS)) tails.delete(old);
+			}
 		}
 		cacheHint?.onNetworkAnswer?.(etag, answer);
 	}

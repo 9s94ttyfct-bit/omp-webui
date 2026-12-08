@@ -143,6 +143,7 @@ export async function putCachedSessions(snapshot: Omit<CachedSessionsSnapshot, "
 	}
 }
 
+/** The kept end of a conversation the page opens: reading it counts as using it, so it is the last to be let go. */
 export async function getCachedConversation(file: string, leaf?: string | null): Promise<CachedConversation | null> {
 	const db = await openDb();
 	if (!db) return null;
@@ -156,6 +157,24 @@ export async function getCachedConversation(file: string, leaf?: string | null):
 		store.put(touched);
 		await txDone(tx);
 		return touched;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The kept end of a conversation, read without counting as a use: what the prefetch asks before it refreshes one, so that a
+ * conversation it only warmed is not ranked as opened (and kept over one that was).
+ */
+export async function peekCachedConversation(file: string, leaf?: string | null): Promise<CachedConversation | null> {
+	const db = await openDb();
+	if (!db) return null;
+	try {
+		const tx = db.transaction(CONVERSATIONS_STORE, "readonly");
+		const row = (await reqPromise(tx.objectStore(CONVERSATIONS_STORE).get(conversationCacheKey(file, leaf)))) as
+			| CachedConversation
+			| undefined;
+		return row ?? null;
 	} catch {
 		return null;
 	}
@@ -182,12 +201,17 @@ async function evictOldestIfOverLimit(store: IDBObjectStore): Promise<void> {
 	});
 }
 
+/**
+ * Keep the end of a conversation. `touch`: it was opened (the default), so it is the last to be let go; the prefetch passes
+ * false and the entry keeps the rank it had (a new one ranks as the least recently used).
+ */
 export async function putCachedConversation(entry: {
 	file: string;
 	leaf?: string | null;
 	etag: string | null;
 	answer: Answer;
 	stats?: FamilyStats | null;
+	touch?: boolean;
 }): Promise<void> {
 	const db = await openDb();
 	if (!db) return;
@@ -205,7 +229,7 @@ export async function putCachedConversation(entry: {
 			answer: entry.answer,
 			stats: entry.stats !== undefined ? entry.stats : (existing?.stats ?? null),
 			cachedAt: now,
-			lastAccessedAt: now,
+			lastAccessedAt: entry.touch === false ? (existing?.lastAccessedAt ?? 0) : now,
 		};
 		await reqPromise(store.put(record));
 		await evictOldestIfOverLimit(store);
@@ -246,15 +270,23 @@ export async function offlineCacheStats(): Promise<OfflineCacheStats> {
 	}
 }
 
+/**
+ * Delete everything kept: the database itself goes, so that a browser whose cache was switched off holds not even an empty
+ * one. A page of another tab that has it open closes it when asked (`onversionchange` in `openDb`).
+ */
 export async function clearOfflineCache(): Promise<void> {
-	const db = await openDb();
-	if (!db) return;
-	try {
-		const tx = db.transaction([META_STORE, CONVERSATIONS_STORE], "readwrite");
-		tx.objectStore(META_STORE).clear();
-		tx.objectStore(CONVERSATIONS_STORE).clear();
-		await txDone(tx);
-	} catch {
-		// Ignore IDB clear errors.
-	}
+	const idb = getIdbFactory();
+	if (!idb) return;
+	const open = dbPromise;
+	dbPromise = null;
+	(await open)?.close();
+	await new Promise<void>((resolve) => {
+		try {
+			const req = idb.deleteDatabase(OFFLINE_DB_NAME);
+			// Blocked: another tab has it open and is closing it; the deletion goes on when it has.
+			req.onsuccess = req.onerror = req.onblocked = () => resolve();
+		} catch {
+			resolve();
+		}
+	});
 }

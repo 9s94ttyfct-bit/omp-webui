@@ -3,13 +3,18 @@ import { installGlobals, restoreGlobals } from "./browser-globals.ts";
 
 installGlobals();
 const { PUSH_DEVICE_KEY } = await import("../../shared/prefs.ts");
-const { autoRenewPush, dismissPushBanner, isPushBannerDismissed, isPushOptedOut, PUSH_OPT_OUT_KEY } = await import(
+const { autoRenewPush, dismissPushBanner, isPushBannerDismissed, PUSH_BANNER_QUIET_MS } = await import(
 	"../../web/src/lib/push.ts"
 );
-const { stopPushPage } = await import("../../web/src/lib/push-presence.ts");
+const { reconcilePushDevice, stopPushPage } = await import("../../web/src/lib/push-presence.ts");
 const { resetSwRegistrationForTest } = await import("../../web/src/lib/sw-register.ts");
 
-describe("PWA push auto-renewal & banner flags", () => {
+/**
+ * What a page of a browser does to keep its Web Push device as the server has it: a device the person revoked stays off, one
+ * the server dropped by itself is subscribed again, one it lists is told the browser's subscription again, and a browser that
+ * never turned push on is never subscribed.
+ */
+describe("keeping this browser's push device", () => {
 	const origWindow = globalThis.window;
 	const origDocument = globalThis.document;
 	const origNavigator = globalThis.navigator;
@@ -17,25 +22,46 @@ describe("PWA push auto-renewal & banner flags", () => {
 	const origLocalStorage = globalThis.localStorage;
 	const origMatchMedia = globalThis.matchMedia;
 
-	let storageMap: Map<string, string>;
-	let subscribes: number;
-	let fetchPosts: { url: string; body: string }[];
-	let existingSub: {
+	const KEY = new Uint8Array([1, 2, 3, 4]);
+	type Sub = {
+		endpoint: string;
 		options: { applicationServerKey: ArrayBuffer };
 		toJSON: () => Record<string, unknown>;
 		unsubscribe: () => Promise<boolean>;
-	} | null;
-	let serverDevices: { id: string }[];
-	let serverKeyB64: string;
+	};
+	const sub = (endpoint: string): Sub => ({
+		endpoint,
+		options: { applicationServerKey: KEY.slice().buffer },
+		toJSON: () => ({ endpoint, keys: { p256dh: "p256", auth: "auth" } }),
+		unsubscribe: async () => {
+			unsubscribed.push(endpoint);
+			if (existingSub?.endpoint === endpoint) existingSub = null;
+			return true;
+		},
+	});
+
+	let storageMap: Map<string, string>;
+	let subscribes: number;
+	let unsubscribed: string[];
+	let posts: { url: string; body: Record<string, unknown> }[];
+	let existingSub: Sub | null;
+	let serverDevices: { id: string; preview: boolean }[];
+	let serverRevoked: string[];
+	let subscribeAnswer: () => Response;
+
+	const subscribePosts = () => posts.filter((p) => p.url.endsWith("/api/push/subscribe"));
+	const ref = () => JSON.parse(storageMap.get(PUSH_DEVICE_KEY) ?? "null");
 
 	beforeEach(() => {
 		resetSwRegistrationForTest();
 		storageMap = new Map();
 		subscribes = 0;
-		fetchPosts = [];
-		serverKeyB64 = Buffer.from([1, 2, 3, 4]).toString("base64url");
+		unsubscribed = [];
+		posts = [];
 		serverDevices = [];
+		serverRevoked = [];
 		existingSub = null;
+		subscribeAnswer = () => Response.json({ id: "dev-new" });
 
 		Object.defineProperty(globalThis, "localStorage", {
 			configurable: true,
@@ -51,30 +77,17 @@ describe("PWA push auto-renewal & banner flags", () => {
 				getSubscription: async () => existingSub,
 				subscribe: async () => {
 					subscribes++;
-					return {
-						options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer },
-						toJSON: () => ({
-							endpoint: "https://push.example/sub",
-							keys: { p256dh: "p256", auth: "auth" },
-						}),
-					};
+					existingSub = sub(`https://push.example/sub-${subscribes}`);
+					return existingSub;
 				},
 			},
 		};
 		const notifyObj = { permission: "granted" };
-		Object.defineProperty(globalThis, "Notification", {
-			configurable: true,
-			writable: true,
-			value: notifyObj,
-		});
+		Object.defineProperty(globalThis, "Notification", { configurable: true, writable: true, value: notifyObj });
 		Object.defineProperty(globalThis, "document", {
 			configurable: true,
 			writable: true,
-			value: {
-				visibilityState: "visible",
-				addEventListener: () => {},
-				removeEventListener: () => {},
-			},
+			value: { visibilityState: "visible", addEventListener: () => {}, removeEventListener: () => {} },
 		});
 		Object.defineProperty(globalThis, "window", {
 			configurable: true,
@@ -83,6 +96,9 @@ describe("PWA push auto-renewal & banner flags", () => {
 				isSecureContext: true,
 				PushManager: function PushManager() {},
 				Notification: notifyObj,
+				// The installed app: the case where the old auto-renewal subscribed a browser that had not turned push on.
+				matchMedia: () => ({ matches: true }),
+				navigator: { standalone: true },
 				addEventListener: () => {},
 				removeEventListener: () => {},
 			},
@@ -101,6 +117,7 @@ describe("PWA push auto-renewal & banner flags", () => {
 				maxTouchPoints: 5,
 				serviceWorker: {
 					register: async () => reg,
+					getRegistration: async () => reg,
 					ready: Promise.resolve(reg),
 					addEventListener: () => {},
 					removeEventListener: () => {},
@@ -112,14 +129,15 @@ describe("PWA push auto-renewal & banner flags", () => {
 			writable: true,
 			value: async (url: string, init?: RequestInit) => {
 				if (init?.method === "POST") {
-					fetchPosts.push({ url, body: String(init.body ?? "") });
-					if (url.includes("/subscribe")) {
-						serverDevices.push({ id: "dev-1" });
-						return new Response(JSON.stringify({ id: "dev-1" }), { status: 200 });
-					}
-					return new Response(JSON.stringify({ ok: true }), { status: 200 });
+					posts.push({ url, body: JSON.parse(String(init.body ?? "{}")) });
+					if (url.endsWith("/subscribe")) return subscribeAnswer();
+					return Response.json({ ok: true });
 				}
-				return new Response(JSON.stringify({ publicKey: serverKeyB64, devices: serverDevices }), { status: 200 });
+				return Response.json({
+					publicKey: Buffer.from(KEY).toString("base64url"),
+					devices: serverDevices,
+					revoked: serverRevoked,
+				});
 			},
 		});
 	});
@@ -139,63 +157,80 @@ describe("PWA push auto-renewal & banner flags", () => {
 		restoreGlobals();
 	});
 
-	test("tracks banner dismissal and opt-out localStorage flags", () => {
+	test("Not now keeps the banner away for 30 days, not for ever", () => {
 		expect(isPushBannerDismissed()).toBe(false);
 		dismissPushBanner();
 		expect(isPushBannerDismissed()).toBe(true);
-
-		expect(isPushOptedOut()).toBe(false);
-		storageMap.set(PUSH_OPT_OUT_KEY, "1");
-		expect(isPushOptedOut()).toBe(true);
+		expect(isPushBannerDismissed(Date.now() + PUSH_BANNER_QUIET_MS + 1000)).toBe(false);
 	});
 
-	test("skips renewal when permission is default or user opted out", async () => {
-		Object.defineProperty(globalThis, "Notification", { configurable: true, value: { permission: "default" } });
+	test("a browser that never turned push on is never subscribed, even an installed app with the permission granted", async () => {
 		expect(await autoRenewPush()).toBe(false);
 		expect(subscribes).toBe(0);
-
-		Object.defineProperty(globalThis, "Notification", { configurable: true, value: { permission: "granted" } });
-		storageMap.set(PUSH_OPT_OUT_KEY, "1");
-		expect(await autoRenewPush()).toBe(false);
-		expect(subscribes).toBe(0);
+		expect(posts).toHaveLength(0);
+		expect(storageMap.has(PUSH_DEVICE_KEY)).toBe(false);
 	});
 
-	test("automatically subscribes when granted in standalone mode, not opted out, and missing local ref", async () => {
+	test("a device revoked elsewhere stays off, whichever of the page's checks runs first (B1)", async () => {
+		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d".repeat(24), id: "dev-revoked" }));
+		serverRevoked = ["dev-revoked"];
+		existingSub = sub("https://push.example/old");
+		// The page opens (`startPushPage` reconciles), then the worker says the subscription changed: both run the one routine.
+		await reconcilePushDevice();
+		expect(await autoRenewPush()).toBe(false);
+		expect(subscribes).toBe(0);
+		expect(subscribePosts()).toHaveLength(0);
+		expect(unsubscribed).toEqual(["https://push.example/old"]);
+		expect(storageMap.has(PUSH_DEVICE_KEY)).toBe(false);
+	});
+
+	test("a device the server dropped by itself (its push service said gone) is subscribed again with a new subscription (M1)", async () => {
+		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d".repeat(24), id: "dev-dropped" }));
+		existingSub = sub("https://push.example/dead");
 		expect(await autoRenewPush()).toBe(true);
+		expect(unsubscribed).toEqual(["https://push.example/dead"]);
 		expect(subscribes).toBe(1);
-		expect(fetchPosts.some((p) => p.url.includes("/api/push/subscribe"))).toBe(true);
-		expect(storageMap.get(PUSH_DEVICE_KEY)).toContain("dev-1");
+		expect(subscribePosts()).toHaveLength(1);
+		expect(subscribePosts()[0].body).toMatchObject({
+			device: "d".repeat(24),
+			subscription: { endpoint: "https://push.example/sub-1" },
+		});
+		expect(ref()).toEqual({ device: "d".repeat(24), id: "dev-new" });
 	});
 
-	test("honors remote revocation when local ref is missing on server", async () => {
-		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d1", id: "dev-revoked" }));
-		serverDevices = [];
-		let unsubscribed = false;
-		existingSub = {
-			options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer },
-			toJSON: () => ({ endpoint: "https://push.example/sub", keys: { p256dh: "a", auth: "b" } }),
-			unsubscribe: async () => {
-				unsubscribed = true;
-				return true;
-			},
-		};
-		expect(await autoRenewPush()).toBe(false);
-		expect(subscribes).toBe(0);
-		expect(unsubscribed).toBe(true);
-		expect(storageMap.get(PUSH_DEVICE_KEY)).toBeUndefined();
-		expect(isPushOptedOut()).toBe(true);
-	});
-
-	test("does not re-subscribe when device and VAPID key already match", async () => {
-		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d1", id: "dev-1" }));
-		serverDevices = [{ id: "dev-1" }];
-		existingSub = {
-			options: { applicationServerKey: new Uint8Array([1, 2, 3, 4]).buffer },
-			toJSON: () => ({ endpoint: "https://push.example/sub", keys: { p256dh: "a", auth: "b" } }),
-			unsubscribe: async () => true,
-		};
+	test("a listed device is told the browser's subscription again, with its own preview choice kept (B2)", async () => {
+		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d".repeat(24), id: "dev-1" }));
+		serverDevices = [{ id: "dev-1", preview: true }];
+		// The browser replaced the subscription (`pushsubscriptionchange`): the worker only told the page.
+		existingSub = sub("https://push.example/replaced");
+		subscribeAnswer = () => Response.json({ id: "dev-1" });
 		expect(await autoRenewPush()).toBe(true);
 		expect(subscribes).toBe(0);
-		expect(fetchPosts).toHaveLength(0);
+		expect(subscribePosts()).toHaveLength(1);
+		expect(subscribePosts()[0].body).toMatchObject({
+			device: "d".repeat(24),
+			preview: true,
+			subscription: { endpoint: "https://push.example/replaced" },
+		});
+		expect(ref()).toEqual({ device: "d".repeat(24), id: "dev-1" });
+	});
+
+	test("revoked while the page was asking: the server refuses the name, and the device is turned off here", async () => {
+		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d".repeat(24), id: "dev-1" }));
+		serverDevices = [{ id: "dev-1", preview: false }];
+		existingSub = sub("https://push.example/live");
+		subscribeAnswer = () => Response.json({ error: "revoked", code: "revoked" }, { status: 410 });
+		expect(await autoRenewPush()).toBe(false);
+		expect(storageMap.has(PUSH_DEVICE_KEY)).toBe(false);
+		expect(unsubscribed).toEqual(["https://push.example/live"]);
+	});
+
+	test("with the permission taken away in the browser, a dropped device is forgotten and nothing is subscribed", async () => {
+		Object.defineProperty(globalThis, "Notification", { configurable: true, value: { permission: "default" } });
+		storageMap.set(PUSH_DEVICE_KEY, JSON.stringify({ device: "d".repeat(24), id: "dev-dropped" }));
+		expect(await autoRenewPush()).toBe(false);
+		expect(subscribes).toBe(0);
+		expect(subscribePosts()).toHaveLength(0);
+		expect(storageMap.has(PUSH_DEVICE_KEY)).toBe(false);
 	});
 });

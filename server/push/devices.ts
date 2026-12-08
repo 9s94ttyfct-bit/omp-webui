@@ -2,7 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../../shared/guards.ts";
-import { cleanLabel, MAX_PUSH_DEVICES, PUSH_DEVICE_ID, type PushDevice } from "../../shared/push.ts";
+import {
+	cleanLabel,
+	MAX_PUSH_DEVICES,
+	MAX_REVOKED_PUSH_DEVICES,
+	PUSH_DEVICE_ID,
+	type PushDevice,
+} from "../../shared/push.ts";
 import { type Receiver, receiverOf } from "./crypto.ts";
 import { allowedEndpoint } from "./endpoint.ts";
 
@@ -11,6 +17,10 @@ import { allowedEndpoint } from "./endpoint.ts";
  * made, which is a capability to send it notifications (the endpoint, and the keys that its messages are encrypted with),
  * so it is never shown to a page and never logged. The file holds the public key of the VAPID key the subscriptions were made
  * with: a different key (the key file was lost) makes every one of them useless, and they are not read.
+ *
+ * It also holds the devices a person revoked (`revoked`, the last `MAX_REVOKED_PUSH_DEVICES`): a device the server drops on its
+ * own (the push service said its subscription is gone) is one its page should subscribe again, one a person revoked is not,
+ * and the page can only tell the two apart by asking.
  */
 export const DEVICES_FILE = "push-devices.json";
 
@@ -54,10 +64,13 @@ export interface NewDevice {
 	remote: boolean;
 }
 
+/** The server's own id for a device, as `upsert` makes it. */
+const ID = /^[A-Za-z0-9_-]{8,64}$/;
+
 function recordOf(raw: unknown, extra: readonly string[]): DeviceRecord | null {
 	if (!isRecord(raw)) return null;
 	const { id, device, endpoint, p256dh, auth, label, lang, preview, remote, createdAt, lastSentAt } = raw;
-	if (typeof id !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
+	if (typeof id !== "string" || !ID.test(id)) return null;
 	if (typeof device !== "string" || !PUSH_DEVICE_ID.test(device)) return null;
 	if (!allowedEndpoint(endpoint, extra)) return null;
 	try {
@@ -81,9 +94,24 @@ function recordOf(raw: unknown, extra: readonly string[]): DeviceRecord | null {
 	};
 }
 
+/** A device a person revoked: the id the list named it by, and the page's own name for it, which may not subscribe again. */
+interface Revoked {
+	id: string;
+	device: string;
+}
+
+function revokedOf(raw: unknown): Revoked | null {
+	if (!isRecord(raw)) return null;
+	const { id, device } = raw;
+	return typeof id === "string" && ID.test(id) && typeof device === "string" && PUSH_DEVICE_ID.test(device)
+		? { id, device }
+		: null;
+}
+
 export class PushDevices {
 	private readonly file: string;
 	private devices: DeviceRecord[] = [];
+	private revoked: Revoked[] = [];
 
 	/** `publicKey`: the VAPID key in use; what was subscribed with another is not read. `extra`: endpoint origins the person allowed. */
 	constructor(
@@ -113,12 +141,20 @@ export class PushDevices {
 			this.devices.push(record);
 		}
 		if (this.devices.length > MAX_PUSH_DEVICES) this.devices.length = MAX_PUSH_DEVICES;
+		if (Array.isArray(stored.revoked)) {
+			this.revoked = stored.revoked
+				.map(revokedOf)
+				.filter((r): r is Revoked => r !== null)
+				.slice(-MAX_REVOKED_PUSH_DEVICES);
+		}
 	}
 
 	/** Written whole and moved into place: a crash mid-write leaves the old file, never half of one. */
 	private save(): void {
 		const tmp = `${this.file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-		writeFileSync(tmp, JSON.stringify({ v: 1, vapid: this.publicKey, devices: this.devices }), { mode: 0o600 });
+		writeFileSync(tmp, JSON.stringify({ v: 1, vapid: this.publicKey, devices: this.devices, revoked: this.revoked }), {
+			mode: 0o600,
+		});
 		renameSync(tmp, this.file);
 	}
 
@@ -145,11 +181,24 @@ export class PushDevices {
 		}));
 	}
 
+	/** The ids of the devices a person revoked, oldest first. */
+	revokedIds(): string[] {
+		return this.revoked.map((r) => r.id);
+	}
+
+	/** Whether a person revoked the device the page calls `device`: such a page turns push off rather than subscribe again. */
+	wasRevoked(device: string): boolean {
+		return this.revoked.some((r) => r.device === device);
+	}
+
 	/**
 	 * Remember a device, or the same device again: one browser has one subscription, so a device that subscribes again (its
 	 * browser made a new one) or an endpoint that is known again replaces what was kept, under the id it had.
 	 */
 	upsert(input: NewDevice, now: number): DeviceRecord {
+		// A page that missed its revocation (it was asking while the person revoked it) must not undo it: turning push on again
+		// makes a new name for the device.
+		if (this.wasRevoked(input.device)) throw new DeviceError("This device's notifications were revoked", 410);
 		const at = this.devices.findIndex((d) => d.device === input.device || d.endpoint === input.endpoint);
 		if (at < 0 && this.devices.length >= MAX_PUSH_DEVICES) {
 			throw new DeviceError(`At most ${MAX_PUSH_DEVICES} devices can have push turned on: revoke one first`, 409);
@@ -186,6 +235,7 @@ export class PushDevices {
 		this.save();
 	}
 
+	/** The device is forgotten without a word to its page: it turned push off itself, or its push service said it is gone. */
 	remove(id: string): boolean {
 		const had = this.devices.length;
 		this.devices = this.devices.filter((d) => d.id !== id);
@@ -194,12 +244,30 @@ export class PushDevices {
 		return true;
 	}
 
-	removeAll(): number {
-		const had = this.devices.length;
-		if (had === 0) return 0;
-		this.devices = [];
+	/** A person revoked the device (from any page): it is forgotten, and its page is told so when it asks (`revokedIds`). */
+	revoke(id: string): boolean {
+		const record = this.get(id);
+		if (!record) return false;
+		this.devices = this.devices.filter((d) => d !== record);
+		this.remember([record]);
 		this.save();
-		return had;
+		return true;
+	}
+
+	/** Revoke every device. */
+	revokeAll(): number {
+		const had = this.devices;
+		if (had.length === 0) return 0;
+		this.devices = [];
+		this.remember(had);
+		this.save();
+		return had.length;
+	}
+
+	private remember(records: readonly DeviceRecord[]): void {
+		this.revoked = [...this.revoked, ...records.map(({ id, device }) => ({ id, device }))].slice(
+			-MAX_REVOKED_PUSH_DEVICES,
+		);
 	}
 
 	receiver(record: DeviceRecord): Receiver {

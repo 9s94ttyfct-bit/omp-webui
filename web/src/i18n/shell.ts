@@ -2,7 +2,9 @@
 export const en = {
 	// App
 	appReconnecting: "Reconnecting to the omp-webui server…",
-	appOffline: "Offline — showing cached conversations in read-only mode.",
+	appOffline: "Offline: this device has no connection, so the omp-webui server cannot be reached.",
+	historyCachedCopy:
+		"Showing the copy kept on this device, which may be out of date. The server could not be reached: {error}",
 	appShowSidebar: "Show sidebar",
 	resizeHint: "Drag or use the arrow keys to resize. Double-click or press Enter for the default size.",
 	resizeSidebar: "Resize sidebar",

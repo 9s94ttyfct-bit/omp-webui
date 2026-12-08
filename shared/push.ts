@@ -21,6 +21,12 @@ export const PUSH_PRESENCE_TTL_MS = 70_000;
 /** The most devices that may be subscribed at once: an upper bound on what the data dir holds, not a number anyone reaches. */
 export const MAX_PUSH_DEVICES = 16;
 
+/**
+ * How many revoked devices the server remembers: enough for every device the list can hold to be revoked a few times over
+ * before a page that was away comes back and asks whether it was one of them.
+ */
+export const MAX_REVOKED_PUSH_DEVICES = 64;
+
 /** What a browser names itself with to the server: made by the page, never shown. */
 export const PUSH_DEVICE_ID = /^[A-Za-z0-9_-]{16,64}$/;
 
@@ -46,6 +52,12 @@ export interface PushList {
 	/** The server's VAPID public key (uncompressed P-256 point, base64url): the `applicationServerKey` of `subscribe`. */
 	publicKey: string;
 	devices: PushDevice[];
+	/**
+	 * The ids of the devices a person revoked (Revoke, Revoke all), newest last, at most `MAX_REVOKED_PUSH_DEVICES`. A device the
+	 * server dropped on its own (the push service said the subscription is gone) is not here: its page subscribes again, while a
+	 * page that finds its own id here turns push off on that device.
+	 */
+	revoked: string[];
 }
 
 /** The body of `POST /api/push/subscribe`: what `PushSubscription.toJSON()` holds, and what the device says of itself. */

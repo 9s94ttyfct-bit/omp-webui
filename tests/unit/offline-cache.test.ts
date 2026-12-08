@@ -6,12 +6,18 @@ import {
 	getCachedSessions,
 	MAX_CACHED_CONVERSATIONS,
 	offlineCacheStats,
+	peekCachedConversation,
 	putCachedConversation,
 	putCachedSessions,
 	setOfflineDbFactoryForTest,
 	updateCachedStats,
 } from "../../web/src/lib/offline-cache.ts";
-import { OFFLINE_CACHE_KEY, offlineCacheEnabled, setOfflineCacheEnabled } from "../../web/src/lib/offline-settings.ts";
+import {
+	OFFLINE_CACHE_KEY,
+	offlineCacheEnabled,
+	setOfflineCacheEnabled,
+	settleOfflineCacheDefault,
+} from "../../web/src/lib/offline-settings.ts";
 
 interface StoreDef {
 	keyPath: string;
@@ -152,6 +158,15 @@ function createMemoryIdb(): IDBFactory {
 			});
 			return openReq as unknown as IDBOpenDBRequest;
 		},
+		/** The database goes whole: what `clearOfflineCache` asks, so that a browser with the cache off holds none. */
+		deleteDatabase: () => {
+			const req = { onsuccess: null as (() => void) | null, onerror: null, onblocked: null };
+			queueMicrotask(() => {
+				stores.clear();
+				req.onsuccess?.();
+			});
+			return req as unknown as IDBOpenDBRequest;
+		},
 	} as unknown as IDBFactory;
 }
 
@@ -207,6 +222,25 @@ describe("offline cache settings", () => {
 		setOfflineCacheEnabled(true);
 		expect(store.get(OFFLINE_CACHE_KEY)).toBe("on");
 		expect(offlineCacheEnabled()).toBe(true);
+	});
+
+	test("the installed app writes its default down, so a tab sharing its storage says the same; a tab writes nothing", () => {
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: { matchMedia: () => ({ matches: false }), navigator: {}, addEventListener: () => {} },
+		});
+		settleOfflineCacheDefault();
+		expect(store.has(OFFLINE_CACHE_KEY)).toBe(false);
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: { matchMedia: () => ({ matches: true }), navigator: {}, addEventListener: () => {} },
+		});
+		settleOfflineCacheDefault();
+		expect(store.get(OFFLINE_CACHE_KEY)).toBe("on");
+		// A choice made before is the person's, and stays.
+		store.set(OFFLINE_CACHE_KEY, "off");
+		settleOfflineCacheDefault();
+		expect(store.get(OFFLINE_CACHE_KEY)).toBe("off");
 	});
 });
 
@@ -296,5 +330,25 @@ describe("offline IndexedDB cache", () => {
 		await clearOfflineCache();
 		expect((await offlineCacheStats()).conversations).toBe(0);
 		expect((await offlineCacheStats()).hasSessions).toBe(false);
+	});
+
+	test("what the prefetch reads and keeps does not rank it above the conversations that were opened", async () => {
+		for (let i = 0; i < MAX_CACHED_CONVERSATIONS; i++) {
+			await putCachedConversation({ file: `/s/${i}.jsonl`, etag: `"e-${i}"`, answer: sampleAnswer(`/s/${i}.jsonl`) });
+			await new Promise((r) => setTimeout(r, 2));
+		}
+		// The prefetch peeks at the oldest one and keeps a new one: neither counts as opened.
+		expect(await peekCachedConversation("/s/0.jsonl")).not.toBeNull();
+		await putCachedConversation({
+			file: "/s/warm.jsonl",
+			etag: '"w"',
+			answer: sampleAnswer("/s/warm.jsonl"),
+			touch: false,
+		});
+		// Over the limit, the least recently opened goes: the warmed one, not a conversation the reader opened.
+		expect(await peekCachedConversation("/s/warm.jsonl")).toBeNull();
+		expect(await peekCachedConversation("/s/0.jsonl")).not.toBeNull();
+		await putCachedConversation({ file: "/s/new.jsonl", etag: '"n"', answer: sampleAnswer("/s/new.jsonl") });
+		expect(await peekCachedConversation("/s/0.jsonl")).toBeNull();
 	});
 });

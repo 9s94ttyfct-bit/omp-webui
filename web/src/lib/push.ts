@@ -11,58 +11,54 @@ import { t, useLang } from "../i18n/index.ts";
 import { ApiError } from "./api.ts";
 import { setNotifications } from "./attention.ts";
 import { httpText } from "./http-text.ts";
+import { isStandalone, pageStorage } from "./offline-settings.ts";
 import { pushDevice, rememberPushDevice } from "./push-presence.ts";
 import { inShell } from "./shell-notify.ts";
 import { registerServiceWorker } from "./sw-register.ts";
 
-export const PUSH_OPT_OUT_KEY = "ompw.pushOptOut";
+/**
+ * Turning Web Push on and off for this browser, and the devices the server notifies (Settings › Notifications when this page is
+ * closed, and the banner that offers it). Loaded by that card's and that banner's chunks, and by a page of a browser that has
+ * push on (`reconcilePushDevice`); what runs on every such page is `push-presence.ts`.
+ *
+ * Push is on for this browser while it keeps the server's id for it (`pushDevice()`): only turning it on (a click) makes one, and
+ * nothing else turns it on (`autoRenewPush` maintains a device that is on and never makes one).
+ */
+
+/** When the person last said "Not now" to the banner (milliseconds since the epoch). */
 export const PUSH_BANNER_DISMISSED_KEY = "ompw.pushBannerDismissed";
+/** How long "Not now" keeps the banner away: a later visit may be a better moment, a daily nag is not. */
+export const PUSH_BANNER_QUIET_MS = 30 * 24 * 60 * 60 * 1000;
 
-function storage(): Storage | null {
-	try {
-		return typeof localStorage === "undefined" ? null : localStorage;
-	} catch {
-		return null;
-	}
+/** What changes whether the banner is wanted: push turned on or off here, the banner put away. */
+const stateListeners = new Set<() => void>();
+
+function pushStateChanged(): void {
+	for (const fn of stateListeners) fn();
 }
 
-export function isPushOptedOut(): boolean {
-	return storage()?.getItem(PUSH_OPT_OUT_KEY) === "1";
+/** Hear every change of push on this page (turned on, off, revoked, the banner put away). Returns the way to stop. */
+export function onPushStateChange(fn: () => void): () => void {
+	stateListeners.add(fn);
+	return () => stateListeners.delete(fn);
 }
 
-function setPushOptOut(optOut: boolean): void {
-	try {
-		if (optOut) storage()?.setItem(PUSH_OPT_OUT_KEY, "1");
-		else storage()?.removeItem(PUSH_OPT_OUT_KEY);
-	} catch {
-		// Ignore storage errors.
-	}
-}
-
-export function isPushBannerDismissed(): boolean {
-	return storage()?.getItem(PUSH_BANNER_DISMISSED_KEY) === "1";
+export function isPushBannerDismissed(now = Date.now()): boolean {
+	const at = Number(pageStorage()?.getItem(PUSH_BANNER_DISMISSED_KEY));
+	return Number.isFinite(at) && at > 0 && now - at < PUSH_BANNER_QUIET_MS;
 }
 
 export function dismissPushBanner(): void {
 	try {
-		storage()?.setItem(PUSH_BANNER_DISMISSED_KEY, "1");
+		pageStorage()?.setItem(PUSH_BANNER_DISMISSED_KEY, String(Date.now()));
 	} catch {
-		// Ignore storage errors.
+		// Storage that refuses: the banner comes back with the next page.
 	}
+	pushStateChanged();
 }
-
-/**
- * Turning Web Push on and off for this browser, and the devices the server notifies (Settings › Notifications when this page is
- * closed). Imported only by that card's chunk; what runs on every page is `push-presence.ts`.
- */
 
 /** Why this browser cannot be notified when no page is open, or that it can. */
 export type PushSupport = "ok" | "macApp" | "needsHttps" | "needsApp" | "unsupported";
-
-/** Whether this page runs as an iPhone or iPad home-screen app (`navigator.standalone` is Safari's own flag). */
-const standalone = (): boolean =>
-	(navigator as Navigator & { standalone?: boolean }).standalone === true ||
-	matchMedia("(display-mode: standalone)").matches;
 
 /** An iPhone or iPad, one that asks for desktop sites (an iPad says it is a Mac) included. */
 const onApple = (): boolean =>
@@ -75,7 +71,7 @@ export function pushSupport(): PushSupport {
 	if (!window.isSecureContext) return "needsHttps";
 	if ("serviceWorker" in navigator && "PushManager" in window && "Notification" in window) return "ok";
 	// Safari on an iPhone or iPad offers push to a Home Screen app only: in a tab the objects are not there.
-	return onApple() && !standalone() ? "needsApp" : "unsupported";
+	return onApple() && !isStandalone() ? "needsApp" : "unsupported";
 }
 
 /** The server refused or failed: its sentence, for the page to show. */
@@ -121,22 +117,23 @@ const newDeviceName = (): string =>
 	Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 /**
- * Turn Web Push on for this browser: ask permission (from the click that called this: iOS refuses to ask otherwise), register the
- * service worker, subscribe against the server's key, tell the server, and turn the notification setting on (the server pushes only
- * while Settings has notifications on). Throws `PushBlocked` when the person says no.
+ * Subscribe this browser against the server's key and tell the server, under the device name `device`. The browser's
+ * subscription is used as it is unless it was made against another key (the server's key was made again) or `fresh` asks for a
+ * new one (the server dropped the device because its push service said the subscription is gone). The server takes the same
+ * device again as the same one (`upsert`), so this is also how a device that is on is kept up to date.
  */
 async function syncPushSubscription(opts: {
 	registration: ServiceWorkerRegistration;
-	list?: PushList;
+	list: PushList;
+	device: string;
 	preview: boolean;
-	activateMaster: boolean;
+	fresh: boolean;
 }): Promise<void> {
-	const { publicKey } = opts.list ?? (await pushApi.list());
-	const key = bytesOf(publicKey);
+	const key = bytesOf(opts.list.publicKey);
 	let subscription = await opts.registration.pushManager.getSubscription();
-	// A subscription made against another key (the server's key was made again) is no use: no push service takes its messages.
-	if (subscription && !sameBytes(subscription.options.applicationServerKey, key)) {
-		await subscription.unsubscribe();
+	// A subscription made against another key is no use: no push service takes its messages.
+	if (subscription && (opts.fresh || !sameBytes(subscription.options.applicationServerKey, key))) {
+		await subscription.unsubscribe().catch(() => false);
 		subscription = null;
 	}
 	subscription ??= await opts.registration.pushManager.subscribe({
@@ -145,79 +142,98 @@ async function syncPushSubscription(opts: {
 	});
 	const json = subscription.toJSON();
 	if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) throw new Error(t("push.noSubscription"));
-	const device = pushDevice()?.device ?? newDeviceName();
 	const made = await pushApi.subscribe({
 		subscription: { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } },
-		device,
-		label: cleanLabel(deviceLabel(navigator.userAgent, navigator.maxTouchPoints, standalone())),
+		device: opts.device,
+		label: cleanLabel(deviceLabel(navigator.userAgent, navigator.maxTouchPoints, isStandalone())),
 		lang: useLang.getState().lang,
 		preview: opts.preview,
 	});
-	rememberPushDevice({ device, id: made.id });
-	if (opts.activateMaster) await setNotifications(true);
+	rememberPushDevice({ device: opts.device, id: made.id });
 }
 
-export async function enablePush(preview = false): Promise<void> {
-	const permission =
-		Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
-	if (permission !== "granted") throw new PushBlocked(permission);
-	setPushOptOut(false);
-	dismissPushBanner();
+/** The worker, registered and active: push needs it. */
+async function activeWorker(): Promise<ServiceWorkerRegistration> {
 	const registration =
 		(await registerServiceWorker()) ??
 		(await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }));
 	await navigator.serviceWorker.ready;
-	await syncPushSubscription({ registration, preview, activateMaster: true });
+	return registration;
+}
+
+/**
+ * Turn Web Push on for this browser: ask permission (from the click that called this: iOS refuses to ask otherwise), register the
+ * service worker, subscribe against the server's key, tell the server, and turn the notification setting on (the server pushes only
+ * while Settings has notifications on). Throws `PushBlocked` when the person says no.
+ */
+export async function enablePush(preview = false): Promise<void> {
+	try {
+		const permission =
+			Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
+		if (permission !== "granted") throw new PushBlocked(permission);
+		const registration = await activeWorker();
+		const list = await pushApi.list();
+		const ref = pushDevice();
+		// A name the person revoked cannot subscribe again: turning push on again is a new device.
+		const device = ref && !list.revoked.includes(ref.id) ? ref.device : newDeviceName();
+		await syncPushSubscription({ registration, list, device, preview, fresh: false });
+		await setNotifications(true);
+	} finally {
+		pushStateChanged();
+	}
+}
+
+/** This browser's push is over, from here or from the server: what it keeps of it goes, and so does its subscription. */
+async function forgetDevice(): Promise<void> {
+	rememberPushDevice(null);
+	pushStateChanged();
+	await dropSubscription().catch(() => {});
 }
 
 let renewInFlight: Promise<boolean> | null = null;
 
 async function runAutoRenewPush(): Promise<boolean> {
+	const ref = pushDevice();
+	if (ref === null || pushSupport() !== "ok") return false;
+	if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
 	try {
-		if (pushSupport() !== "ok") return false;
-		if (Notification.permission !== "granted" || isPushOptedOut()) return false;
-		if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+		const list = await pushApi.list();
+		if (list.revoked.includes(ref.id)) {
+			await forgetDevice();
+			return false;
+		}
+		const known = list.devices.find((d) => d.id === ref.id);
+		// The person took this site's notifications away in the browser: its subscription went with them, and nothing here can make
+		// another. A device the server still lists is left to the server, which drops it at its next push.
+		if (Notification.permission !== "granted") {
+			if (!known) await forgetDevice();
+			return false;
+		}
 		const registration = await registerServiceWorker();
 		if (!registration) return false;
 		await navigator.serviceWorker.ready;
-		const list = await pushApi.list();
-		const ref = pushDevice();
-		const sub = await registration.pushManager.getSubscription();
-		if (ref !== null) {
-			const serverHasDevice = list.devices.some((d) => d.id === ref.id);
-			if (!serverHasDevice) {
-				// Revoked from another page or session: honor the server state and clean up locally instead of re-subscribing.
-				setPushOptOut(true);
-				await sub?.unsubscribe().catch(() => {});
-				rememberPushDevice(null);
-				return false;
-			}
-			const subMatchesKey = sub !== null && sameBytes(sub.options.applicationServerKey, bytesOf(list.publicKey));
-			if (subMatchesKey) return true;
-			await syncPushSubscription({
-				registration,
-				list,
-				preview: false,
-				activateMaster: false,
-			});
-			return true;
-		}
-		if (!standalone()) return false;
+		// Missing without a revocation: the server dropped it because its push service said the subscription is gone, so a new
+		// one is made. Listed: the subscription the browser has now is said again (it may have replaced it, `pushsubscriptionchange`).
 		await syncPushSubscription({
 			registration,
 			list,
-			preview: false,
-			activateMaster: true,
+			device: ref.device,
+			preview: known?.preview ?? false,
+			fresh: known === undefined,
 		});
 		return true;
-	} catch {
+	} catch (e) {
+		// Revoked while this page was asking: the server refused the device's name.
+		if (e instanceof ApiError && e.code === "revoked") await forgetDevice();
 		return false;
 	}
 }
 
 /**
- * When notification permission is already granted and the user has not explicitly opted out on this device,
- * verify or silently restore the Web Push subscription on startup or subscription-change events.
+ * Keep this browser's push as the server has it, for a browser that turned it on: a device the person revoked (on any page) is
+ * turned off here; one the server dropped by itself is subscribed again; one it lists is told the browser's subscription again,
+ * keeping its preview choice (a browser may replace its subscription at any time). Runs when a page of such a browser opens and
+ * when the worker says the browser replaced the subscription. Never turns push on: a browser without a device has nothing to keep.
  */
 export function autoRenewPush(): Promise<boolean> {
 	if (renewInFlight) return renewInFlight;
@@ -237,27 +253,19 @@ async function dropSubscription(): Promise<void> {
 
 /** Turn Web Push off for this browser: the server forgets the device and the browser its subscription. */
 export async function disablePush(): Promise<void> {
-	setPushOptOut(true);
 	const ref = pushDevice();
 	if (ref) await pushApi.unsubscribe(ref.device);
-	await dropSubscription();
-	rememberPushDevice(null);
+	await forgetDevice();
 }
 
 /** Take one device off the server's list; this browser's own subscription goes with it when it is this browser's. */
 export async function revokeDevice(id: string): Promise<void> {
 	await pushApi.revoke(id);
-	if (pushDevice()?.id === id) {
-		setPushOptOut(true);
-		await dropSubscription();
-		rememberPushDevice(null);
-	}
+	if (pushDevice()?.id === id) await forgetDevice();
 }
 
 /** Take every device off the list, this browser's included. */
 export async function revokeAllDevices(): Promise<void> {
-	setPushOptOut(true);
 	await pushApi.revokeAll();
-	await dropSubscription();
-	rememberPushDevice(null);
+	await forgetDevice();
 }

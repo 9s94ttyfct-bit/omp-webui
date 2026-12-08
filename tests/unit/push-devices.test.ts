@@ -6,7 +6,7 @@ import { b64u, generateVapidKey } from "../../server/push/crypto.ts";
 import { DEVICES_FILE, DeviceError, type NewDevice, PushDevices } from "../../server/push/devices.ts";
 import { allowedEndpoint, extraOrigins } from "../../server/push/endpoint.ts";
 import { loadVapid, VAPID_FILE } from "../../server/push/vapid.ts";
-import { MAX_PUSH_DEVICES } from "../../shared/push.ts";
+import { MAX_PUSH_DEVICES, MAX_REVOKED_PUSH_DEVICES } from "../../shared/push.ts";
 import { expectMode } from "../support/modes.ts";
 import { has } from "../support/needs.ts";
 import { tempDir } from "../support/temp-dirs.ts";
@@ -195,13 +195,42 @@ describe("the devices", () => {
 		const store = new PushDevices(data, key.publicKey);
 		const a = store.upsert(device(), 1);
 		const b = store.upsert(device(), 1);
-		expect(store.remove("nobody")).toBe(false);
-		expect(store.remove(a.id)).toBe(true);
+		expect(store.revoke("nobody")).toBe(false);
+		expect(store.revoke(a.id)).toBe(true);
 		expect(store.get(a.id)).toBeUndefined();
-		expect(store.removeAll()).toBe(1);
+		expect(store.revokeAll()).toBe(1);
 		expect(store.get(b.id)).toBeUndefined();
-		expect(store.removeAll()).toBe(0);
+		expect(store.revokeAll()).toBe(0);
 		expect(new PushDevices(data, key.publicKey).size).toBe(0);
+	});
+
+	test("a revocation is remembered across a restart, a drop by the server is not, and a revoked device cannot subscribe again", async () => {
+		const data = dir();
+		const key = await generateVapidKey();
+		const store = new PushDevices(data, key.publicKey);
+		const revoked = store.upsert(device(), 1);
+		const dropped = store.upsert(device(), 1);
+		store.revoke(revoked.id);
+		// What `deliver` does when the push service answers 410: the device is gone, nobody revoked it.
+		store.remove(dropped.id);
+		const again = new PushDevices(data, key.publicKey);
+		expect(again.revokedIds()).toEqual([revoked.id]);
+		// The dropped device's page subscribes again under its own name; the revoked one's is refused.
+		expect(again.upsert({ ...device(), device: dropped.device }, 2).id).not.toBe(dropped.id);
+		expect(() => again.upsert({ ...device(), device: revoked.device }, 2)).toThrow(DeviceError);
+	});
+
+	test("the revoked list is bounded: the oldest revocations go first", async () => {
+		const data = dir();
+		const key = await generateVapidKey();
+		const store = new PushDevices(data, key.publicKey);
+		const ids: string[] = [];
+		for (let i = 0; i < MAX_REVOKED_PUSH_DEVICES + 3; i++) {
+			const d = store.upsert(device(), 1);
+			ids.push(d.id);
+			store.revoke(d.id);
+		}
+		expect(store.revokedIds()).toEqual(ids.slice(-MAX_REVOKED_PUSH_DEVICES));
 	});
 
 	test("the last send is noted to the minute: a conversation that talks a lot does not write the file each time", async () => {

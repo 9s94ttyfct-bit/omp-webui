@@ -1,56 +1,79 @@
 import { Bell } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useT } from "../i18n/index.ts";
 import { errorText } from "../lib/error-text.ts";
 import { isStandalone } from "../lib/offline-settings.ts";
-import { dismissPushBanner, enablePush, isPushBannerDismissed, PushBlocked, pushSupport } from "../lib/push.ts";
+import {
+	dismissPushBanner,
+	enablePush,
+	isPushBannerDismissed,
+	onPushStateChange,
+	PushBlocked,
+	pushSupport,
+} from "../lib/push.ts";
+import { pushDevice } from "../lib/push-presence.ts";
 import { usePushStrings } from "../lib/push-strings.ts";
 import { inRemoteShell } from "../lib/shell-notify.ts";
 import { Button } from "./ui.tsx";
 
 /**
- * Lightweight, dismissible top bar prompting to enable Web Push notifications when permission is still `"default"`.
- * Clicking Enable calls `enablePush()` synchronously in the user gesture so Safari/iOS/Chrome permit `requestPermission()`.
+ * What can change whether the banner is wanted while it is on screen: push turned on or off on this page (the banner, Settings),
+ * "Not now", another tab of this browser doing either (`storage`), and the browser's own permission changing (its site settings).
+ */
+function subscribe(changed: () => void): () => void {
+	const stop = onPushStateChange(changed);
+	window.addEventListener("storage", changed);
+	let status: PermissionStatus | null = null;
+	let live = true;
+	void navigator.permissions
+		?.query({ name: "notifications" })
+		.then((s) => {
+			if (!live) return;
+			status = s;
+			s.addEventListener("change", changed);
+		})
+		.catch(() => {});
+	return () => {
+		live = false;
+		stop();
+		window.removeEventListener("storage", changed);
+		status?.removeEventListener("change", changed);
+	};
+}
+
+/**
+ * Lightweight, dismissible bar offering Web Push while this browser could have it and has not been asked: the permission is still
+ * `"default"`, push is not on here, and "Not now" was not said in the last 30 days. Clicking Enable calls `enablePush()` in the
+ * click itself, so that Safari/iOS/Chrome permit `requestPermission()`.
  */
 export default function PushPromptBanner({ sidebar = false }: { sidebar?: boolean }) {
 	const t = useT();
 	const ready = usePushStrings();
 	const [busy, setBusy] = useState(false);
-	const [done, setDone] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const wanted = useSyncExternalStore(
+		subscribe,
+		() =>
+			!(sidebar && isStandalone()) &&
+			!inRemoteShell() &&
+			pushSupport() === "ok" &&
+			Notification.permission === "default" &&
+			pushDevice() === null &&
+			!isPushBannerDismissed(),
+	);
 
-	if (
-		done ||
-		!ready ||
-		(sidebar && isStandalone()) ||
-		inRemoteShell() ||
-		pushSupport() !== "ok" ||
-		Notification.permission !== "default" ||
-		isPushBannerDismissed()
-	) {
-		return null;
-	}
+	if (!ready || !wanted) return null;
 
 	const onEnable = () => {
 		setBusy(true);
 		setError(null);
 		void enablePush()
-			.then(() => {
-				setDone(true);
-			})
 			.catch((e) => {
-				setBusy(false);
-				if (e instanceof PushBlocked) {
-					setDone(true);
-					return;
-				}
-				setError(errorText(e));
-			});
-	};
-
-	const onDismiss = () => {
-		dismissPushBanner();
-		setDone(true);
+				// A "no" (or a prompt closed without an answer) is the same as "Not now": asking again at once would be a nag.
+				if (e instanceof PushBlocked) dismissPushBanner();
+				else setError(errorText(e));
+			})
+			.finally(() => setBusy(false));
 	};
 
 	return (
@@ -71,7 +94,7 @@ export default function PushPromptBanner({ sidebar = false }: { sidebar?: boolea
 				<Button data-testid="push-banner-enable" disabled={busy} onClick={onEnable} size="sm" variant="primary">
 					{t("push.bannerEnable")}
 				</Button>
-				<Button data-testid="push-banner-dismiss" disabled={busy} onClick={onDismiss} size="sm" variant="ghost">
+				<Button data-testid="push-banner-dismiss" disabled={busy} onClick={dismissPushBanner} size="sm" variant="ghost">
 					{t("push.bannerLater")}
 				</Button>
 			</div>

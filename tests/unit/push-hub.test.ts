@@ -589,6 +589,25 @@ describe("the requests", () => {
 		expect(a.id).not.toBe(b.id);
 	});
 
+	test("the list names the devices a person revoked, not one the push service dropped, and a revoked page cannot subscribe again", async () => {
+		const hub = await open();
+		const revoked = await subscribe(hub);
+		const dropped = await subscribe(hub);
+		await call(hub, `${PUSH_API}/revoke`, { id: revoked.id });
+		answer = 410;
+		await finish(hub);
+		const list: PushList = await (await call(hub, PUSH_API, undefined, "GET")).json();
+		expect(list.devices).toEqual([]);
+		expect(list.revoked).toEqual([revoked.id]);
+		const again = await call(hub, `${PUSH_API}/subscribe`, {
+			subscription: { endpoint: `${origin}/${revoked.device}-new`, keys: newReceiver().keys },
+			device: revoked.device,
+		});
+		expect(again.status).toBe(410);
+		expect(await again.json()).toMatchObject({ code: "revoked" });
+		expect(dropped.id).not.toBe(revoked.id);
+	});
+
 	test("the preview switch is per device and changes what that device is sent next", async () => {
 		const hub = await open();
 		const a = await subscribe(hub);

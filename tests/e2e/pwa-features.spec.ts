@@ -1,8 +1,8 @@
 import { expect, test } from "./fixtures.ts";
 
 /**
- * End-to-end checks for the PWA additions: Offline cache settings UI, dismissible push notification prompt,
- * and mobile drawer touch swipe navigation.
+ * End-to-end checks for the PWA additions: the Offline cache settings card, the dismissible push notification prompt, and the
+ * real service worker, which keeps the app only while the offline cache is on.
  */
 
 test("Offline cache setting card persists toggle state and clears stored cache", async ({ page }) => {
@@ -47,13 +47,15 @@ test("Push prompt banner appears when permission is default and stays dismissed 
 	await expect(banner).toBeVisible();
 	await page.getByTestId("push-banner-dismiss").click();
 	await expect(banner).toHaveCount(0);
-	await expect.poll(() => page.evaluate(() => localStorage.getItem("ompw.pushBannerDismissed"))).toBe("1");
+	await expect
+		.poll(() => page.evaluate(() => Number(localStorage.getItem("ompw.pushBannerDismissed"))))
+		.toBeGreaterThan(Date.now() - 60_000);
 
 	await page.reload();
 	await expect(banner).toHaveCount(0);
 });
 
-test("Real Service Worker precaches App Shell and static assets when allowed", async ({
+test("Real Service Worker keeps the app's page once the offline cache is on, and nothing while it is off", async ({
 	browser,
 	e2eServer,
 	workerStorageState,
@@ -65,24 +67,32 @@ test("Real Service Worker precaches App Shell and static assets when allowed", a
 		serviceWorkers: "allow",
 	});
 	const page = await context.newPage();
+	const ompwCaches = () => page.evaluate(async () => (await caches.keys()).filter((k) => k.startsWith("ompw-")));
 	try {
+		// A browser tab: the setting is off, so no worker is registered and nothing is kept.
 		await page.goto("/");
+		await expect(page.getByTestId("sidebar-footer")).toBeVisible();
+		expect(await page.evaluate(async () => Boolean(await navigator.serviceWorker.getRegistration("/")))).toBe(false);
+		expect(await ompwCaches()).toEqual([]);
+
+		await page.evaluate(() => localStorage.setItem("ompw.offlineCache", "on"));
+		await page.reload();
 		await expect
-			.poll(async () => {
-				return page.evaluate(async () => {
-					const reg = await navigator.serviceWorker.getRegistration("/");
-					return Boolean(reg?.active);
-				});
-			})
+			.poll(() => page.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration("/"))?.active)))
 			.toBe(true);
 		await expect
-			.poll(async () => {
-				return page.evaluate(async () => {
-					const keys = await caches.keys();
-					return keys.some((k) => k.startsWith("ompw-"));
-				});
-			})
+			.poll(() =>
+				page.evaluate(async () => {
+					const shell = (await caches.keys()).find((k) => k.startsWith("ompw-shell-"));
+					return shell ? Boolean(await (await caches.open(shell)).match("/__app_shell__")) : false;
+				}),
+			)
 			.toBe(true);
+
+		// Switched off: everything kept goes.
+		await page.evaluate(() => localStorage.setItem("ompw.offlineCache", "off"));
+		await page.reload();
+		await expect.poll(ompwCaches).toEqual([]);
 	} finally {
 		await context.close();
 	}

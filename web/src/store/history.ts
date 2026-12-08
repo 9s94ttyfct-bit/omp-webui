@@ -1,7 +1,8 @@
 import type { SessionEntry, SessionFileData } from "@shared/protocol.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { t } from "../i18n/index.ts";
 import type { Answer } from "../lib/answer.ts";
-import { ApiError, api, type HistoryRequest } from "../lib/api.ts";
+import { ApiError, api, type CacheHint, type HistoryRequest } from "../lib/api.ts";
 import type { Extras } from "../lib/family.ts";
 import {
 	figuresOf,
@@ -94,6 +95,23 @@ const NO_EXTRAS: Extras = { entries: [], leads: new Map() };
 const NO_ENTRIES: SessionEntry[] = [];
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/**
+ * What a failed question for the end of a conversation does to the page. `hydrated`: what the page shows is the copy this device
+ * kept (the offline cache), not an answer of the server's. `empty`: a live conversation's file the server no longer has is an
+ * empty history. `cached`: the server could not be reached (not an answer of its own), so the kept copy stays, said to be one,
+ * with Retry. `drop`: the server refused this page (401), so the kept copy goes and the error stays. `error`: the error, with
+ * Retry, over whatever the page held, as without the cache.
+ */
+export function endFailure(
+	e: unknown,
+	{ missingOk, hydrated }: { missingOk: boolean; hydrated: boolean },
+): "empty" | "cached" | "drop" | "error" {
+	if (missingOk && e instanceof ApiError && e.status === 404) return "empty";
+	if (!hydrated) return "error";
+	if (!(e instanceof ApiError)) return "cached";
+	return e.status === 401 ? "drop" : "error";
+}
+
 export function useHistory(opts: HistoryOptions): History {
 	const { file, leaf, unwritten, missingOk, refetchKey, attempt } = opts;
 	const [held, setHeld] = useState<Held | null>(null);
@@ -181,13 +199,7 @@ export function useHistory(opts: HistoryOptions): History {
 					if (!(e instanceof ApiError && e.code === "unknown_entry")) throw e;
 				}
 			}
-			let cacheHint:
-				| {
-						knownEtag?: string | null;
-						cachedAnswer?: Answer | null;
-						onNetworkAnswer?: (etag: string | null, answer: Answer) => void;
-				  }
-				| undefined;
+			let cacheHint: CacheHint | undefined;
 			if (offlineCacheEnabled()) {
 				const { getCachedConversation, putCachedConversation } = await import("../lib/offline-cache.ts");
 				const cached = await getCachedConversation(file, leaf);
@@ -239,19 +251,26 @@ export function useHistory(opts: HistoryOptions): History {
 			})
 			.catch((e) => {
 				if (token !== newest.current || mine !== epoch.current) return;
-				// A live conversation's file that the session list holds but the server no longer finds (deleted under it): show
-				// the live transcript instead of an error.
-				if (missingOk && e instanceof ApiError && e.status === 404) {
-					commit(null);
-					setEmpty(true);
-					setError(null);
-				} else if (heldRef.current?.file === file && !(e instanceof ApiError && e.status === 404)) {
-					// Already hydrated from offline cache: keep the cached view visible when offline revalidation fails.
-					setError(null);
-				} else {
-					setError(messageOf(e));
-					setGone(e instanceof ApiError && e.status === 404);
+				const hydrated = hydratedAnswer !== null && heldRef.current?.file === file;
+				switch (endFailure(e, { missingOk, hydrated })) {
+					case "empty":
+						// A live conversation's file that the session list holds but the server no longer finds (deleted under it):
+						// show the live transcript instead of an error.
+						commit(null);
+						setEmpty(true);
+						setError(null);
+						return;
+					case "cached":
+						setError(t("shell.historyCachedCopy", { error: messageOf(e) }));
+						setGone(false);
+						return;
+					case "drop":
+						lastAnswer.current = null;
+						commit(null);
+						break;
 				}
+				setError(messageOf(e));
+				setGone(e instanceof ApiError && e.status === 404);
 			})
 			.finally(() => {
 				if (token === newest.current) pending.current = false;
@@ -290,10 +309,8 @@ export function useHistory(opts: HistoryOptions): History {
 					if (!now || now.file !== file) return false;
 					const next = withStats(now, stats);
 					commit(next);
-					void import("../lib/offline-settings.ts").then(({ offlineCacheEnabled }) => {
-						if (!offlineCacheEnabled()) return;
-						return import("../lib/offline-cache.ts").then((m) => m.updateCachedStats(file, stats, now.asked));
-					});
+					if (offlineCacheEnabled())
+						void import("../lib/offline-cache.ts").then((m) => m.updateCachedStats(file, stats, now.asked));
 					return figuresOf(next, figureEntriesRef.current) !== null;
 				},
 			),

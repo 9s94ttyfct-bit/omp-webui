@@ -308,7 +308,11 @@ export class PushHub {
 		const p = url.pathname;
 		if (p === PUSH_API) {
 			if (req.method !== "GET") return fail("GET required", 405);
-			return json({ publicKey: this.key.publicKey, devices: this.devices.list() } satisfies PushList);
+			return json({
+				publicKey: this.key.publicKey,
+				devices: this.devices.list(),
+				revoked: this.devices.revokedIds(),
+			} satisfies PushList);
 		}
 		if (req.method !== "POST") return fail("POST required", 405);
 		// Said by the request itself before a byte of it is read; a body with no length is checked once read.
@@ -333,9 +337,9 @@ export class PushHub {
 				return json({ removed: record ? this.devices.remove(record.id) : false });
 			}
 			case `${PUSH_API}/revoke`:
-				return json({ removed: typeof body.id === "string" && this.devices.remove(body.id) });
+				return json({ removed: typeof body.id === "string" && this.devices.revoke(body.id) });
 			case `${PUSH_API}/revoke-all`:
-				return json({ removed: this.devices.removeAll() });
+				return json({ removed: this.devices.revokeAll() });
 			case `${PUSH_API}/preview`:
 				if (typeof body.id !== "string" || typeof body.preview !== "boolean")
 					return fail("id and preview are required");
@@ -390,7 +394,10 @@ export class PushHub {
 			);
 			return json({ id: record.id } satisfies PushSubscribed);
 		} catch (e) {
-			if (e instanceof DeviceError) return fail(e.message, e.status);
+			// A revoked device's page says so in its own code: it turns push off instead of showing an error.
+			if (e instanceof DeviceError) {
+				return json({ error: e.message, ...(e.status === 410 ? { code: "revoked" } : {}) }, e.status);
+			}
 			throw e;
 		}
 	}

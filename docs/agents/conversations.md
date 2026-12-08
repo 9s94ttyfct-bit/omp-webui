@@ -45,7 +45,7 @@ Edit a prompt or regenerate a reply to create a branch and flip between versions
 - ⌘K / Ctrl+K anywhere: search palette.
 - Conversation header: rename pencil, download button (export).
 - Settings › Conversations & files › Conversations: *Name new conversations automatically*, *Keep thinking expanded*, *Show how long tool calls run* (All tool calls / Shell commands only / Off).
-- Settings › Conversations & files › Offline cache (PWA): per-device toggle (`ompw.offlineCache`, default on in standalone PWA mode and off in normal browser tabs) to cache the sidebar list and up to 20 recently opened conversations in IndexedDB (`ompw-offline-v1`) for offline read-only browsing, plus a button to clear cached conversations and static App Shell caches; automatically cleared on `401`.
+- Settings › Conversations & files › Offline cache: per-browser toggle (`ompw.offlineCache`; on by default in the installed app, which saves that default so tabs of a browser sharing its storage follow it, off in browser tabs). While on, the sidebar list and the latest part of up to 20 conversations (opened ones and the 5 most recent) are kept in IndexedDB (`ompw-offline-v1`) and the app itself in the service worker's `ompw-` caches, for opening at once and read-only browsing without a connection. Switching it off, *Clear offline cache* and a `401` delete all of it; while off the service worker keeps nothing (and is unregistered unless push needs it).
 
 ## Settings
 

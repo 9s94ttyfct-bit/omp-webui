@@ -1,6 +1,6 @@
 import { isRecord } from "@shared/guards.ts";
 import { PUSH_DEVICE_KEY } from "@shared/prefs.ts";
-import { PUSH_API, PUSH_HEARTBEAT_MS, type PushList } from "@shared/push.ts";
+import { PUSH_HEARTBEAT_MS } from "@shared/push.ts";
 import { useApp } from "../store/app.ts";
 import { shownConversation, windowInUse } from "./attention.ts";
 import { socket } from "./ws.ts";
@@ -9,8 +9,8 @@ import { socket } from "./ws.ts";
  * What a page that is open does for Web Push (#629), kept apart from the card that turns it on (`components/PushSettings.tsx`,
  * lazy) because it runs on every page of a device that has it on: the device's name, what this page shows (the server does not
  * push a conversation to a device whose page is in use and shows that conversation, `isLookingAt`), a click on a notification
- * that came while this page was open, and whether the server still has the device. Loaded only by a browser that has Web Push on
- * (`startAttention` asks `PUSH_DEVICE_KEY` first), so that no other page carries it.
+ * that came while this page was open, and keeping the device as the server has it (`reconcilePushDevice`). Loaded only by a
+ * browser that has Web Push on (`startAttention` asks `PUSH_DEVICE_KEY` first), so that no other page carries it.
  */
 
 /** This browser as the server knows it: its own name for itself (what presence says) and the id the server gave it (what revoke names). */
@@ -40,7 +40,7 @@ export function rememberPushDevice(ref: PushDeviceRef | null): void {
 		// No storage: the page cannot say who it is, and push is as if it were off here.
 	}
 	if (ref === null) stopPushPage();
-	else startPushPage();
+	else beginPushPage();
 }
 
 /**
@@ -124,8 +124,9 @@ export function followPushClicks(): () => void {
 	const listener = (e: MessageEvent) => {
 		const data: unknown = e.data;
 		if (!isRecord(data)) return;
+		// The browser replaced its subscription (the worker says so, and does nothing else): the server is told the new one.
 		if (data.type === "ompw-push-change") {
-			void import("./push.ts").then((m) => m.autoRenewPush()).catch(() => {});
+			void reconcilePushDevice();
 			return;
 		}
 		if (data.type !== "ompw-open") return;
@@ -141,30 +142,19 @@ export function followPushClicks(): () => void {
 }
 
 /**
- * Whether the server still has this browser's device: one revoked from another page (or by "Revoke all") has no push left, and a
- * page that kept thinking it had would leave its own notifications off and show none. Asked once per page, when it opens.
+ * Keep this browser's device as the server has it (`autoRenewPush`): one a person revoked from another page (or by "Revoke all")
+ * is turned off here, one the server dropped by itself is subscribed again, and one it lists is told the browser's subscription
+ * again. The one routine that does so; asked when a page of such a browser opens, and when the worker says the browser replaced
+ * the subscription.
  */
-export async function reconcilePushDevice(): Promise<void> {
-	const ref = pushDevice();
-	if (ref === null) return;
-	try {
-		const res = await fetch(PUSH_API, { cache: "no-store" });
-		if (!res.ok) return;
-		const list: PushList = await res.json();
-		if (!list.devices.some((d) => d.id === ref.id)) rememberPushDevice(null);
-	} catch {
-		// The server cannot be asked now: what is kept stays until it can.
-	}
+export function reconcilePushDevice(): Promise<boolean> {
+	return import("./push.ts").then((m) => m.autoRenewPush()).catch(() => false);
 }
 
 let stopPage: (() => void) | null = null;
 
-/**
- * What a page of a browser that has Web Push on does, once and for as long as it has it on: say where it stands, hear a click on a
- * notification, and find out whether the server still has the device. Does nothing in a browser that has none. The same call
- * again changes nothing.
- */
-export function startPushPage(): void {
+/** Say where this page stands and hear clicks on notifications, once, for as long as the browser has push on. */
+function beginPushPage(): void {
 	const ref = pushDevice();
 	if (stopPage !== null || ref === null) return;
 	const stops = [startPresence(ref.device), followPushClicks()];
@@ -172,6 +162,16 @@ export function startPushPage(): void {
 		for (const stop of stops) stop();
 		stopPage = null;
 	};
+}
+
+/**
+ * What a page of a browser that has Web Push on does when it opens: say where it stands, hear a click on a notification, and
+ * bring the device up to date with the server (`reconcilePushDevice`). Does nothing in a browser that has none. The same call
+ * again changes nothing.
+ */
+export function startPushPage(): void {
+	if (stopPage !== null || pushDevice() === null) return;
+	beginPushPage();
 	void reconcilePushDevice();
 }
 

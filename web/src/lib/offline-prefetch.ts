@@ -1,6 +1,6 @@
 import type { SessionSummary } from "@shared/protocol.ts";
 import { api } from "./api.ts";
-import { getCachedConversation, putCachedConversation } from "./offline-cache.ts";
+import { peekCachedConversation, putCachedConversation } from "./offline-cache.ts";
 import { offlineCacheEnabled } from "./offline-settings.ts";
 
 const PREFETCH_COUNT = 5;
@@ -8,6 +8,11 @@ const PREFETCH_DELAY_MS = 1200;
 
 let scheduledHandle: ReturnType<typeof setTimeout> | number | null = null;
 let runSerial = 0;
+/**
+ * The conversations the last prefetch was for, newest first: a list that changes while a conversation runs (its time and size,
+ * every second or two) asks again only when another conversation comes into the five or one leaves them.
+ */
+let warmed: string | null = null;
 
 function cancelScheduledIdle(): void {
 	if (scheduledHandle === null) return;
@@ -36,13 +41,10 @@ function scheduleIdle(fn: () => void): void {
 }
 
 /**
- * After session list loads online and offline caching is enabled, serially warm up the
- * tail of up to 5 most recent non-archived conversations in IndexedDB during browser idle time.
+ * With the offline cache on and the page online, keep the ends of the five most recent conversations that are not archived, one
+ * after the other while the browser is idle: once per start of the page, and again when another conversation comes into the five.
  */
 export function scheduleOfflinePrefetch(sessions: readonly SessionSummary[], archived: readonly string[]): void {
-	runSerial++;
-	const mine = runSerial;
-	cancelScheduledIdle();
 	if (!offlineCacheEnabled()) return;
 	if (typeof navigator !== "undefined" && navigator.onLine === false) return;
 
@@ -52,16 +54,21 @@ export function scheduleOfflinePrefetch(sessions: readonly SessionSummary[], arc
 		.sort((a, b) => b.modifiedAt - a.modifiedAt)
 		.slice(0, PREFETCH_COUNT)
 		.map((s) => s.file);
-	if (targets.length === 0) return;
-
+	const key = targets.join("\0");
+	if (targets.length === 0 || key === warmed) return;
+	runSerial++;
+	const mine = runSerial;
+	warmed = key;
 	scheduleIdle(() => {
 		scheduledHandle = null;
 		void warmSequentially(targets, mine);
 	});
 }
 
+/** Stop what is queued or going on; the next list warms the five again (they may not all have been kept). */
 export function cancelOfflinePrefetch(): void {
 	runSerial++;
+	warmed = null;
 	cancelScheduledIdle();
 }
 
@@ -70,13 +77,16 @@ async function warmSequentially(files: readonly string[], runId: number): Promis
 		if (runId !== runSerial || !offlineCacheEnabled()) return;
 		if (typeof navigator !== "undefined" && navigator.onLine === false) return;
 		try {
-			const cached = await getCachedConversation(file);
+			const cached = await peekCachedConversation(file);
 			if (runId !== runSerial) return;
 			await api.history(file, { kind: "tail" }, undefined, {
 				knownEtag: cached?.etag ?? null,
 				cachedAnswer: cached?.answer ?? null,
+				// The page's own memory of ends is for what the reader opens: a warmed end must not push out the one on screen.
+				remember: false,
 				onNetworkAnswer: (etag, answer) => {
-					if (offlineCacheEnabled()) void putCachedConversation({ file, etag, answer });
+					if (runId === runSerial && offlineCacheEnabled())
+						void putCachedConversation({ file, etag, answer, touch: false });
 				},
 			});
 		} catch {

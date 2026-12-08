@@ -6,13 +6,16 @@ import { isPushPayload, openHash, type PushPayload } from "../../shared/push.ts"
 
 /**
  * The service worker is a plain file in `web/public` (it is not built, and the page's code does not import it), so the page's
- * rules are held to it here: what it may do (almost nothing), what it shows, and where a click goes.
+ * rules are held to it here: what it may keep (nothing while the offline cache is off), what it shows, and where a click goes.
  */
 
 const PUBLIC = join(import.meta.dirname, "../../web/public");
 const source = readFileSync(join(PUBLIC, "sw.js"), "utf8");
 /** The worker's code, its comments taken out (they say what it does not do). */
 const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+const SHELL = "ompw-shell-v2";
+const ASSETS = "ompw-assets-v2";
 
 interface Shown {
 	title: string;
@@ -23,7 +26,9 @@ interface MockResponse {
 	status: number;
 	type?: string;
 	body?: string;
+	headers: { get: (name: string) => string | null };
 	clone: () => MockResponse;
+	text: () => Promise<string>;
 }
 
 interface Worker {
@@ -37,20 +42,25 @@ interface Worker {
 	claimed: number;
 	fetches: { url: string; init?: Record<string, unknown> }[];
 	cacheStore: Map<string, Map<string, MockResponse>>;
-	subscribedWith: unknown[];
+	subscribed: number;
 }
 
-function mockResponse(body = "", init: { status?: number; type?: string } = {}): MockResponse {
+function mockResponse(body = "", init: { status?: number; type?: string; contentType?: string } = {}): MockResponse {
 	const status = init.status ?? 200;
-	const res: MockResponse = {
+	const contentType = init.contentType ?? (body.startsWith("<html") ? "text/html; charset=utf-8" : "text/javascript");
+	return {
 		ok: status >= 200 && status < 300,
 		status,
 		type: init.type ?? "basic",
 		body,
-		clone: () => mockResponse(body, { status, type: init.type }),
+		headers: { get: (name: string) => (name.toLowerCase() === "content-type" ? contentType : null) },
+		clone: () => mockResponse(body, { ...init, contentType }),
+		text: async () => body,
 	};
-	return res;
 }
+
+/** A tick for what the worker does when it starts (it looks whether its shell cache is there). */
+const settle = () => new Promise((r) => setTimeout(r, 0));
 
 /** The worker's code run against a stand-in of the service worker's global scope. */
 function load(
@@ -60,7 +70,6 @@ function load(
 		origin?: string;
 		initialCaches?: Record<string, Record<string, MockResponse>>;
 		fetchImpl?: (url: string, init?: Record<string, unknown>) => Promise<MockResponse>;
-		renewedSub?: { toJSON: () => Record<string, unknown> };
 	} = {},
 ) {
 	const cacheStore = new Map<string, Map<string, MockResponse>>();
@@ -78,7 +87,7 @@ function load(
 		claimed: 0,
 		fetches: [],
 		cacheStore,
-		subscribedWith: [],
+		subscribed: 0,
 	};
 	const origin = options.origin ?? "https://omp.example.com";
 	const windows = (options.windows ?? []).map((url) => ({
@@ -103,13 +112,9 @@ function load(
 				match: async (key: string) => bucket.get(key),
 			};
 		},
-		match: async (key: string) => {
-			for (const map of cacheStore.values()) {
-				const hit = map.get(key);
-				if (hit) return hit;
-			}
-			return undefined;
-		},
+		has: async (name: string) => cacheStore.has(name),
+		// As the browser's: a read in one named cache, which makes no cache.
+		match: async (key: string, opts: { cacheName: string }) => cacheStore.get(opts.cacheName)?.get(key),
 		keys: async () => [...cacheStore.keys()],
 		delete: async (name: string) => cacheStore.delete(name),
 	};
@@ -142,14 +147,21 @@ function load(
 				w.shown.push({ title, options: shown });
 			},
 			pushManager: {
-				subscribe: async (opts: unknown) => {
-					w.subscribedWith.push(opts);
-					return options.renewedSub ?? { toJSON: () => ({ endpoint: "https://push.example/new" }) };
+				subscribe: async () => {
+					w.subscribed++;
+					return { toJSON: () => ({ endpoint: "https://push.example/new" }) };
 				},
 			},
 		},
 	};
 	vm.runInNewContext(source, { self, URL, encodeURIComponent, caches, fetch });
+	return w;
+}
+
+/** A worker whose offline cache is on: its shell cache is there when it starts, as the page's `ompw-offline-cache` left it. */
+async function loadCaching(options: Parameters<typeof load>[0] = {}) {
+	const w = load({ ...options, initialCaches: { [SHELL]: {}, ...options.initialCaches } });
+	await settle();
 	return w;
 }
 
@@ -178,6 +190,13 @@ async function click(w: Worker, hash: unknown): Promise<void> {
 	await Promise.all(waits);
 }
 
+/** An event with `waitUntil`, and what it asked to wait for. */
+async function fire(w: Worker, type: string, event: Record<string, unknown> = {}): Promise<void> {
+	const waits: Promise<unknown>[] = [];
+	w.listeners[type]({ ...event, waitUntil: (p: Promise<unknown>) => waits.push(p) });
+	await Promise.all(waits);
+}
+
 const payload = (over: Partial<PushPayload> = {}): PushPayload => ({
 	v: 1,
 	kind: "finished",
@@ -190,26 +209,25 @@ const payload = (over: Partial<PushPayload> = {}): PushPayload => ({
 
 async function dispatchFetch(
 	w: Worker,
-	request: { url: string; method?: string; mode?: string; accept?: string },
+	request: { url: string; method?: string; mode?: string },
 ): Promise<{ responded: boolean; response?: MockResponse }> {
 	let promise: Promise<MockResponse> | null = null;
+	const waits: Promise<unknown>[] = [];
 	w.listeners.fetch({
-		request: {
-			url: request.url,
-			method: request.method ?? "GET",
-			mode: request.mode ?? "same-origin",
-			headers: { get: (name: string) => (name.toLowerCase() === "accept" ? (request.accept ?? "") : null) },
-		},
+		request: { url: request.url, method: request.method ?? "GET", mode: request.mode ?? "same-origin" },
 		respondWith: (p: Promise<MockResponse>) => {
 			promise = p;
 		},
+		waitUntil: (p: Promise<unknown>) => waits.push(p),
 	});
 	if (!promise) return { responded: false };
-	return { responded: true, response: await promise };
+	const response = await promise;
+	await Promise.all(waits);
+	return { responded: true, response };
 }
 
 describe("what the worker may do", () => {
-	test("it only registers expected lifecycle, push, message, and static fetch listeners (no XHR/IndexedDB/localStorage)", () => {
+	test("it registers lifecycle, push, message and fetch listeners, and touches no page storage", () => {
 		expect(code).not.toMatch(/\bXMLHttpRequest\b|\bindexedDB\b|\blocalStorage\b|\bimportScripts\b/);
 		expect(Object.keys(load().listeners).sort()).toEqual([
 			"activate",
@@ -222,8 +240,38 @@ describe("what the worker may do", () => {
 		]);
 	});
 
-	test("fetch strictly bypasses APIs, WebSocket, browser-engine, token URLs, non-GET, and cross-origin requests", async () => {
+	test("while the offline cache is off it keeps nothing and answers nothing: every request goes to the network untouched", async () => {
 		const w = load();
+		await settle();
+		for (const req of [
+			{ url: "https://omp.example.com/", mode: "navigate" },
+			{ url: "https://omp.example.com/assets/app-abc123.js" },
+			{ url: "https://omp.example.com/pdfjs/cmaps/a.bcmap" },
+			{ url: "https://omp.example.com/icon-192.png" },
+		]) {
+			expect(await dispatchFetch(w, req)).toEqual({ responded: false });
+		}
+		expect(w.fetches).toHaveLength(0);
+		expect([...w.cacheStore.keys()]).toEqual([]);
+	});
+
+	test("switched off while on, it stops keeping at once", async () => {
+		const w = await loadCaching();
+		await fire(w, "message", { data: { type: "ompw-offline-cache", on: false } });
+		expect(await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" })).toEqual({ responded: false });
+		expect([...w.cacheStore.keys()]).toEqual([]);
+	});
+
+	test("switched on, it keeps the app's page and the icons at once, so the next launch needs no connection", async () => {
+		const w = load({ fetchImpl: async (url) => mockResponse(url === "/" ? "<html>app</html>" : "png") });
+		await settle();
+		await fire(w, "message", { data: { type: "ompw-offline-cache", on: true } });
+		expect(w.cacheStore.get(SHELL)?.get("/__app_shell__")?.body).toBe("<html>app</html>");
+		expect(w.cacheStore.get(SHELL)?.has("/icon-192.png")).toBe(true);
+	});
+
+	test("fetch strictly bypasses APIs, WebSocket, browser-engine, token URLs, non-GET, and cross-origin requests", async () => {
+		const w = await loadCaching();
 		for (const req of [
 			{ url: "https://omp.example.com/api/sessions" },
 			{ url: "https://omp.example.com/ws" },
@@ -238,106 +286,95 @@ describe("what the worker may do", () => {
 		expect(w.fetches).toHaveLength(0);
 	});
 
-	test("navigation requests use Network-First, keep App Shell fallback for offline launch, and never cache 401", async () => {
+	test("navigations go to the network first; only an HTML success is kept as the app's page, which answers offline", async () => {
 		let failNetwork = false;
-		let status = 200;
-		const w = load({
+		let next = mockResponse("<html>v1</html>");
+		const w = await loadCaching({
 			fetchImpl: async () => {
 				if (failNetwork) throw new Error("offline");
-				return mockResponse(`<html>status=${status}</html>`, { status });
+				return next;
 			},
 		});
+		const shell = () => w.cacheStore.get(SHELL)?.get("/__app_shell__")?.body;
 
-		const live = await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" });
-		expect(live.responded).toBe(true);
-		expect(live.response?.body).toBe("<html>status=200</html>");
-		expect(w.cacheStore.get("ompw-shell-v1")?.get("/__app_shell__")?.body).toBe("<html>status=200</html>");
+		expect((await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" })).response?.body).toBe(
+			"<html>v1</html>",
+		);
+		expect(shell()).toBe("<html>v1</html>");
 
-		status = 401;
-		const locked = await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" });
-		expect(locked.response?.status).toBe(401);
-		expect(w.cacheStore.get("ompw-shell-v1")?.get("/__app_shell__")?.body).toBe("<html>status=200</html>");
+		next = mockResponse("<html>locked</html>", { status: 401 });
+		expect((await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" })).response?.status).toBe(401);
+		// A picture or a PDF opened in a tab is no app page.
+		next = mockResponse("%PDF", { contentType: "application/pdf" });
+		await dispatchFetch(w, { url: "https://omp.example.com/favicon.png", mode: "navigate" });
+		expect(shell()).toBe("<html>v1</html>");
 
 		failNetwork = true;
 		const offline = await dispatchFetch(w, { url: "https://omp.example.com/#/s/chat", mode: "navigate" });
-		expect(offline.response?.status).toBe(200);
-		expect(offline.response?.body).toBe("<html>status=200</html>");
+		expect(offline.response?.body).toBe("<html>v1</html>");
 	});
 
-	test("static assets use Cache-First, never cache 404 or opaque responses, and clear on message", async () => {
-		const w = load({
+	test("code is served from the cache first, never kept when it failed, and thrown away when the page names another build", async () => {
+		const w = await loadCaching({
 			fetchImpl: async (url) => {
 				if (url.endsWith("/missing.js")) return mockResponse("not found", { status: 404 });
 				if (url.endsWith("/opaque.js")) return mockResponse("opaque", { status: 200, type: "opaque" });
+				if (url === "https://omp.example.com/") return mockResponse('<html><script src="/assets/index-B.js"></script>');
 				return mockResponse("console.log('bundle')");
+			},
+			initialCaches: {
+				[SHELL]: { "/__app_shell__": mockResponse('<html><script src="/assets/index-A.js"></script>') },
 			},
 		});
 
-		const first = await dispatchFetch(w, { url: "https://omp.example.com/assets/app-abc123.js" });
-		expect(first.response?.body).toBe("console.log('bundle')");
-		expect(w.fetches).toHaveLength(1);
-
-		const second = await dispatchFetch(w, { url: "https://omp.example.com/assets/app-abc123.js" });
-		expect(second.response?.body).toBe("console.log('bundle')");
+		await dispatchFetch(w, { url: "https://omp.example.com/assets/app-abc123.js" });
+		await dispatchFetch(w, { url: "https://omp.example.com/assets/app-abc123.js" });
 		expect(w.fetches).toHaveLength(1);
 
 		await dispatchFetch(w, { url: "https://omp.example.com/assets/missing.js" });
 		await dispatchFetch(w, { url: "https://omp.example.com/assets/opaque.js" });
-		expect(w.cacheStore.get("ompw-assets-v1")?.has("/assets/missing.js")).toBe(false);
-		expect(w.cacheStore.get("ompw-assets-v1")?.has("/assets/opaque.js")).toBe(false);
+		expect(w.cacheStore.get(ASSETS)?.has("/assets/missing.js")).toBe(false);
+		expect(w.cacheStore.get(ASSETS)?.has("/assets/opaque.js")).toBe(false);
 
-		const waits: Promise<unknown>[] = [];
-		w.listeners.message({
-			data: { type: "ompw-clear-cache" },
-			waitUntil: (p: Promise<unknown>) => waits.push(p),
-		});
-		await Promise.all(waits);
-		expect(w.cacheStore.has("ompw-assets-v1")).toBe(false);
-		expect(w.cacheStore.has("ompw-shell-v1")).toBe(false);
+		await dispatchFetch(w, { url: "https://omp.example.com/", mode: "navigate" });
+		expect(w.cacheStore.has(ASSETS)).toBe(false);
 	});
 
-	test("a new worker takes over at once, precaches icons, and cleans old ompw-* caches on activate", async () => {
+	test("the PDF viewer's files, the manifest and the icons come from the cache and are fetched again behind it", async () => {
+		let version = "1";
+		const w = await loadCaching({ fetchImpl: async () => mockResponse(`wasm v${version}`) });
+		const url = "https://omp.example.com/pdfjs/wasm/openjpeg.wasm";
+		expect((await dispatchFetch(w, { url })).response?.body).toBe("wasm v1");
+		version = "2";
+		expect((await dispatchFetch(w, { url })).response?.body).toBe("wasm v1");
+		expect((await dispatchFetch(w, { url })).response?.body).toBe("wasm v2");
+		await dispatchFetch(w, { url: "https://omp.example.com/manifest.webmanifest" });
+		expect(w.cacheStore.get(SHELL)?.has("/manifest.webmanifest")).toBe(true);
+	});
+
+	test("a new worker takes over at once and deletes the caches of the version before", async () => {
 		const w = load({
 			initialCaches: {
-				"ompw-shell-v0": { "/__app_shell__": mockResponse("old") },
+				"ompw-shell-v1": { "/__app_shell__": mockResponse("<html>old</html>") },
+				"ompw-assets-v1": { "/assets/a.js": mockResponse("old") },
 				"unrelated-cache": { "/keep": mockResponse("keep") },
 			},
-			fetchImpl: async (url) => {
-				if (url.includes("apple-touch-icon")) throw new Error("optional missing");
-				return mockResponse("asset");
-			},
 		});
-		const installWaits: Promise<unknown>[] = [];
-		w.listeners.install({ waitUntil: (p: Promise<unknown>) => installWaits.push(p) });
+		await fire(w, "install");
 		expect(w.skipped).toBe(1);
-		await Promise.all(installWaits);
-		expect(w.cacheStore.get("ompw-shell-v1")?.has("/icon-192.png")).toBe(true);
-
-		const waits: Promise<unknown>[] = [];
-		w.listeners.activate({ waitUntil: (p: Promise<unknown>) => waits.push(p) });
-		await Promise.all(waits);
+		await fire(w, "activate");
 		expect(w.claimed).toBe(1);
-		expect(w.cacheStore.has("ompw-shell-v0")).toBe(false);
-		expect(w.cacheStore.has("unrelated-cache")).toBe(true);
+		expect([...w.cacheStore.keys()]).toEqual(["unrelated-cache"]);
 	});
 
-	test("pushsubscriptionchange notifies open windows and renews subscription when key is present", async () => {
+	test("pushsubscriptionchange only tells the open pages: the worker subscribes nothing and sends nothing", async () => {
 		const w = load({ windows: ["https://omp.example.com/#/"] });
-		const waits: Promise<unknown>[] = [];
-		w.listeners.pushsubscriptionchange({
+		await fire(w, "pushsubscriptionchange", {
 			oldSubscription: { options: { applicationServerKey: new Uint8Array([1, 2, 3]) } },
-			waitUntil: (p: Promise<unknown>) => waits.push(p),
 		});
-		await Promise.all(waits);
-		expect(w.posted).toContainEqual({
-			to: "https://omp.example.com/#/",
-			message: { type: "ompw-push-change" },
-		});
-		expect(w.subscribedWith).toHaveLength(1);
-		expect(w.fetches).toContainEqual({
-			url: "/api/push/subscribe",
-			init: expect.objectContaining({ method: "POST" }),
-		});
+		expect(w.posted).toEqual([{ to: "https://omp.example.com/#/", message: { type: "ompw-push-change" } }]);
+		expect(w.subscribed).toBe(0);
+		expect(w.fetches).toHaveLength(0);
 	});
 });
 
