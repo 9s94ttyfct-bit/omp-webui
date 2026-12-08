@@ -44,9 +44,12 @@ test("the box names the open list and its highlighted command; an entry pressed 
 	).violations;
 	expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 
-	// Pressed rather than clicked with a mouse (no mousedown first): the entry is inserted all the same.
+	// Pressed rather than clicked with a mouse (no mousedown first): the entry is inserted all the same, as the chip in front
+	// of the box, which holds its arguments (none yet).
 	await options.nth(0).press("Enter");
-	await expect(box).toHaveValue(/^\/security/);
+	await expect(page.getByTestId("composer-command")).toHaveText("/security");
+	await expect(box).toHaveValue("");
+	await expect(box).toHaveAttribute("aria-label", "Arguments of /security");
 	await expect(list).toHaveCount(0);
 	await expect(box).not.toHaveAttribute("aria-activedescendant");
 });

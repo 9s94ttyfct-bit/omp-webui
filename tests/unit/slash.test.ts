@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import {
+	actsOnPick,
+	commandPrefix,
 	isCommand,
 	loadedCommands,
 	loadedSlash,
+	slashAt,
 	slashName,
 	unknownSlash,
 	WEB_EQUIVALENTS,
@@ -105,4 +108,33 @@ test("a command omp runs at once is told from a message that only looks like one
 	expect(isCommand("/nonsense", false, [])).toBe(true);
 	// Text with images is a message: the composer reads no command out of it.
 	expect(isCommand("/context now", true, catalog)).toBe(false);
+});
+
+test("a command omp runs, once a space follows it, is the chip in front of the message; anything else stays text", () => {
+	expect(commandPrefix("/skill:review the diff", catalog)).toEqual({ name: "skill:review", prefix: "/skill:review " });
+	expect(commandPrefix("/models ", catalog)).toEqual({ name: "models", prefix: "/models " });
+	// Still being typed, a path, a name omp would not run, a command further in.
+	expect(commandPrefix("/context", catalog)).toBeNull();
+	expect(commandPrefix("/tmp/a.ts is broken", catalog)).toBeNull();
+	expect(commandPrefix("/clear now", catalog)).toBeNull();
+	expect(commandPrefix("see /context ", catalog)).toBeNull();
+});
+
+test("a /name typed after the start is found up to the caret, and the text around it is what is left", () => {
+	expect(slashAt("review this /sk", 15)).toEqual({ start: 12, query: "sk", rest: "review this" });
+	// A lone slash opens the whole menu; the caret may be in the middle of the text.
+	expect(slashAt("fix / the bug", 5)).toEqual({ start: 4, query: "", rest: "fix the bug" });
+	expect(slashAt("line one\n/con", 13)).toEqual({ start: 9, query: "con", rest: "line one" });
+	// The start of the message is the menu's usual case; a path, a word glued to the slash, a caret inside a word are not.
+	expect(slashAt("/con", 4)).toBeNull();
+	expect(slashAt("see src/main.ts", 15)).toBeNull();
+	expect(slashAt("a /b/c", 6)).toBeNull();
+	expect(slashAt("try /context now", 7)).toBeNull();
+});
+
+test("only the Loaded dialog's commands act when picked, unless omp's catalog has one of the name", () => {
+	expect(actsOnPick("status", catalog)).toBe(true);
+	expect(actsOnPick("Skills", catalog)).toBe(true);
+	expect(actsOnPick("context", catalog)).toBe(false);
+	expect(actsOnPick("status", [...catalog, cmd("status")])).toBe(false);
 });

@@ -26,7 +26,7 @@ import { useImeGuard } from "../lib/ime.ts";
 import { SOFT_KEYBOARD_QUERY, useCrampedRow, useMediaQuery } from "../lib/media.ts";
 import { type Recall, recallDown, recallUp } from "../lib/recall.ts";
 import { matches, useShortcutLabel } from "../lib/shortcuts.ts";
-import { loadedCommands, loadedSlash, unknownSlash } from "../lib/slash.ts";
+import { actsOnPick, commandPrefix, loadedCommands, loadedSlash, slashAt, unknownSlash } from "../lib/slash.ts";
 import type { UploadScope } from "../lib/upload.ts";
 import { socket } from "../lib/ws.ts";
 import { useApp } from "../store/app.ts";
@@ -178,19 +178,45 @@ interface Suggestion {
 	label: string;
 	description?: string;
 	hint?: string;
+	/** The command it puts at the start of the message, and the text left without what was typed of it (`slashAt`). */
+	command?: { name: string; rest: string };
 }
 
-function suggestionsFor(text: string, commands: SlashCommand[]): Suggestion[] {
-	if (!text.startsWith("/") || text.includes("\n")) return [];
-	const space = text.indexOf(" ");
-	if (space < 0) {
-		const q = text.slice(1).toLowerCase();
-		return commands
-			.filter((c) => c.name.toLowerCase().includes(q) || c.aliases?.some((a) => a.toLowerCase().startsWith(q)))
-			.sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
-			.slice(0, 40)
-			.map((c) => ({ value: `/${c.name} `, label: `/${c.name}`, description: c.description, hint: c.input?.hint }));
+/** The menu of commands whose names hold `q`, those that start with it first. */
+function commandsMatching(q: string, commands: SlashCommand[]): SlashCommand[] {
+	const lower = q.toLowerCase();
+	return commands
+		.filter((c) => c.name.toLowerCase().includes(lower) || c.aliases?.some((a) => a.toLowerCase().startsWith(lower)))
+		.sort((a, b) => Number(!a.name.toLowerCase().startsWith(lower)) - Number(!b.name.toLowerCase().startsWith(lower)))
+		.slice(0, 40);
+}
+
+/**
+ * What the menu offers for `text` with the caret at `caret`: a command (or a subcommand of the one there) for a message that
+ * starts with `/`, and a command for a `/name` typed anywhere else (`slashAt`), which goes to the start of the message with
+ * the text around it as its arguments. With a command already at the start there is no second one: omp reads one.
+ */
+function suggestionsFor(text: string, caret: number, commands: SlashCommand[], hasCommand: boolean): Suggestion[] {
+	if (!text.startsWith("/") || text.includes("\n")) {
+		const at = hasCommand ? null : slashAt(text, caret);
+		if (!at) return [];
+		return commandsMatching(at.query, commands).map((c) => ({
+			value: at.rest ? `/${c.name} ${at.rest}` : `/${c.name} `,
+			label: `/${c.name}`,
+			description: c.description,
+			hint: c.input?.hint,
+			command: { name: c.name, rest: at.rest },
+		}));
 	}
+	const space = text.indexOf(" ");
+	if (space < 0)
+		return commandsMatching(text.slice(1), commands).map((c) => ({
+			value: `/${c.name} `,
+			label: `/${c.name}`,
+			description: c.description,
+			hint: c.input?.hint,
+			command: { name: c.name, rest: "" },
+		}));
 	const name = text.slice(1, space);
 	const rest = text.slice(space + 1);
 	if (rest.includes(" ")) return [];
@@ -241,6 +267,25 @@ export function Composer({
 	// line under the box says why. What is written is kept and sent with the next press once the page is back.
 	const offline = useApp((s) => !s.connected);
 	const [text, setText] = useState(() => (draftKey ? readDraft(draftKey)?.text : undefined) ?? "");
+	// A command at the start of the message is a chip in front of the field, which holds only its arguments (`commandPrefix`);
+	// `text` is still the whole message, `/name args`, for sending, drafts, recalling and the queue. `plain`: the chip the
+	// person turned back into text (Backspace before the arguments, or its ×), left as text until that start changes.
+	const [plain, setPlain] = useState<string | null>(null);
+	const parsed = commandPrefix(text, commands);
+	const chip = parsed && parsed.prefix !== plain ? parsed : null;
+	useEffect(() => {
+		if (plain !== null && parsed?.prefix !== plain) setPlain(null);
+	}, [plain, parsed?.prefix]);
+	/** Where the field's text starts in `text`, and what it shows. */
+	const off = chip?.prefix.length ?? 0;
+	const shown = off ? text.slice(off) : text;
+	const hasChip = chip !== null;
+	/**
+	 * The caret, in `text`, as the field last said it: where the menu looks for a `/name` being typed. Text the page put in
+	 * (a draft, a recalled prompt, a picked suggestion) has the caret at its end.
+	 */
+	const [caretOf, setCaretOf] = useState({ at: text.length, of: text });
+	const caret = caretOf.of === text ? caretOf.at : text.length;
 	const [images, setImages] = useState<ImageAttachment[]>(
 		() => (draftKey ? readDraft(draftKey)?.images : undefined) ?? [],
 	);
@@ -336,9 +381,35 @@ export function Composer({
 		}
 		return suggestionsFor(
 			text,
+			caret,
 			onLoaded ? [...commands, ...loadedCommands(commands, t("loaded.slashDescription"))] : commands,
+			hasChip,
 		);
-	}, [text, commands, dismissed, mention, fileHits, onLoaded, t]);
+	}, [text, caret, hasChip, commands, dismissed, mention, fileHits, onLoaded, t]);
+
+	/**
+	 * Take what the menu offers. A command that opens a part of the page (`/status`: the Loaded dialog) does that at once and
+	 * leaves the rest of the text as it was; any other goes in front of the message with the text as its arguments.
+	 */
+	const choose = (s: Suggestion) => {
+		if (s.command && onLoaded && actsOnPick(s.command.name, commands)) {
+			setText(s.command.rest);
+			onLoaded();
+			return;
+		}
+		setText(s.value);
+	};
+
+	/** Turn the command chip back into text: the field shows the whole message again, the caret after the command. */
+	const unchip = () => {
+		if (!chip) return;
+		const at = chip.prefix.length;
+		flushSync(() => setPlain(chip.prefix));
+		const field = ta.current;
+		field?.focus();
+		field?.setSelectionRange(at, at);
+		setCaretOf({ at, of: text });
+	};
 
 	useEffect(() => {
 		if (!draft) return;
@@ -416,14 +487,19 @@ export function Composer({
 		const r = afterEdit(ghostRef.current, text);
 		ghostFeedback(r.feedback);
 		if (r.ghost !== ghostRef.current) setGhostBoth(r.ghost);
-		if (r.ghost || recall.current || !predictLive || !wantsPrediction(text, ta.current?.selectionEnd ?? text.length))
+		if (
+			r.ghost ||
+			recall.current ||
+			!predictLive ||
+			!wantsPrediction(text, ta.current ? off + ta.current.selectionEnd : text.length)
+		)
 			return;
 		const seq = ++predictSeq.current;
 		const t = setTimeout(() => {
 			socket
 				.rpc<{ suffix: string | null }>(predictLive, { type: "predict_word", text, cursor: text.length })
 				.then((res) => {
-					if (seq === predictSeq.current && res?.suffix && ta.current?.value === text)
+					if (seq === predictSeq.current && res?.suffix && ta.current?.value === text.slice(off))
 						setGhostBoth({ base: text, suffix: res.suffix });
 				})
 				.catch((e) => {
@@ -518,6 +594,13 @@ export function Composer({
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		// Enter that confirms an input-method composition is the IME's, whichever order the browser delivers it in.
 		if (ime.imeKey(e)) return;
+		// Backspace in front of the arguments turns the command chip back into text, the caret after it.
+		const before = e.currentTarget;
+		if (chip && e.key === "Backspace" && before.selectionStart === 0 && before.selectionEnd === 0) {
+			e.preventDefault();
+			unchip();
+			return;
+		}
 		if (suggestions.length) {
 			if (matches("menuNext", e) || matches("menuPrev", e)) {
 				e.preventDefault();
@@ -528,7 +611,7 @@ export function Composer({
 			const pick = suggestions[sel];
 			if (pick && (matches("menuAccept", e) || (matches("send", e) && text.trim() !== pick.value.trim()))) {
 				e.preventDefault();
-				setText(pick.value);
+				choose(pick);
 				return;
 			}
 			if (matches("menuDismiss", e)) {
@@ -557,8 +640,8 @@ export function Composer({
 		) {
 			const up = e.key === "ArrowUp";
 			const onEdge = up
-				? !text.slice(0, field.selectionStart).includes("\n")
-				: !text.slice(field.selectionEnd).includes("\n");
+				? !shown.slice(0, field.selectionStart).includes("\n")
+				: !shown.slice(field.selectionEnd).includes("\n");
 			const step = !onEdge ? null : up ? recallUp(history, text, recall.current) : recallDown(history, recall.current);
 			if (step) {
 				e.preventDefault();
@@ -570,11 +653,11 @@ export function Composer({
 					setDismissed(step.text);
 					setText(step.text);
 				});
-				field.setSelectionRange(step.text.length, step.text.length);
+				field.setSelectionRange(field.value.length, field.value.length);
 				return;
 			}
 		}
-		const atEnd = (ta.current?.selectionStart ?? 0) === text.length;
+		const atEnd = (ta.current?.selectionStart ?? 0) === shown.length;
 		if (ghostRest && atEnd && (matches("ghostAccept", e) || matches("ghostAcceptBare", e))) {
 			if (acceptGhost(matches("ghostAccept", e))) {
 				e.preventDefault();
@@ -684,7 +767,7 @@ export function Composer({
 							// The message box keeps the keyboard: a press does not take focus from it.
 							onMouseDown={(e) => e.preventDefault()}
 							onClick={() => {
-								setText(s.value);
+								choose(s);
 								ta.current?.focus();
 							}}
 						>
@@ -750,54 +833,85 @@ export function Composer({
 						) : null}
 					</div>
 				) : null}
-				<div className="relative">
-					{ghostRest ? (
-						<div
-							ref={ghostLayer}
-							aria-hidden
-							className={cx("pointer-events-none absolute inset-0 overflow-hidden", FIELD_TEXT)}
+				<div className="flex items-start">
+					{chip ? (
+						<span
+							className="mt-3 ml-3 inline-flex h-7 max-w-[45%] shrink-0 items-center gap-0.5 rounded-md bg-accent-soft pr-0.5 pl-2 font-mono text-xs text-accent"
+							title={commands.find((c) => c.name === chip.name)?.description}
+							data-testid="composer-command"
 						>
-							<span className="invisible">{text}</span>
-							<span className="text-faint" data-testid="ghost">
-								{ghostRest}
-							</span>
-						</div>
+							<span className="truncate">/{chip.name}</span>
+							<button
+								type="button"
+								className="rounded p-0.5 text-accent/70 hover:bg-hover hover:text-accent"
+								aria-label={t("chat.composerCommandUnwrap", { name: chip.name })}
+								onMouseDown={(e) => e.preventDefault()}
+								onClick={unchip}
+								data-testid="composer-command-unwrap"
+							>
+								<X size={12} />
+							</button>
+						</span>
 					) : null}
-					<textarea
-						ref={ta}
-						rows={1}
-						value={text}
-						aria-label={t("chat.composerMessage")}
-						// A textarea takes no combobox role: as a text box it says it completes from the list it controls,
-						// and which entry of it Tab or Enter would insert, while the keyboard stays here.
-						aria-autocomplete="list"
-						aria-controls={suggestions.length ? listId : undefined}
-						aria-activedescendant={suggestions[sel] ? `${listId}-${sel}` : undefined}
-						data-testid="composer"
-						enterKeyHint={softKeyboard ? "enter" : "send"}
-						placeholder={hint}
-						className={cx(
-							"block max-h-80 w-full resize-none bg-transparent outline-none placeholder:text-faint",
-							FIELD_TEXT,
-						)}
-						onChange={(e) => {
-							// Typing in a recalled prompt makes it a new message: the next Up starts again from the newest.
-							recall.current = null;
-							setText(e.target.value);
-						}}
-						onScroll={(e) => {
-							if (ghostLayer.current) ghostLayer.current.scrollTop = e.currentTarget.scrollTop;
-						}}
-						onKeyDown={onKeyDown}
-						onCompositionEnd={ime.onCompositionEnd}
-						onPaste={(e: ClipboardEvent) => {
-							const request = takeDrop(e.clipboardData, "paste");
-							if (request) {
-								e.preventDefault();
-								take(request);
+					<div className="relative min-w-0 flex-1">
+						{ghostRest ? (
+							<div
+								ref={ghostLayer}
+								aria-hidden
+								className={cx("pointer-events-none absolute inset-0 overflow-hidden", FIELD_TEXT)}
+							>
+								<span className="invisible">{shown}</span>
+								<span className="text-faint" data-testid="ghost">
+									{ghostRest}
+								</span>
+							</div>
+						) : null}
+						<textarea
+							ref={ta}
+							rows={1}
+							value={shown}
+							aria-label={chip ? t("chat.composerCommandArgs", { name: chip.name }) : t("chat.composerMessage")}
+							// A textarea takes no combobox role: as a text box it says it completes from the list it controls,
+							// and which entry of it Tab or Enter would insert, while the keyboard stays here.
+							aria-autocomplete="list"
+							aria-controls={suggestions.length ? listId : undefined}
+							aria-activedescendant={suggestions[sel] ? `${listId}-${sel}` : undefined}
+							data-testid="composer"
+							enterKeyHint={softKeyboard ? "enter" : "send"}
+							placeholder={
+								chip
+									? (commands.find((c) => c.name === chip.name)?.input?.hint ?? t("chat.composerCommandNoArgs"))
+									: hint
 							}
-						}}
-					/>
+							className={cx(
+								"block max-h-80 w-full resize-none bg-transparent outline-none placeholder:text-faint",
+								FIELD_TEXT,
+							)}
+							onChange={(e) => {
+								// Typing in a recalled prompt makes it a new message: the next Up starts again from the newest.
+								recall.current = null;
+								const next = chip ? chip.prefix + e.target.value : e.target.value;
+								setText(next);
+								setCaretOf({ at: off + e.target.selectionStart, of: next });
+							}}
+							onSelect={(e) => {
+								const field = e.currentTarget;
+								setCaretOf({ at: off + field.selectionStart, of: chip ? chip.prefix + field.value : field.value });
+							}}
+							onScroll={(e) => {
+								if (ghostLayer.current) ghostLayer.current.scrollTop = e.currentTarget.scrollTop;
+							}}
+							onKeyDown={onKeyDown}
+							onCompositionEnd={ime.onCompositionEnd}
+							onPaste={(e: ClipboardEvent) => {
+								const request = takeDrop(e.clipboardData, "paste");
+								if (request) {
+									e.preventDefault();
+									take(request);
+								}
+							}}
+						/>
+					</div>
 				</div>
 				{offline ? (
 					<p className="px-3 pb-1 text-xs text-warning" role="status" data-testid="composer-offline">

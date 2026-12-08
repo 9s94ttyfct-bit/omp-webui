@@ -72,6 +72,37 @@ function isKnown(name: string, commands: SlashCommand[]): boolean {
 }
 
 /**
+ * The command a message starts with, shown in the message box as a chip apart from the text after it (its arguments): a
+ * `/name` omp runs, followed by a space. `prefix` is that `/name ` as the text has it. Null for anything else: a command
+ * still being typed (no space yet), a path, a name omp would not run (held back when sent, as before).
+ */
+export function commandPrefix(text: string, commands: SlashCommand[]): { name: string; prefix: string } | null {
+	const m = /^\/([A-Za-z][\w.:-]*) /.exec(text);
+	return m && isKnown(m[1], commands) ? { name: m[1], prefix: m[0] } : null;
+}
+
+/**
+ * The `/name` being typed somewhere after the start of the text, which the command menu completes: a slash at the start of
+ * a line or after a space, up to the caret, with nothing but a space or the end of the text after the caret. `start` is
+ * where its slash is, `query` what follows it; `rest` is the text without it, which becomes the command's arguments
+ * once one is picked (omp reads a command only at the start of a message).
+ */
+export function slashAt(text: string, caret: number): { start: number; query: string; rest: string } | null {
+	if (caret <= 0 || caret > text.length || (caret < text.length && !/\s/.test(text[caret]))) return null;
+	const m = /(^|\s)\/([A-Za-z][\w.:-]*)?$/.exec(text.slice(0, caret));
+	if (!m) return null;
+	const start = m.index + m[1].length;
+	if (start === 0) return null;
+	const rest = `${text.slice(0, start).trimEnd()} ${text.slice(caret).trimStart()}`.trim();
+	return { start, query: m[2] ?? "", rest };
+}
+
+/** Whether picking `/name` from the menu opens a part of the web page instead of going to omp (`loadedSlash`). */
+export function actsOnPick(name: string, commands: SlashCommand[]): boolean {
+	return LOADED_COMMANDS.includes(name.toLowerCase()) && !isKnown(name, commands);
+}
+
+/**
  * The terminal commands whose answer is the Loaded dialog: `/status` opens the Extension Control Center, which lists
  * extensions, skills, rules, tools and MCP servers. omp does not run them over RPC: it would hand the line to the model.
  */
