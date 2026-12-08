@@ -4,6 +4,9 @@ import { flushSync } from "react-dom";
 /** Where the chat's side panel is a sheet over the conversation instead of a column beside it (Tailwind's `max-lg`). */
 export const PANEL_SHEET_QUERY = "(width < 64rem)";
 
+/** Where the sidebar is a drawer over the page instead of a column beside it (see the `max-[900px]` classes of its frame). */
+export const DRAWER_QUERY = "(max-width: 900px)";
+
 /**
  * A touch screen with no pointing device beside it, so no hardware keyboard to expect: its on-screen keyboard has a Return
  * key and no Shift+Return, so Return there makes a new line and the Send button sends (#370). An iPad with a trackpad or

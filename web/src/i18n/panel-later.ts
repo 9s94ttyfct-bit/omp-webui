@@ -30,6 +30,7 @@ export const en = {
 	tabAgentsRunning: "Agents: {n} running",
 	tabTodos: "Todos",
 	tabFiles: "Files",
+	tabFilesDownloading: "Files: downloading",
 	tabIssues: "Issues",
 	tabCi: "CI",
 	tabCiRunning: "CI: running",

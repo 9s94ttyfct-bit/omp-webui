@@ -26,6 +26,7 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	tabAgentsRunning: "子代理：{n} 个在运行",
 	tabTodos: "待办",
 	tabFiles: "文件",
+	tabFilesDownloading: "文件：正在下载",
 	tabIssues: "Issues",
 	tabCi: "CI",
 	tabCiRunning: "CI：运行中",

@@ -24,6 +24,7 @@ import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { useCiBadge } from "../lib/ci-runs.ts";
 import { fmtElapsed } from "../lib/clock.ts";
+import { useDownloadShare } from "../lib/download-progress.ts";
 import type { Family } from "../lib/family.ts";
 import { fmtCost, fmtCostExact, fmtInt, fmtRelative, fmtTokens } from "../lib/format.ts";
 import { PANEL_SHEET_QUERY, useMediaQuery } from "../lib/media.ts";
@@ -84,6 +85,8 @@ interface Props {
 	figures?: FamilyStats | null;
 	/** What the conversation has used, as the header counts it: its own requests, its subagents' and its advisors'. */
 	totals: ConversationTotals;
+	/** A finger is pulling the sheet out (`lib/swipe-nav.ts`): it starts out of sight and the finger brings it in. */
+	dragged?: boolean;
 }
 
 /**
@@ -91,7 +94,18 @@ interface Props {
  * `lib/panel-panes.ts` for what is remembered). Other parts of the UI (a task card, the running-agents count, the task strip)
  * show a tab through `showPanelTab`. Below `lg` the panel is a sheet: one pane that lists every tab.
  */
-export function RightPanel({ live, file, family, entries, onClose, onNavigate, start, figures, totals }: Props) {
+export function RightPanel({
+	live,
+	file,
+	family,
+	entries,
+	onClose,
+	onNavigate,
+	start,
+	figures,
+	totals,
+	dragged = false,
+}: Props) {
 	const fileData = family.files.find((f) => f.file === file);
 	const agents = useAgentRows(file, live);
 	const running = agents.filter((a) => a.running).length;
@@ -107,6 +121,8 @@ export function RightPanel({ live, file, family, entries, onClose, onNavigate, s
 	const cwd = live?.info.cwd ?? (typeof headerCwd === "string" ? headerCwd : null);
 	// The badge of the CI tab: the latest commit's runs on the folder's branch, looked at while the panel is open.
 	const ci = useCiBadge(cwd);
+	// Whether a download of the Files tab runs: its key is the tab's (`keyOf` of the scope `FilesTab` gives it).
+	const downloading = useDownloadShare(file ?? (live && !live.info.exited ? live.info.liveId : "") ?? "");
 	const getTurns = useStable(
 		(): TurnSource => ({
 			entries: entries ?? NO_ENTRIES,
@@ -117,6 +133,8 @@ export function RightPanel({ live, file, family, entries, onClose, onNavigate, s
 	// Below `lg` the panel is a sheet over the conversation: Escape (or a tap beside it) closes it, and focus goes
 	// into it and back to whatever opened it. Beside the conversation it is just a column.
 	const sheet = useMediaQuery(PANEL_SHEET_QUERY);
+	// Read once: a sheet the finger brought in is where it belongs when the drag ends, and must not slide in again then.
+	const [slides] = useState(!dragged);
 	const panel = useRef<HTMLElement>(null);
 	const closeRef = useRef(onClose);
 	useEffect(() => {
@@ -163,7 +181,13 @@ export function RightPanel({ live, file, family, entries, onClose, onNavigate, s
 			label: t("panel.tabJobs"),
 			count: jobs.length ? `${jobsRunning ? `${jobsRunning}/` : ""}${jobs.length}` : "",
 		},
-		files: { Icon: FolderTree, label: t("panel.tabFiles"), count: "" },
+		files: {
+			Icon: FolderTree,
+			label: t("panel.tabFiles"),
+			count: "",
+			// A download of the tab's runs: said on the tab, which shows it wherever the panel has it (`lib/download-progress.ts`).
+			status: downloading === false ? undefined : { tone: "running", text: t("panel.tabFilesDownloading") },
+		},
 		issues: { Icon: CircleDot, label: t("panel.tabIssues"), count: "" },
 		ci: {
 			Icon: Workflow,
@@ -329,13 +353,15 @@ export function RightPanel({ live, file, family, entries, onClose, onNavigate, s
 		<>
 			{sheet ? (
 				<div
-					className="fixed inset-0 z-30 bg-black/40"
+					className={cx("fixed inset-0 z-30 bg-black/40", slides && "motion-safe:animate-[backdrop-in_200ms_ease-out]")}
+					style={dragged ? { opacity: 0 } : undefined}
 					aria-hidden
 					data-testid="right-panel-backdrop"
+					data-swipe="panel-backdrop"
 					onClick={onClose}
 				/>
 			) : null}
-			<PanelFrame frame={panel} sheet={sheet}>
+			<PanelFrame frame={panel} sheet={sheet} dragged={dragged} slides={slides}>
 				{sheet ? (
 					<Pane pane="top" defs={tabs} body={body} first sheet onClose={onClose} />
 				) : (
@@ -355,10 +381,14 @@ export function RightPanel({ live, file, family, entries, onClose, onNavigate, s
 function PanelFrame({
 	frame,
 	sheet,
+	dragged,
+	slides,
 	children,
 }: {
 	frame: RefObject<HTMLElement | null>;
 	sheet: boolean;
+	dragged: boolean;
+	slides: boolean;
 	children: ReactNode;
 }) {
 	const t = useT();
@@ -381,11 +411,13 @@ function PanelFrame({
 					sheet
 						? "fixed inset-y-0 right-0 z-30 w-[min(25rem,calc(100vw-3rem))] shadow-2xl"
 						: "relative h-full shrink-0",
+					sheet && slides && "motion-safe:animate-[drawer-in-right_220ms_cubic-bezier(0.2,0.8,0.2,1)]",
 				)}
-				style={sheet ? undefined : { width: width.panel }}
+				style={sheet ? (dragged ? { transform: "translate3d(100%, 0, 0)" } : undefined) : { width: width.panel }}
 				{...(sheet ? { role: "dialog", "aria-modal": true } : {})}
 				aria-label={t("panel.rightAria")}
 				data-testid="right-panel"
+				data-swipe={sheet ? "panel" : undefined}
 				// A popover opened from inside (the Files tab's transfer panel) keeps within the panel, not the whole window.
 				data-popover-boundary
 			>

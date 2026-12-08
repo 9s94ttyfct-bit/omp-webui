@@ -74,6 +74,28 @@ const MENU_ITEM =
 	"flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-[highlighted]:bg-hover data-[disabled]:cursor-default data-[disabled]:text-faint";
 
 /**
+ * The tab next to the one a sheet shows, as a swipe brings it in (`lib/swipe-nav.ts`): its icon and name, just out of
+ * sight on its side of the body, at the edge that comes in first (so they show from the start of the swipe). Nothing
+ * beyond the first or last tab.
+ */
+function TabGhost({ def, side }: { def: TabDef | undefined; side: "left" | "right" }) {
+	if (!def) return null;
+	const { Icon, label } = def;
+	return (
+		<div
+			aria-hidden
+			className={cx(
+				"absolute inset-y-0 flex w-full items-center gap-2 border-border bg-bg-soft px-5 text-sm text-muted",
+				side === "left" ? "right-full justify-end border-r" : "left-full justify-start border-l",
+			)}
+		>
+			<Icon size={18} className="shrink-0" />
+			<span className="truncate">{label}</span>
+		</div>
+	);
+}
+
+/**
  * One pane of the side panel: a row of the tabs the layout lists for it and the tab it shows. A tab is in one row only
  * (`PaneLayout.rows`): it is moved by dragging it along its row or onto the other pane's row (`lib/pane-drag.ts`), or from
  * its context menu (right-click, the menu key or Shift+F10), which is the way without a pointer. The pane folds to its row with
@@ -293,14 +315,24 @@ export function Pane({
 				</div>
 				{/* Not a scroller itself: a tab scrolls its own part (the Agents list and the live view of one agent each do), so
 				    that its header and steer box stay put. A folded pane keeps its (empty, hidden) tabpanel, so that the tab that is
-				    selected still has the element its `aria-controls` names, and draws nothing below its row. */}
+				    selected still has the element its `aria-controls` names, and draws nothing below its row. In a sheet the body
+				    is turned like a page by a sideways swipe (`lib/swipe-nav.ts`): the names of the tabs on either side wait just
+				    out of sight beside it and come in with it. */}
 				<Tabs.Content
 					value={tab}
 					forceMount
 					hidden={folded}
 					className={cx("min-h-0 flex-1 flex-col overflow-hidden", folded ? "hidden" : "flex")}
 				>
-					{folded ? null : (
+					{folded ? null : sheet ? (
+						<div className="relative flex min-h-0 flex-1 flex-col" data-swipe="tabs">
+							<TabGhost def={defs[row[row.indexOf(tab) - 1]]} side="left" />
+							<div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid={`pane-body-${pane}`}>
+								{body(tab)}
+							</div>
+							<TabGhost def={defs[row[row.indexOf(tab) + 1]]} side="right" />
+						</div>
+					) : (
 						<div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid={`pane-body-${pane}`}>
 							{body(tab)}
 						</div>

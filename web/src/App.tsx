@@ -15,10 +15,11 @@ import { startAttention } from "./lib/attention.ts";
 import { useChangeFolder } from "./lib/change-folder.ts";
 import { type ChatKey, nextChatKey } from "./lib/chat-key.ts";
 import { lazyChunk } from "./lib/lazy-chunk.ts";
-import { PANEL_SHEET_QUERY, useMediaQuery } from "./lib/media.ts";
+import { DRAWER_QUERY, PANEL_SHEET_QUERY, useMediaQuery } from "./lib/media.ts";
 import { useProjectAsk } from "./lib/project-actions.ts";
 import { showShortcutsSettings } from "./lib/shortcut-view.ts";
 import { matches, typingInField } from "./lib/shortcuts.ts";
+import { mountSwipeNav } from "./lib/swipe-nav.ts";
 import { attachLive, hashOf, requestGoal, useApp } from "./store/app.ts";
 import { ompScreen, useOmp } from "./store/omp.ts";
 
@@ -76,9 +77,6 @@ function PageFallback() {
 	);
 }
 
-/** Where the sidebar is a drawer over the page instead of a column beside it (see the `max-[900px]` classes of its frame). */
-const DRAWER_QUERY = "(max-width: 900px)";
-
 /**
  * This window was opened for one subagent (see `popOutAgent`): it shows that and nothing else of the app. Read once: the
  * window is one or the other for as long as it lives.
@@ -87,22 +85,33 @@ const POP_OUT = isPopOut(location.search);
 
 /**
  * The sidebar as a drawer: a modal dialog, so that Esc closes it, focus stays inside while it is open and comes back
- * to the button that opens it, and what is behind it is not reachable by screen readers or Tab.
+ * to the button that opens it, and what is behind it is not reachable by screen readers or Tab. `dragged`: a finger is
+ * pulling it out (`lib/swipe-nav.ts`): it starts out of sight and the finger brings it in, and focus stays where it was
+ * (a field focused in it would open the phone's keyboard). Opened by its button, it slides in.
  */
-function SidebarDrawer({ modal, onClose, children }: { modal: boolean; onClose: () => void; children: ReactNode }) {
+function SidebarDrawer({ dragged, onClose, children }: { dragged: boolean; onClose: () => void; children: ReactNode }) {
 	const t = useT();
+	// Read once: a drawer the finger brought in is where it belongs when the drag ends, and must not slide in again then.
+	const [slides] = useState(!dragged);
 	return (
-		<Dialog.Root modal={modal} open onOpenChange={(open) => !open && onClose()}>
+		<Dialog.Root open onOpenChange={(open) => !open && onClose()}>
 			<Dialog.Portal>
-				<Dialog.Overlay className="fixed inset-0 z-30 bg-black/40" data-testid="sidebar-overlay" />
+				<Dialog.Overlay
+					className={cx("fixed inset-0 z-30 bg-black/40", slides && "motion-safe:animate-[backdrop-in_200ms_ease-out]")}
+					style={dragged ? { opacity: 0 } : undefined}
+					data-swipe="sidebar-backdrop"
+				/>
 				<Dialog.Content
 					aria-describedby={undefined}
-					aria-modal={modal || undefined}
-					className="fixed inset-y-0 left-0 z-40 touch-pan-y outline-none"
+					aria-modal="true"
+					className={cx(
+						"fixed inset-y-0 left-0 z-40 outline-none",
+						slides && "motion-safe:animate-[drawer-in-left_220ms_cubic-bezier(0.2,0.8,0.2,1)]",
+					)}
+					style={dragged ? { transform: "translate3d(-100%, 0, 0)" } : undefined}
 					data-testid="sidebar-drawer"
-					onOpenAutoFocus={(e) => {
-						modal || e.preventDefault();
-					}}
+					data-swipe="sidebar"
+					onOpenAutoFocus={(e) => dragged && e.preventDefault()}
 					// The button that opened it is not on the page while it is open (it comes back with the page): focus its new self.
 					onCloseAutoFocus={(e) => {
 						e.preventDefault();
@@ -122,11 +131,11 @@ export function App() {
 	const t = useT();
 	const drawer = useMediaQuery(DRAWER_QUERY);
 	// Not `useApp()` whole: it would render the app, and with it the sidebar, for every token a conversation streams.
-	const { view, sidebarOpen, swipingOpen, set, setView, connected, online, locked, toast } = useApp(
+	const { view, sidebarOpen, swipeMount, set, setView, connected, online, locked, toast } = useApp(
 		useShallow((s) => ({
 			view: s.view,
 			sidebarOpen: s.sidebarOpen,
-			swipingOpen: s.swipingOpen,
+			swipeMount: s.swipeMount,
 			set: s.set,
 			setView: s.setView,
 			connected: s.connected,
@@ -164,6 +173,8 @@ export function App() {
 	useEffect(() => {
 		if (changeFolderAsked) setChangeFolderWanted(true);
 	}, [changeFolderAsked]);
+	// Sideways swipes pull the sidebar and the side panel out and turn the panel's tabs (where they are drawers).
+	useEffect(() => (POP_OUT ? undefined : mountSwipeNav()), []);
 
 	// The tab's title counts the conversations waiting for an answer and marks a reply that finished while it was hidden.
 	useEffect(() => (POP_OUT ? undefined : startAttention()), []);
@@ -279,9 +290,9 @@ export function App() {
 	return (
 		<Tooltip.Provider>
 			<div className="app-shell flex h-full overflow-hidden">
-				{sidebarOpen || (drawer && swipingOpen) ? (
+				{sidebarOpen || (drawer && swipeMount === "sidebar") ? (
 					drawer ? (
-						<SidebarDrawer modal={sidebarOpen} onClose={() => set({ sidebarOpen: false })}>
+						<SidebarDrawer dragged={!sidebarOpen} onClose={() => set({ sidebarOpen: false })}>
 							<Sidebar />
 						</SidebarDrawer>
 					) : (

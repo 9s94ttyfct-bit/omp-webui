@@ -161,8 +161,11 @@ interface AppState {
 	predictionUnavailable: boolean;
 	toasts: Toast[];
 	sidebarOpen: boolean;
-	/** True briefly while dragging open the mobile sidebar drawer before releasing. */
-	swipingOpen: boolean;
+	/**
+	 * The drawer a finger is pulling out (`lib/swipe-nav.ts`): on the page for the length of the drag although it is not open
+	 * yet. Null: none.
+	 */
+	swipeMount: "sidebar" | "panel" | null;
 	/** The sidebar lists the archived conversations instead of the others (its Archived button, or the palette's *Go to › Archived conversations*, #707). */
 	sidebarArchived: boolean;
 	/** Keep thinking blocks expanded instead of folding them once the reply arrives. */
@@ -230,7 +233,7 @@ export const useApp = create<AppState>((set, get) => ({
 	predictionUnavailable: false,
 	toasts: [],
 	sidebarOpen: true,
-	swipingOpen: false,
+	swipeMount: null,
 	sidebarArchived: false,
 	keepThinkingOpen: localStorage.getItem(PREF.keepThinking) === "on",
 	panelOpen: false,

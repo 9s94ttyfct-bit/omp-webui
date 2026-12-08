@@ -261,12 +261,14 @@ test.describe("phone", () => {
 		const last = await boxOf(drawer.locator(":scope > div").last());
 		expect(last.y + last.height).toBeLessThanOrEqual(844 - 34 + 0.5);
 
-		// A conversation: its header below the status bar, the composer's last line above the home indicator.
+		// A conversation: its header below the status bar, the composer's card (the last thing on a phone: no disclaimer under
+		// it) above the home indicator.
 		await drawer.locator('[data-testid="session-item"]', { hasText: FIXTURE.alphaTitle }).click();
 		await expect(page.getByTestId("chat-title")).toHaveText(FIXTURE.alphaTitle);
 		expect((await boxOf(page.getByTestId("chat-title"))).y).toBeGreaterThanOrEqual(47);
-		const note = await boxOf(page.getByText("omp can make mistakes"));
-		expect(note.y + note.height).toBeLessThanOrEqual(844 - 34 + 0.5);
+		await expect(page.getByText("omp can make mistakes")).toBeHidden();
+		const card = await boxOf(composerCard(page));
+		expect(card.y + card.height).toBeLessThanOrEqual(844 - 34 + 0.5);
 	});
 
 	test.describe("landscape", () => {
@@ -280,6 +282,9 @@ test.describe("phone", () => {
 			expect(card.x + card.width).toBeLessThanOrEqual(844 - 47);
 
 			await page.getByRole("button", { name: "Show sidebar" }).click();
+			// The drawer slides in from its button: where it ends is measured.
+			const drawer = page.getByTestId("sidebar-drawer");
+			await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
 			expect((await boxOf(page.getByRole("complementary").locator("button").first())).x).toBeGreaterThanOrEqual(47);
 		});
 	});

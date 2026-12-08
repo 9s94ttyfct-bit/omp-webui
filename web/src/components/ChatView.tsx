@@ -595,6 +595,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	const meta = useApp((s) => s.meta);
 	const sessions = useApp((s) => s.sessions);
 	const panelOpen = useApp((s) => s.panelOpen);
+	const swipeMount = useApp((s) => s.swipeMount);
 	const set = useApp((s) => s.set);
 	const archived = useApp((s) => s.archived);
 	// The process of the conversation on screen: the one named, else the one running its file. Only its own changes
@@ -1980,7 +1981,8 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 									savedThinking={saved.thinking}
 									onFolds={onStatusFolds}
 								/>
-								<p className="mt-1.5 text-center text-xs text-faint">
+								{/* The disclaimer and "Working…" are left out on a phone: the stop button and the reply's own progress say it is working, and the two lines are the conversation's. */}
+								<p className="mt-1.5 text-center text-xs text-faint max-sm:hidden">
 									{busy ? t("chat.working") : t("chat.disclaimer")}
 								</p>
 							</div>
@@ -2043,7 +2045,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 						</ErrorBoundary>
 					) : null}
 				</div>
-				{panelOpen ? (
+				{panelOpen || swipeMount === "panel" ? (
 					<RightPanel
 						live={live}
 						file={currentFile}
@@ -2054,6 +2056,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 						start={startLive}
 						figures={figures}
 						totals={totals}
+						dragged={!panelOpen}
 					/>
 				) : null}
 				{mdPath !== null ? (

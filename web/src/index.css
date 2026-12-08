@@ -739,6 +739,23 @@ body {
 	animation: fade-in 0.18s ease-out;
 }
 
+/* A drawer opened by its button slides in (`App.tsx`'s sidebar, `RightPanel.tsx`'s sheet), its backdrop fades in. */
+@keyframes drawer-in-left {
+	from {
+		transform: translate3d(-100%, 0, 0);
+	}
+}
+@keyframes drawer-in-right {
+	from {
+		transform: translate3d(100%, 0, 0);
+	}
+}
+@keyframes backdrop-in {
+	from {
+		opacity: 0;
+	}
+}
+
 /*
  * A full screen (a subagent's, SubagentFull.tsx; the browser's, BrowserFull.tsx) covers the window and the page under it
  * stays mounted, so that it comes back exactly as it was: hidden, not unmounted. `visibility` keeps every box and scroll

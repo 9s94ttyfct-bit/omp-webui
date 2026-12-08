@@ -147,6 +147,8 @@ test.describe("a sheet over the conversation (phone)", () => {
 		await page.getByTestId("toggle-panel").click();
 		const panel = page.getByTestId("right-panel");
 		await expect(panel).toBeVisible();
+		// It slides in from its button: where it ends is measured.
+		await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
 		const close = await boxOf(panel.getByTestId("right-panel-close"));
 		expect(close.x + close.width).toBeLessThanOrEqual(390);
 		// Fifteen labelled tabs are wider than a phone's sheet, so its one row of tabs scrolls sideways: every tab stays

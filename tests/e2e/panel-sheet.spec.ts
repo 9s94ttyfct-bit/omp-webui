@@ -36,6 +36,8 @@ for (const [width, height] of [
 			await page.getByTestId("toggle-panel").click();
 			const panel = page.getByTestId("right-panel");
 			await expect(panel).toBeVisible();
+			// A sheet opened by its button slides in: where it ends is measured.
+			await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
 			expect(await panel.evaluate((el) => getComputedStyle(el).position), "a sheet floats above the page").toBe(
 				"fixed",
 			);

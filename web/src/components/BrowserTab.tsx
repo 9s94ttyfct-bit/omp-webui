@@ -356,6 +356,8 @@ function BrowserPages({ owner, place }: { owner: string; place: BrowserPlace }) 
 				}}
 				className="relative flex min-h-0 flex-1 flex-col"
 				data-testid="browser-frame"
+				// The page's own swipes (scrolling it sideways, a carousel on it) are the page's: the panel's tabs are not turned here.
+				data-no-swipe
 			>
 				{current ? (
 					bridge ? (

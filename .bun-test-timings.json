@@ -418,6 +418,7 @@
     "tests/unit/todos-server.test.ts": 32,
     "tests/unit/workflow-pins.test.ts": 32,
     "tests/unit/compact-queue.test.ts": 31,
+    "tests/unit/history-offline.test.ts": 31,
     "tests/unit/terminal-links.test.ts": 31,
     "tests/unit/panel-panes.test.ts": 30,
     "tests/unit/projects.test.ts": 30,
@@ -670,6 +671,7 @@
     "tests/unit/status-frames.test.ts": 6,
     "tests/unit/stop.test.ts": 6,
     "tests/unit/subagent-retry.test.ts": 6,
+    "tests/unit/swipe-nav.test.ts": 6,
     "tests/unit/tool-choice.test.ts": 6,
     "tests/unit/turn-stats.test.ts": 6,
     "tests/unit/unwritten-file.test.ts": 6,
@@ -683,7 +685,6 @@
     "tests/unit/session-roots-paths.test.ts": 4,
     "tests/unit/disk-space-rows.test.ts": 2,
     "tests/unit/page-build.test.ts": 2,
-    "tests/unit/ask-checks.test.ts": 1,
-    "tests/unit/sidebar-swipe.test.ts": 1
+    "tests/unit/ask-checks.test.ts": 1
   }
 }
