@@ -124,15 +124,16 @@ function settle(
 		backdrop.style.opacity = shade;
 	}
 	let over = false;
-	const end = () => {
-		if (over) return;
+	const end = (e?: TransitionEvent) => {
+		// Only its own move ends it: a transition of something inside it (a hover, a tab's highlight) bubbles up too.
+		if (over || (e && (e.target !== el || e.propertyName !== "transform"))) return;
 		over = true;
 		el.removeEventListener("transitionend", end);
 		done();
 	};
 	el.addEventListener("transitionend", end);
 	// A transition that does not run (the element left the page, nothing to move) still ends.
-	setTimeout(end, SETTLE_MS + 80);
+	setTimeout(() => end(), SETTLE_MS + 80);
 }
 
 function clearStyles(...els: (HTMLElement | null)[]): void {

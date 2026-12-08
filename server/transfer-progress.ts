@@ -22,6 +22,8 @@ interface Entry {
 	state: DownloadState;
 	stop: () => void;
 	endedAt: number | null;
+	/** Cancelled before its request came (the browser can send it a moment after the page named it): it is stopped as it starts. */
+	early?: true;
 }
 
 /** An id a page may give: what it makes (`crypto.randomUUID`, or any word of its own) and nothing longer. */
@@ -44,13 +46,18 @@ export class DownloadProgress {
 	 * the page cancels. Null when the page named none, or one that cannot be followed (a bad id, one in use, too many).
 	 */
 	start(id: string | null, who: string, total: number | null, stop: () => void): Tracker | null {
-		if (id === null || !ID.test(id) || this.#entries.has(id)) return null;
+		if (id === null || !ID.test(id)) return null;
 		this.#prune();
+		const before = this.#entries.get(id);
+		if (before && !before.early) return null;
 		let mine = 0;
-		for (const e of this.#entries.values()) if (e.who === who) mine++;
+		for (const [key, e] of this.#entries) if (e.who === who && key !== id) mine++;
 		if (mine >= PER_ASKER) return null;
 		const entry: Entry = { who, state: { id, sent: 0, total, state: "running" }, stop, endedAt: null };
 		this.#entries.set(id, entry);
+		// Cancelled by the page that named it before it came: stopped once the answer has begun (the stream is set up then).
+		// Another asker's early cancel of this name stops nothing.
+		if (before?.who === who) queueMicrotask(stop);
 		return {
 			add: (n) => {
 				entry.state.sent += n;
@@ -74,10 +81,23 @@ export class DownloadProgress {
 		return out;
 	}
 
-	/** Stop the download `id` of `who`: the browser is told it failed. Whether there was one running to stop. */
+	/**
+	 * Stop the download `id` of `who`: the browser is told it failed. Whether it is stopped: one running now, or one not come
+	 * yet, which is stopped as it comes (within `KEEP_MS`).
+	 */
 	cancel(id: string, who: string): boolean {
 		const e = this.#entries.get(id);
-		if (!e || e.who !== who || e.endedAt !== null) return false;
+		if (!e) {
+			if (!ID.test(id)) return false;
+			this.#prune();
+			let mine = 0;
+			for (const other of this.#entries.values()) if (other.who === who) mine++;
+			if (mine >= PER_ASKER) return false;
+			const state: DownloadState = { id, sent: 0, total: null, state: "aborted" };
+			this.#entries.set(id, { who, state, stop: () => {}, endedAt: this.#now(), early: true });
+			return true;
+		}
+		if (e.who !== who || e.endedAt !== null) return false;
 		e.stop();
 		return true;
 	}

@@ -1454,6 +1454,37 @@ describe("how far a download has got (`?progress`, `progress`, `progress/cancel`
 		expect(await progress(w, "dl-zip-00003")).toEqual([{ id: "dl-zip-00003", sent: bytes, total: null, state: "ok" }]);
 	});
 
+	test("a download cancelled before its request came is stopped as it starts, and only by who named it", async () => {
+		const w = world();
+		write(join(w.proj, "big.bin"), new Uint8Array(1000));
+		// The page asks to stop it before the browser has sent the request.
+		expect(await (await cancel(w, "dl-early-0001")).json()).toEqual({ cancelled: true });
+		const r = await w.call("download?path=big.bin&progress=dl-early-0001");
+		const reader = (r.body as ReadableStream<Uint8Array>).getReader();
+		let got = 0;
+		const ended = await (async () => {
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) return "done";
+					got += value.length;
+				}
+			} catch {
+				return "error";
+			}
+		})();
+		expect(ended).toBe("error");
+		expect(got).toBeLessThan(1000);
+		expect(await progress(w, "dl-early-0001")).toEqual([
+			{ id: "dl-early-0001", sent: expect.any(Number), total: 1000, state: "aborted" },
+		]);
+		// Another asker's early cancel of a name stops nothing.
+		expect(await (await cancel(w, "dl-early-0002", w.env({ who: "net:10.0.0.9" }))).json()).toEqual({
+			cancelled: true,
+		});
+		expect((await body(await w.call("download?path=big.bin&progress=dl-early-0002"))).length).toBe(1000);
+	});
+
 	test("a download with no name, or a name that cannot be one, is sent as before and followed by nobody", async () => {
 		const w = world();
 		write(join(w.proj, "f.txt"), "0123456789");
