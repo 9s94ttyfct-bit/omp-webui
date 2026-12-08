@@ -19,7 +19,7 @@ import { DRAWER_QUERY, PANEL_SHEET_QUERY, useMediaQuery } from "./lib/media.ts";
 import { useProjectAsk } from "./lib/project-actions.ts";
 import { showShortcutsSettings } from "./lib/shortcut-view.ts";
 import { matches, typingInField } from "./lib/shortcuts.ts";
-import { mountSwipeNav } from "./lib/swipe-nav.ts";
+import type { mountSwipeNav } from "./lib/swipe-nav.ts";
 import { attachLive, hashOf, requestGoal, useApp } from "./store/app.ts";
 import { ompScreen, useOmp } from "./store/omp.ts";
 
@@ -173,8 +173,20 @@ export function App() {
 	useEffect(() => {
 		if (changeFolderAsked) setChangeFolderWanted(true);
 	}, [changeFolderAsked]);
-	// Sideways swipes pull the sidebar and the side panel out and turn the panel's tabs (where they are drawers).
-	useEffect(() => (POP_OUT ? undefined : mountSwipeNav()), []);
+	// Sideways swipes pull the sidebar and the side panel out and turn the panel's tabs (where they are drawers). Its code
+	// is fetched after the first paint, which no swipe can come before.
+	useEffect(() => {
+		if (POP_OUT) return;
+		let stop: ReturnType<typeof mountSwipeNav> | undefined;
+		let gone = false;
+		void import("./lib/swipe-nav.ts").then((m) => {
+			if (!gone) stop = m.mountSwipeNav();
+		});
+		return () => {
+			gone = true;
+			stop?.();
+		};
+	}, []);
 
 	// The tab's title counts the conversations waiting for an answer and marks a reply that finished while it was hidden.
 	useEffect(() => (POP_OUT ? undefined : startAttention()), []);

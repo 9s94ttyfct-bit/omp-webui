@@ -1,6 +1,6 @@
 import { FIXTURE } from "../support/fixtures.ts";
 import { boxOf } from "../support/geometry.ts";
-import { openSidebar, sessionRow } from "../support/live.ts";
+import { openSidebar, sessionRow, slidIn } from "../support/live.ts";
 import { expect, type Locator, type Page, test } from "./fixtures.ts";
 
 /**
@@ -37,7 +37,7 @@ for (const [width, height] of [
 			const panel = page.getByTestId("right-panel");
 			await expect(panel).toBeVisible();
 			// A sheet opened by its button slides in: where it ends is measured.
-			await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+			await slidIn(panel);
 			expect(await panel.evaluate((el) => getComputedStyle(el).position), "a sheet floats above the page").toBe(
 				"fixed",
 			);

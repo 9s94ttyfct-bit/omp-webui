@@ -1,6 +1,6 @@
 import { FIXTURE } from "../support/fixtures.ts";
 import { boxOf, viewportOf } from "../support/geometry.ts";
-import { openSidebar, sessionRow } from "../support/live.ts";
+import { openSidebar, sessionRow, slidIn } from "../support/live.ts";
 import { topTab } from "../support/panel.ts";
 import { expect, type Locator, type Page, test } from "./fixtures.ts";
 
@@ -148,7 +148,7 @@ test.describe("a sheet over the conversation (phone)", () => {
 		const panel = page.getByTestId("right-panel");
 		await expect(panel).toBeVisible();
 		// It slides in from its button: where it ends is measured.
-		await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+		await slidIn(panel);
 		const close = await boxOf(panel.getByTestId("right-panel-close"));
 		expect(close.x + close.width).toBeLessThanOrEqual(390);
 		// Fifteen labelled tabs are wider than a phone's sheet, so its one row of tabs scrolls sideways: every tab stays

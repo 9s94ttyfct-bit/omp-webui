@@ -1,4 +1,5 @@
 import { FIXTURE } from "../support/fixtures.ts";
+import { slidIn } from "../support/live.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { boxOf } from "../support/style.ts";
 import { devices, expect, type Locator, type Page, test } from "./fixtures.ts";
@@ -283,8 +284,7 @@ test.describe("phone", () => {
 
 			await page.getByRole("button", { name: "Show sidebar" }).click();
 			// The drawer slides in from its button: where it ends is measured.
-			const drawer = page.getByTestId("sidebar-drawer");
-			await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+			await slidIn(page.getByTestId("sidebar-drawer"));
 			expect((await boxOf(page.getByRole("complementary").locator("button").first())).x).toBeGreaterThanOrEqual(47);
 		});
 	});

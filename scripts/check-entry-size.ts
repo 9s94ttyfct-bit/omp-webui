@@ -17,10 +17,12 @@ import { entryModules, measureEntry, readChunkModules, report } from "./lib/entr
  * state and grouping are in the sidebar, the rest behind `import()`), which left 228 a few bytes short; 230 since the
  * first load says when a page is older than its server (an update the tab was open across, #273), reads Return as a
  * new line on a phone's keyboard (#370) and runs `!!` commands (#305), each a few hundred bytes the first paint
- * cannot leave out (the notice itself is behind `import()`). Raise it only with a reason a release note could give:
- * the usual fix is to put what the first paint does not need behind `import()`.
+ * cannot leave out (the notice itself is behind `import()`); 231 since the composer shows a chosen command as a chip in
+ * front of its arguments and opens the command menu at a `/` typed anywhere (v0.30.0, about 0.6 KiB in the composer,
+ * whose first paint has them; the swipe gestures and the download list are behind `import()`). Raise it only with a
+ * reason a release note could give: the usual fix is to put what the first paint does not need behind `import()`.
  */
-export const ENTRY_BUDGET_KIB = 230;
+export const ENTRY_BUDGET_KIB = 231;
 
 function option(name: string): string | undefined {
 	const at = process.argv.indexOf(`--${name}`);

@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { writeSimpleSession } from "./fixtures.ts";
 import type { SocketTap } from "./socket-tap.ts";
 
@@ -20,11 +20,26 @@ export async function appReady(page: Page): Promise<void> {
 	await expect(reveal.or(page.getByTestId("session-list")).first()).toBeVisible();
 }
 
-/** Show the sidebar where it is behind a button (a phone), once the app is on screen. */
+/**
+ * Wait until `target` (a drawer or a sheet that slides in) has stopped moving: no animation of its own still running. It
+ * is found again on every look, so a slide cancelled by the element being put back (whose `finished` rejects) still ends.
+ */
+export async function slidIn(target: Locator): Promise<void> {
+	await expect
+		.poll(() => target.evaluate((el) => el.getAnimations().filter((a) => a.playState === "running").length))
+		.toBe(0);
+}
+
+/**
+ * Show the sidebar where it is behind a button (a phone), once the app is on screen. The drawer slides in: this returns
+ * once it is where it ends, so what a spec measures in it is not caught mid-slide.
+ */
 export async function openSidebar(page: Page): Promise<void> {
 	await appReady(page);
 	const reveal = page.getByRole("button", { name: /Show sidebar|显示侧边栏/ });
-	if (await reveal.isVisible()) await reveal.click();
+	if (!(await reveal.isVisible())) return;
+	await reveal.click();
+	await slidIn(page.getByTestId("sidebar-drawer"));
 }
 
 /**
