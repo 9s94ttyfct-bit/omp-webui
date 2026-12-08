@@ -2,10 +2,10 @@ import { type ArchivePlan, TRANSFER_LIMITS } from "@shared/transfer.ts";
 import { CircleAlert, FileArchive, FileUp, FolderUp, X } from "lucide-react";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useLang, useT } from "../../i18n/index.ts";
+import { cancelDownload, clearDownloads, type DownloadRow, useDownloadRows } from "../../lib/download-progress.ts";
 import { fmtBytes } from "../../lib/files-rows.ts";
 import type { FolderScope } from "../../lib/folder-api.ts";
-import { startSave } from "../../lib/save.ts";
-import { downloadFile, isAbort, planArchive, TransferError } from "../../lib/transfer-api.ts";
+import { downloadArchive, downloadFile, isAbort, planArchive, TransferError } from "../../lib/transfer-api.ts";
 import { baseName, joinPath, progressOf, typedPath } from "../../lib/transfer-plan.ts";
 import { cancelUpload, clearUpload, isBusy, pickUpload, resolveHeld, useUpload } from "../../lib/transfer-store.ts";
 import { describeFailure, leftOutCount, leftOutText } from "../../lib/transfer-words.ts";
@@ -116,7 +116,7 @@ export default function TransferPanel({
 			void planZip(plan.path, plan.hidden);
 			return;
 		}
-		startSave(plan.plan.url, plan.plan.name);
+		downloadArchive(scope, plan.plan);
 		toast("success", t("files.transferStarted", { name: plan.plan.name }));
 		setZip({ state: "idle" });
 	};
@@ -320,6 +320,8 @@ export default function TransferPanel({
 				</p>
 			) : null}
 
+			<Downloads scope={scope} />
+
 			{rows.length > 0 || notes.length > 0 ? (
 				<section className="mt-3 border-t border-border pt-3" aria-label={t("files.transferProgressTitle")}>
 					<div className="flex items-center gap-2">
@@ -462,6 +464,109 @@ export default function TransferPanel({
 				</section>
 			) : null}
 		</div>
+	);
+}
+
+/**
+ * The conversation's downloads (`lib/download-progress.ts`): each with how much the server has sent of it, of how much
+ * (a ZIP is made as it is sent: only what was sent), and a way to stop one that runs.
+ */
+function Downloads({ scope }: { scope: FolderScope }) {
+	const t = useT();
+	const key = keyOf(scope);
+	const rows = useDownloadRows(key);
+	if (!rows.length) return null;
+	const running = rows.some((r) => r.state === "running");
+	return (
+		<section
+			className="mt-3 border-t border-border pt-3"
+			aria-label={t("files.downloadsTitle")}
+			data-testid="downloads"
+		>
+			<div className="flex items-center gap-2">
+				<h3 className="min-w-0 flex-1 text-xs font-medium">{t("files.downloadsTitle")}</h3>
+				{running ? null : (
+					<Button
+						size="sm"
+						variant="ghost"
+						className="pointer-coarse:h-9"
+						data-testid="downloads-clear"
+						onClick={() => clearDownloads(key)}
+					>
+						{t("files.transferClear")}
+					</Button>
+				)}
+			</div>
+			<ul className="mt-2 space-y-1.5">
+				{rows.map((row) => (
+					<DownloadItem key={row.id} row={row} />
+				))}
+			</ul>
+		</section>
+	);
+}
+
+function DownloadItem({ row }: { row: DownloadRow }) {
+	const t = useT();
+	const pct = row.total ? Math.min(100, Math.round((100 * row.sent) / row.total)) : null;
+	const amount =
+		row.total === null
+			? t("files.downloadSent", { sent: fmtBytes(row.sent) })
+			: t("files.downloadSentOf", { sent: fmtBytes(row.sent), size: fmtBytes(row.total) });
+	const label = {
+		running: pct === null ? amount : `${pct}% · ${amount}`,
+		ok: t("files.downloadDone"),
+		failed: t("files.downloadFailed"),
+		aborted: t("files.downloadCancelled"),
+		expired: t("files.downloadFailed"),
+	}[row.state];
+	return (
+		<li
+			className="rounded-lg border border-border px-2 py-1.5"
+			data-testid="download-row"
+			data-state={row.state}
+			data-name={row.name}
+		>
+			<div className="flex items-center gap-2">
+				<span className="min-w-0 flex-1 truncate text-xs" title={row.name}>
+					{row.name}
+				</span>
+				<span
+					className={`shrink-0 text-xs tabular-nums ${row.state === "failed" || row.state === "expired" ? "text-danger" : "text-muted"}`}
+					data-testid="download-row-state"
+				>
+					{label}
+				</span>
+				{row.state === "running" ? (
+					<IconButton
+						label={t("files.downloadCancel", { name: row.name })}
+						size="sm"
+						data-testid="download-row-cancel"
+						onClick={() => void cancelDownload(row.id)}
+					>
+						<X size={12} />
+					</IconButton>
+				) : null}
+			</div>
+			{row.state === "running" ? (
+				<div
+					role="progressbar"
+					aria-label={`${t("files.downloadsTitle")}: ${row.name}`}
+					aria-valuemin={0}
+					aria-valuemax={100}
+					aria-valuenow={pct ?? undefined}
+					aria-valuetext={amount}
+					className="mt-1 h-1 overflow-hidden rounded-full bg-hover"
+					data-testid="download-row-bar"
+				>
+					{pct === null ? (
+						<div className="h-full w-1/3 animate-[live-progress_1.2s_ease-in-out_infinite] rounded-full bg-accent motion-reduce:animate-none" />
+					) : (
+						<div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${pct}%` }} />
+					)}
+				</div>
+			) : null}
+		</li>
 	);
 }
 

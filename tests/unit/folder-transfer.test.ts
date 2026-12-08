@@ -1396,3 +1396,68 @@ describe("a file the built-in browser downloaded (`sendFile`)", () => {
 		expect(await failed(await send(w, join(w.home, "Downloads", "gone.zip")))).toMatchObject({ status: 404 });
 	});
 });
+
+describe("how far a download has got (`?progress`, `progress`, `progress/cancel`)", () => {
+	const progress = async (w: ReturnType<typeof world>, ids: string, e = w.env()) =>
+		((await (await w.call(`progress?ids=${ids}`, {}, e)).json()) as { downloads: unknown[] }).downloads;
+	const cancel = (w: ReturnType<typeof world>, id: string, e = w.env()) =>
+		w.call(
+			"progress/cancel",
+			{ method: "POST", body: JSON.stringify({ id }), headers: { "content-type": "application/json" } },
+			e,
+		);
+
+	test("a file's download counts what was sent of its size, says when it ended, and only to who started it", async () => {
+		const w = world();
+		write(join(w.proj, "big.bin"), new Uint8Array(1000));
+		const r = await w.call("download?path=big.bin&progress=dl-file-0001");
+		expect(await progress(w, "dl-file-0001")).toEqual([
+			{ id: "dl-file-0001", sent: expect.any(Number), total: 1000, state: "running" },
+		]);
+		expect((await body(r)).length).toBe(1000);
+		expect(await progress(w, "dl-file-0001")).toEqual([{ id: "dl-file-0001", sent: 1000, total: 1000, state: "ok" }]);
+		// Another asker learns nothing of it, and cannot stop it.
+		const other = w.env({ who: "net:10.0.0.9" });
+		expect(await progress(w, "dl-file-0001", other)).toEqual([]);
+		expect(await (await cancel(w, "dl-file-0001", other)).json()).toEqual({ cancelled: false });
+	});
+
+	test("cancelling a running download ends its answer before the end; a ZIP is followed without a size", async () => {
+		const w = world();
+		write(join(w.proj, "big.bin"), new Uint8Array(1000));
+		const r = await w.call("download?path=big.bin&progress=dl-file-0002");
+		const reader = (r.body as ReadableStream<Uint8Array>).getReader();
+		await reader.read();
+		expect(await (await cancel(w, "dl-file-0002")).json()).toEqual({ cancelled: true });
+		let got = 0;
+		const ended = await (async () => {
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) return "done";
+					got += value.length;
+				}
+			} catch {
+				return "error";
+			}
+		})();
+		expect(ended).toBe("error");
+		expect(got).toBeLessThan(1000);
+		expect(await progress(w, "dl-file-0002")).toEqual([
+			{ id: "dl-file-0002", sent: expect.any(Number), total: 1000, state: "aborted" },
+		]);
+
+		write(join(w.proj, "app", "a.txt"), "aaa");
+		const { plan: p } = await plan(w, "app");
+		const zip = await w.call(`archive/${p?.ticket}?progress=dl-zip-00003`);
+		const bytes = (await body(zip)).length;
+		expect(await progress(w, "dl-zip-00003")).toEqual([{ id: "dl-zip-00003", sent: bytes, total: null, state: "ok" }]);
+	});
+
+	test("a download with no name, or a name that cannot be one, is sent as before and followed by nobody", async () => {
+		const w = world();
+		write(join(w.proj, "f.txt"), "0123456789");
+		expect((await body(await w.call("download?path=f.txt&progress=bad id"))).toString()).toBe("0123456789");
+		expect(await progress(w, "bad%20id")).toEqual([]);
+	});
+});

@@ -84,8 +84,8 @@ async function bodyOf(req: Request): Promise<Record<string, unknown>> {
 
 /** `Cache-Control` of the answers that carry a picture's or a document's bytes: the browser keeps them for a minute at most, and `v` (the file's change time) busts it. */
 const IMAGE_CACHE = "private, max-age=60";
-/** The routes of the file transfer (`download`, `archive`, `archive/<ticket>`, `upload`, `upload/state`, `upload/cancel`). */
-const TRANSFER_ROUTE = /^(?:download|archive|upload)(?:\/|$)/;
+/** The routes of the file transfer (`download`, `archive`, `archive/<ticket>`, `upload`, `upload/state`, `upload/cancel`, `progress`, `progress/cancel`). */
+const TRANSFER_ROUTE = /^(?:download|archive|upload|progress)(?:\/|$)/;
 
 /** What hands this request's files to the desktop: the context's (a test's), else the system's (null where it has none). */
 function desktopOf(ctx: FolderContext): DesktopOps | null {

@@ -16,6 +16,7 @@ import {
 } from "./transfer-core.ts";
 import { type DownloadDeps, download, downloadFile } from "./transfer-download.ts";
 import { TransferLog } from "./transfer-log.ts";
+import { cancelProgress, DownloadProgress, readProgress } from "./transfer-progress.ts";
 import { StagedFiles } from "./transfer-staged.ts";
 import { type UploadDeps, Uploads } from "./transfer-upload.ts";
 
@@ -60,6 +61,8 @@ export class TransferService {
 	readonly #hooks: OpenHooks | undefined;
 	readonly #beforePublish: TransferOptions["beforePublish"];
 	readonly #timer: ReturnType<typeof setInterval>;
+	/** How far the downloads pages named have got (`transfer-progress.ts`). */
+	readonly progress: DownloadProgress;
 
 	constructor(opts: TransferOptions) {
 		this.limits = { ...DEFAULT_LIMITS, ...opts.limits };
@@ -75,6 +78,7 @@ export class TransferService {
 		this.#archives = new Gate(1, 2);
 		this.#plans = new Gate(2, 4);
 		this.tickets = new TicketStore(this.#now);
+		this.progress = new DownloadProgress(this.#now);
 		this.uploads = new Uploads({
 			log: this.log,
 			gate: new Gate(4, 8),
@@ -113,6 +117,12 @@ export class TransferService {
 		return this.#answer(req, env, trace, () => this.#route(route, req, url, ctx, env, trace));
 	}
 
+	/** How the page's download named in `url` (`?progress=<id>`) is followed, for the page to show and cancel. */
+	#follow(url: URL, env: TransferEnv) {
+		const id = url.searchParams.get("progress");
+		return <T extends number | null>(total: T, stop: () => void) => this.progress.start(id, env.who, total, stop);
+	}
+
 	/** A file the built-in browser downloaded (`/api/browser/downloads/<id>/file`), sent as a download of a folder is. */
 	async sendFile(req: Request, abs: string, env: TransferEnv): Promise<Response> {
 		const trace = this.#trace("download");
@@ -148,8 +158,8 @@ export class TransferService {
 		}
 	}
 
-	#downloadDeps(): DownloadDeps {
-		return { log: this.log, gate: this.#downloads, limits: this.limits, now: this.#now, hooks: this.#hooks };
+	#downloadDeps(follow?: DownloadDeps["follow"]): DownloadDeps {
+		return { log: this.log, gate: this.#downloads, limits: this.limits, now: this.#now, hooks: this.#hooks, follow };
 	}
 
 	async #route(
@@ -173,7 +183,15 @@ export class TransferService {
 		};
 		if (route === "download") {
 			only("GET", "HEAD");
-			return download(req, url, ctx, env, trace, this.#downloadDeps());
+			return download(req, url, ctx, env, trace, this.#downloadDeps(this.#follow(url, env)));
+		}
+		if (route === "progress") {
+			only("GET");
+			return readProgress(url, env.who, this.progress);
+		}
+		if (route === "progress/cancel") {
+			only("POST");
+			return cancelProgress(req, env.who, this.progress);
 		}
 		const archive: ArchiveDeps = {
 			tickets: this.tickets,
@@ -182,6 +200,7 @@ export class TransferService {
 			limits: this.limits,
 			now: this.#now,
 			hooks: this.#hooks,
+			follow: this.#follow(url, env),
 			ended: (t, e, status, files, bytes) => record(this.log, e, t, status, { files, size: bytes }),
 		};
 		if (route === "archive") {

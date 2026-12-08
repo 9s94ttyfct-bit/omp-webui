@@ -1,5 +1,6 @@
 import { type FileHandle, realpath } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import type { DownloadProgress } from "../shared/transfer.ts";
 import { holdsPrivateKey, type OpenHooks, openRegular, type Resolved } from "./folder.ts";
 import {
 	busy,
@@ -18,6 +19,7 @@ import {
 	viaFolder,
 } from "./transfer-core.ts";
 import type { TransferLog } from "./transfer-log.ts";
+import type { Tracker } from "./transfer-progress.ts";
 
 /**
  * `GET|HEAD /api/folder/download?live&file&path`: a file of the conversation's folder, as an attachment. What it promises:
@@ -99,6 +101,8 @@ interface Stream {
 	/** Called once, when the stream ends: how, and how many bytes were sent. */
 	ended: (status: string, sent: number) => void;
 	release: () => void;
+	/** Follows it for the page that named it (`DownloadDeps.follow`); `stop` is how the page cancels it. */
+	follow?: (total: number, stop: () => void) => Tracker | null;
 }
 
 /** The bytes `start`… of an open file as a stream, read as the client takes them, and ended at `validUntil`. */
@@ -108,10 +112,13 @@ function streamOf(s: Stream): ReadableStream<Uint8Array> {
 	let sent = 0;
 	let over = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const finish = async (status: string): Promise<void> => {
+	let tracker: Tracker | null = null;
+	const finish = async (status: DownloadProgress["state"]): Promise<void> => {
 		if (over) return;
 		over = true;
 		clearTimeout(timer);
+		// The page that follows it learns at once that it is over (the file's close can take a moment).
+		tracker?.end(status);
 		await s.handle.close().catch(() => {});
 		s.release();
 		s.ended(status, sent);
@@ -119,6 +126,11 @@ function streamOf(s: Stream): ReadableStream<Uint8Array> {
 	return new ReadableStream<Uint8Array>(
 		{
 			start(controller) {
+				tracker =
+					s.follow?.(s.length, () => {
+						controller.error(new Error("The download was cancelled"));
+						void finish("aborted");
+					}) ?? null;
 				if (s.validUntil === undefined) return;
 				timer = setTimeout(
 					() => {
@@ -153,6 +165,7 @@ function streamOf(s: Stream): ReadableStream<Uint8Array> {
 				position += n;
 				left -= n;
 				sent += n;
+				tracker?.add(n);
 				controller.enqueue(n === want ? buffer : buffer.subarray(0, n));
 				if (left === 0) {
 					await finish("ok");
@@ -173,6 +186,8 @@ export interface DownloadDeps {
 	limits: Limits;
 	now: () => number;
 	hooks?: OpenHooks;
+	/** Follows a download the page named, of `total` bytes, for the page to show; `stop` ends it (`transfer-progress.ts`). */
+	follow?: (total: number, stop: () => void) => Tracker | null;
 }
 
 /** The download the request asks for (`HEAD` asks the same questions and gets the headers). */
@@ -290,6 +305,7 @@ async function send(
 				now: deps.now,
 				release,
 				ended: (how, sent) => record(deps.log, env, trace, how, { size: sent }),
+				follow: deps.follow,
 			}),
 			{ status, headers },
 		);

@@ -31,6 +31,7 @@ import {
 	TransferError,
 } from "./transfer-core.ts";
 import { attachmentHeaders } from "./transfer-download.ts";
+import type { Tracker } from "./transfer-progress.ts";
 
 /**
  * A folder of the conversation as a ZIP, in two steps. `POST /api/folder/archive` walks the folder and answers what the ZIP
@@ -126,6 +127,8 @@ export interface ArchiveDeps {
 	limits: Limits;
 	now: () => number;
 	hooks?: OpenHooks;
+	/** Follows the ZIP for the page that named it, its size not known before (`transfer-progress.ts`); `stop` ends it. */
+	follow?: (total: null, stop: () => void) => Tracker | null;
 	/** Called when an answer ends (the log writes its line). */
 	ended: (trace: Trace, env: TransferEnv, status: string, files: number, bytes: number) => void;
 }
@@ -404,6 +407,7 @@ function archiveStream(
 	let wake: (() => void) | null = null;
 	const abort = new AbortController();
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let tracker: Tracker | null = null;
 	const stop = () => {
 		abort.abort();
 		wake?.();
@@ -421,6 +425,7 @@ function archiveStream(
 		async write(buf, offset, length) {
 			if (cancelled || expired) throw new Error("The download was stopped");
 			controller.enqueue(Buffer.from(buf.subarray(offset, offset + length)));
+			tracker?.add(length);
 			await drained();
 			return { bytesWritten: length };
 		},
@@ -503,17 +508,28 @@ function archiveStream(
 		}
 	};
 	let over = false;
-	const end = (status: string) => {
+	const end = (status: "ok" | "failed" | "aborted" | "expired") => {
 		if (over) return;
 		over = true;
 		clearTimeout(timer);
 		release();
 		deps.ended(trace, env, status, files, bytes);
+		tracker?.end(status);
 	};
 	return new ReadableStream<Uint8Array>(
 		{
 			start(c) {
 				controller = c;
+				tracker =
+					deps.follow?.(null, () => {
+						cancelled = true;
+						stop();
+						try {
+							controller.error(new Error("The download was cancelled"));
+						} catch {
+							// over already
+						}
+					}) ?? null;
 				if (env.validUntil !== undefined) {
 					timer = setTimeout(
 						() => {

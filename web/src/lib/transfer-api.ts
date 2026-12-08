@@ -9,6 +9,8 @@ import {
 	type UploadProgress,
 	type UploadSaved,
 } from "@shared/transfer.ts";
+import { keyOf } from "../store/files.ts";
+import { followDownload } from "./download-progress.ts";
 import type { FolderScope } from "./folder-api.ts";
 import { startSave } from "./save.ts";
 import {
@@ -229,9 +231,10 @@ const networkFailure = (): TransferError => new TransferError("The connection fa
 /**
  * Ask whether a file can be downloaded before it is: a download is started as a link the browser follows, and the page
  * cannot see how that ended (a refusal would be a page of JSON where the file should be). The refusal's code is in the
- * answer's `ERROR_HEADER`, a `HEAD` having no body. Throws a `TransferError` when it is refused.
+ * answer's `ERROR_HEADER`, a `HEAD` having no body. Throws a `TransferError` when it is refused; answers the file's size
+ * (null when the answer did not say it).
  */
-export async function statDownload(scope: FolderScope, path: string, signal?: AbortSignal): Promise<void> {
+export async function statDownload(scope: FolderScope, path: string, signal?: AbortSignal): Promise<number | null> {
 	let res: Response;
 	try {
 		// The server asks the header of everything that is not a GET (a HEAD included).
@@ -241,12 +244,20 @@ export async function statDownload(scope: FolderScope, path: string, signal?: Ab
 		throw networkFailure();
 	}
 	if (!res.ok) throw failureOf({ status: res.status, text: "", code: res.headers.get(ERROR_HEADER), retryAfterMs: 0 });
+	const size = Number(res.headers.get("content-length"));
+	return res.headers.has("content-length") && Number.isFinite(size) ? size : null;
 }
 
-/** Download one file: check that it may be, then start it. */
+/** Download one file: check that it may be, then start it, followed for the Files tab to show (`followDownload`). */
 export async function downloadFile(scope: FolderScope, path: string): Promise<void> {
-	await statDownload(scope, path);
-	startSave(downloadUrl(scope, path), baseName(path));
+	const size = await statDownload(scope, path);
+	const name = baseName(path);
+	startSave(followDownload(keyOf(scope), downloadUrl(scope, path), name, size), name);
+}
+
+/** Download a folder's ZIP by its plan, followed as a file is (its size is not known before it is made). */
+export function downloadArchive(scope: FolderScope, plan: ArchivePlan): void {
+	startSave(followDownload(keyOf(scope), plan.url, plan.name, null), plan.name);
 }
 
 /**

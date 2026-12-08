@@ -2,9 +2,11 @@ import * as Popover from "@radix-ui/react-popover";
 import { ArrowDownUp } from "lucide-react";
 import { type DragEvent, lazy, Suspense, useRef, useState, useSyncExternalStore } from "react";
 import { useT } from "../../i18n/index.ts";
+import { useDownloadShare } from "../../lib/download-progress.ts";
 import type { FolderScope } from "../../lib/folder-api.ts";
 import { carriesFiles, takeTransfer } from "../../lib/transfer-take.ts";
-import { IconButton, Spinner } from "../ui.tsx";
+import { keyOf } from "../../store/files.ts";
+import { cx, IconButton, Spinner } from "../ui.tsx";
 
 /**
  * The Files tab's way into moving files (#614): the Transfer button with its panel, and the drop of files and folders on
@@ -58,6 +60,9 @@ export function TransferMenu({
 	onOpenChange: (open: boolean) => void;
 }) {
 	const t = useT();
+	// While a download of the tab runs and the panel is shut, the button rings round with how far it has got (spinning, for a
+	// ZIP, whose size is not known).
+	const share = useDownloadShare(keyOf(scope));
 	// The popover stays inside the panel it was opened from (a phone's sheet is narrower than the popover is wide): the
 	// panel names itself as the boundary. Content is only drawn while open, after this ref is set.
 	const anchor = useRef<HTMLSpanElement>(null);
@@ -73,7 +78,10 @@ export function TransferMenu({
 						onPointerEnter={() => void ensureTransfer()}
 						onFocus={() => void ensureTransfer()}
 					>
-						<ArrowDownUp size={14} />
+						<span className="relative inline-flex">
+							<ArrowDownUp size={14} />
+							{share !== false && !open ? <ProgressRing share={share} /> : null}
+						</span>
 					</IconButton>
 				</Popover.Trigger>
 			</span>
@@ -106,6 +114,36 @@ export function TransferMenu({
 				</Popover.Content>
 			</Popover.Portal>
 		</Popover.Root>
+	);
+}
+
+/** A ring round the Transfer button's icon: filled to `share` (0…1), or a turning arc when it is not known (null). */
+function ProgressRing({ share }: { share: number | null }) {
+	const r = 10;
+	const length = 2 * Math.PI * r;
+	return (
+		<svg
+			aria-hidden
+			viewBox="0 0 24 24"
+			className={cx(
+				"pointer-events-none absolute -inset-[5px] -rotate-90 text-accent",
+				share === null && "animate-spin motion-reduce:animate-none",
+			)}
+			data-testid="files-transfer-ring"
+		>
+			<circle cx="12" cy="12" r={r} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="2" />
+			<circle
+				cx="12"
+				cy="12"
+				r={r}
+				fill="none"
+				stroke="currentColor"
+				strokeWidth="2"
+				strokeLinecap="round"
+				strokeDasharray={length}
+				strokeDashoffset={length * (1 - (share ?? 0.25))}
+			/>
+		</svg>
 	);
 }
 

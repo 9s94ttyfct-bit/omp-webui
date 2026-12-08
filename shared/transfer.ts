@@ -8,9 +8,11 @@
  * link that leads out). What a page that is not this computer's may touch is decided by the person on this computer
  * (`FileTransfer`, a setting only this computer changes: `/api/remote/config` answers a remote page 403).
  *
- *   GET|HEAD /api/folder/download?live&file&path      a file's bytes, as an attachment; `Range` and `If-Range` resume it
+ *   GET|HEAD /api/folder/download?live&file&path[&progress]   a file's bytes, as an attachment; `Range` and `If-Range` resume it
  *   POST     /api/folder/archive   {live?, file?, path, hidden?}   what a folder's ZIP holds (`ArchivePlan`) and a ticket for it
- *   GET      /api/folder/archive/<ticket>                 the ZIP, streamed, once
+ *   GET      /api/folder/archive/<ticket>[?progress]      the ZIP, streamed, once
+ *   GET      /api/folder/progress?ids=a,b                 how far the downloads named `progress` have got (`DownloadProgress`)
+ *   POST     /api/folder/progress/cancel   {id}           one of them is stopped (the browser sees it fail)
  *   POST     /api/folder/upload?live&file&dir&name&size[&id&offset][&exists=keep][&replace=<etag>]   body: bytes
  *   GET      /api/folder/upload/state?id                  how much of a file arrived (`UploadProgress`)
  *   POST     /api/folder/upload/cancel   {id}             the file is given up and what arrived is removed
@@ -190,6 +192,17 @@ export interface UploadProgress {
 	/** Bytes the server holds so far: the next piece begins here. */
 	received: number;
 	size: number;
+}
+
+/**
+ * How far a download a page named has got (`?progress=<id>`, `GET /api/folder/progress`): bytes the server has handed to
+ * the connection, of `total` (null: a ZIP, made as it is sent).
+ */
+export interface DownloadProgress {
+	id: string;
+	sent: number;
+	total: number | null;
+	state: "running" | "ok" | "failed" | "aborted" | "expired";
 }
 
 /** The answer to the piece that finished a file. */
