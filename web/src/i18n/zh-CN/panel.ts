@@ -550,4 +550,7 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	formMaxLength: "最多 {n} 个字符",
 	formPattern: "须符合 {pattern}",
 	formFix: "有 {n} 处标出的内容需要修改，改好后才能提交。",
+	formCards: "已回答 {answered} / {n}",
+	formCardPlace: "{n} / {total}",
+	formCardSkip: "跳过",
 };

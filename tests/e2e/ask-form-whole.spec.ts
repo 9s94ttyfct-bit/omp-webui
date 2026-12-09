@@ -121,3 +121,56 @@ test("a control named __proto__ is sent as a key like any other", async ({ page 
 	expect(sent).toHaveLength(1);
 	expect(sent[0]).toContain('"data":{"__proto__":"kept"}');
 });
+
+/** A `<booldeck>` of yes/no cards (omp 19.4), as the model asks a triage: each card says what it asks, nothing else is a field. */
+const DECK = `<form>
+<p>Which findings should I fix?</p>
+<booldeck yes="Fix" no="Ignore">
+  <card name="n_plus_one"><p>N+1 queries in <mark>/orders</mark></p><p>Each order loads its items one by one.</p></card>
+  <card name="stale_badge" yes="Fix now"><p>Badge count lags after logout</p>
+    <pre class="mermaid">flowchart LR
+  logout --> badge</pre></card>
+  <card name="typo"><p>A typo in the footer</p></card>
+</booldeck>
+</form>`;
+
+test("a deck of yes/no cards is answered card by card: each side as true or false, a skipped card left out", async ({
+	page,
+}) => {
+	ownSession(0x5f23, "Ask form deck");
+	await page.addInitScript(() => localStorage.setItem("ompw.autoTitle", "off"));
+	const tap = await tapSocket(page);
+	await page.goto("/");
+	const liveId = await startLive(page, tap, "Ask form deck", "ask-form-whole-4");
+	tap.push({
+		t: "frame",
+		liveId,
+		frame: { type: "extension_ui_request", id: "f-4", method: "form", html: DECK },
+	});
+	const form = page.getByTestId("ui-request").getByTestId("ask-form");
+	await expect(form).toContainText("Which findings should I fix?");
+	const cards = form.getByTestId("form-card");
+	await expect(cards).toHaveCount(3);
+	// Each card is a group named by its question, with its own text, and its sides: the deck's, or its own.
+	const first = form.getByRole("group", { name: "N+1 queries in /orders" });
+	await expect(first).toContainText("Each order loads its items one by one.");
+	await expect(first.locator("mark")).toHaveText("/orders");
+	await expect(first.getByRole("radio", { name: "Skip" })).toBeChecked();
+	const second = form.getByRole("group", { name: "Badge count lags after logout" });
+	await expect(second.getByRole("radio", { name: "Fix now" })).toHaveCount(1);
+	await expect(second.getByRole("radio", { name: "Ignore" })).toHaveCount(1);
+	// Its diagram is drawn, not shown as source.
+	await expect(second.getByTestId("md-mermaid")).toBeVisible();
+	await expect(form.getByText("0 of 3 answered")).toBeVisible();
+
+	await first.getByRole("radio", { name: "Fix" }).check();
+	await second.getByRole("radio", { name: "Ignore" }).check();
+	await expect(form.getByText("2 of 3 answered")).toBeVisible();
+	// A card answered and then skipped again is no answer.
+	const third = form.getByRole("group", { name: "A typo in the footer" });
+	await third.getByRole("radio", { name: "Fix" }).check();
+	await third.getByRole("radio", { name: "Skip" }).check();
+	await form.getByRole("button", { name: "Submit answers" }).click();
+	await expect(page.getByTestId("ui-request")).toHaveCount(0);
+	expect(sentResponses(tap.sent)).toEqual([{ id: "f-4", data: { n_plus_one: true, stale_badge: false } }]);
+});

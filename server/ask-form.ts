@@ -9,6 +9,8 @@
  * the group", #385), else its placeholder, else its name; a choice's options are its options' labels, the one checked or
  * selected is the recommended one (of a single choice), and a group of checkboxes or a `<select multiple>` takes several.
  * What else the form says around its fields (paragraphs, list items, code, headings, table rows) is each question's context.
+ * A `<booldeck>`'s named `<card>` (omp 19.4) is a question of its two sides (the card's `yes`/`no`, else the deck's, else
+ * Yes/No): its words are its first block, the rest of what it says is its own context, and a control in it is not read.
  */
 
 /** One question of a form, in the shape of an old `ask` dialog's (`draftsOfAsk` reads it). */
@@ -31,6 +33,8 @@ interface Field {
 	/** The paragraph that came right before it (an index into the form's text), its question when it has no words of its own. */
 	lead?: number;
 	options: { label: string; checked: boolean }[];
+	/** A card's lines after its question, its own context. */
+	card?: string[];
 }
 
 /** Text of one element and what is inside it. */
@@ -40,6 +44,10 @@ interface Open {
 	/** The fields a `<label>` holds, and what it labels (`for`). */
 	fields?: { field: Field; option: number }[];
 	for?: string;
+	/** A `<booldeck>`'s sides, for its cards. */
+	deck?: { yes: string; no: string };
+	/** The `<card>` that made a question. */
+	card?: true;
 }
 
 const BLOCKS = new Set([
@@ -82,6 +90,8 @@ export function formQuestions(html: string): FormQuestion[] {
 	const stack: Open[] = [];
 	let legend = "";
 	let select: Field | null = null;
+	/** The card being read: what it says is its own, and its controls are not read. */
+	let card: Field | null = null;
 	/** How much of the form's text there was when the last field began: only what ends after it can lead the next. */
 	let textAtField = 0;
 
@@ -109,7 +119,7 @@ export function formQuestions(html: string): FormQuestion[] {
 				if (tag === "input") {
 					const type = (el.getAttribute("type") ?? "text").toLowerCase();
 					const name = el.getAttribute("name");
-					if (!name || SKIPPED_INPUTS.has(type)) return;
+					if (!name || SKIPPED_INPUTS.has(type) || card) return;
 					const choice = type === "radio" || type === "checkbox";
 					const field = fieldOf(name, choice, type === "checkbox");
 					if (choice) {
@@ -123,7 +133,7 @@ export function formQuestions(html: string): FormQuestion[] {
 				}
 				if (tag === "select" || tag === "textarea") {
 					const name = el.getAttribute("name");
-					if (name) {
+					if (name && !card) {
 						const field = fieldOf(name, tag === "select", tag === "select" && el.hasAttribute("multiple"));
 						if (tag === "textarea") field.placeholder ||= el.getAttribute("placeholder") ?? "";
 						attach(field, -1, el.getAttribute("id"));
@@ -139,6 +149,24 @@ export function formQuestions(html: string): FormQuestion[] {
 					if (target) open.for = target;
 				}
 				if (tag === "fieldset") legend = "";
+				const side = (name: "yes" | "no") => squeeze(el.getAttribute(name) ?? "");
+				if (tag === "booldeck") open.deck = { yes: side("yes") || "Yes", no: side("no") || "No" };
+				const deck = stack.findLast((o) => o.deck)?.deck;
+				const named = el.getAttribute("name");
+				if (tag === "card" && deck && !card) {
+					// An unnamed card asks nothing (omp refuses its deck), but what it says is still its own, not the form's.
+					card = named
+						? fieldOf(named, true, false)
+						: { name: "", choice: true, multi: false, legend: "", label: "", placeholder: "", options: [] };
+					card.legend = "";
+					card.lead = undefined;
+					card.card = [];
+					card.options = [
+						{ label: side("yes") || deck.yes, checked: false },
+						{ label: side("no") || deck.no, checked: false },
+					];
+					open.card = true;
+				}
 				stack.push(open);
 				el.onEndTag(() => {
 					const at = stack.lastIndexOf(open);
@@ -157,7 +185,15 @@ export function formQuestions(html: string): FormQuestion[] {
 							else field.label ||= text;
 						}
 						if (open.for && text) forLabels.push({ for: open.for, text });
-					} else if (BLOCKS.has(tag) && text) context.push(text);
+					} else if (open.card) {
+						// A card of bare text is asked by it.
+						if (card && !card.label) card.label = text;
+						card = null;
+					} else if (BLOCKS.has(tag) && text) {
+						if (!card) context.push(text);
+						else if (!card.label) card.label = text;
+						else card.card?.push(text);
+					}
 				});
 			},
 		})
@@ -167,7 +203,10 @@ export function formQuestions(html: string): FormQuestion[] {
 				if (!words) return;
 				// Text belongs to the innermost label, legend or option it is in (a block inside one is the field's), else to the
 				// innermost block of the form's own.
-				const owner = stack.findLast((o) => FIELD_TEXT.has(o.tag)) ?? stack.findLast((o) => BLOCKS.has(o.tag));
+				const owner =
+					stack.findLast((o) => FIELD_TEXT.has(o.tag)) ??
+					stack.findLast((o) => BLOCKS.has(o.tag)) ??
+					stack.findLast((o) => o.card);
 				if (owner) owner.text += words;
 			},
 		})
@@ -193,7 +232,7 @@ export function formQuestions(html: string): FormQuestion[] {
 		const options = field.options.filter((o) => o.label !== "");
 		const out: FormQuestion = {
 			question: words.get(field) ?? field.name,
-			header,
+			header: field.card?.length ? [header, ...field.card].filter(Boolean).join("\n") : header,
 			options: options.map((o) => ({ label: o.label })),
 		};
 		const checked = options.findIndex((o) => o.checked);

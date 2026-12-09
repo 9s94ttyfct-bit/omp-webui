@@ -473,4 +473,8 @@ export const en = {
 	formPattern: "Must match {pattern}",
 	/** Under the form, after Submit found fields it cannot send. */
 	formFix: "Fix the marked fields to submit ({n}).",
+	/** A `<booldeck>` of yes/no cards: its heading with how many are answered, each card's place, and the third choice. */
+	formCards: "{answered} of {n} answered",
+	formCardPlace: "{n} / {total}",
+	formCardSkip: "Skip",
 };

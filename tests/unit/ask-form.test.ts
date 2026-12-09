@@ -75,3 +75,24 @@ test("a form's text inside a label or legend is the field's, and markup that run
 <label><input type="radio" name="a" value="1"> <span>One</span></label></fieldset></form>`;
 	expect(formQuestions(html)).toEqual([{ question: "Pick", header: "", options: [{ label: "One" }] }]);
 });
+
+test("each named card of a deck is a question of its two sides, asked by its first block, the rest its own context", () => {
+	const html = `<form><p>Which findings should I fix?</p>
+<booldeck yes="Fix" no="Ignore">
+  <card name="n_plus_one"><p>N+1 queries in /orders</p><p>Each order loads its items one by one.</p></card>
+  <card name="badge" yes="Fix now">Badge count lags <input name="ignored"></card>
+  <card><p>A card with no name asks nothing</p></card>
+</booldeck></form>`;
+	expect(formQuestions(html)).toEqual([
+		{
+			question: "N+1 queries in /orders",
+			header: "Which findings should I fix?\nEach order loads its items one by one.",
+			options: [{ label: "Fix" }, { label: "Ignore" }],
+		},
+		{
+			question: "Badge count lags",
+			header: "Which findings should I fix?",
+			options: [{ label: "Fix now" }, { label: "Ignore" }],
+		},
+	]);
+});

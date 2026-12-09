@@ -1,8 +1,9 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useId, useMemo, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, lazy, type ReactNode, Suspense, useId, useMemo, useRef, useState } from "react";
 import "../i18n/later.ts";
-import { useT } from "../i18n/index.ts";
+import { registerStrings, useT } from "../i18n/index.ts";
 import {
 	type ChoiceField,
+	cardQuestion,
 	choiceValue,
 	type FieldProblem,
 	type FormBlock,
@@ -15,6 +16,7 @@ import {
 	isArrayChoice,
 	type OptionRun,
 	parseHtmlForm,
+	type SwipeCard,
 	spansText,
 	type TextField,
 	textValue,
@@ -24,11 +26,19 @@ import { answerDialog as respond } from "../store/app.ts";
 import type { UIRequest } from "../store/live.ts";
 import { Button, cx } from "./ui.tsx";
 
+/** The Markdown preview's diagram, fetched with Mermaid the first time a form draws one (its words are the Files tab's). */
+const Diagram = lazy(async () => {
+	const [{ MermaidBlock }, { en }] = await Promise.all([import("./md/MermaidBlock.tsx"), import("../i18n/files.ts")]);
+	registerStrings("files", en);
+	return { default: MermaidBlock };
+});
+
 /**
  * omp's `ask` form, sent whole (`extension_ui_request` `form`, omp 19.1.0 and later): drawn from omp's own reading of it
- * (`lib/html-form.ts`), checked on Submit by the rules omp checks it by, and answered with its data. Nothing is sent before
- * Submit; Skip cancels it. The markup itself never reaches the page: only its text, and a picture only from a `data:` URL
- * (the page loads nothing from elsewhere).
+ * (`lib/html-form.ts`), checked on Submit by the rules omp checks it by, and answered with its data. The yes/no cards of a
+ * `<booldeck>` (omp 19.4) are each answered with one of their two sides or skipped; a skipped card is left out of the data,
+ * as omp's own deck leaves it. Nothing is sent before Submit; Skip cancels it. The markup itself never reaches the page:
+ * only its text, and a picture only from a `data:` URL (the page loads nothing from elsewhere).
  */
 
 const TOUCH = "pointer-coarse:min-h-11 pointer-coarse:min-w-11";
@@ -83,6 +93,11 @@ function Spans({ spans }: { spans: readonly FormSpan[] }) {
 				) : s.style === "em" ? (
 					// biome-ignore lint/suspicious/noArrayIndexKey: as above
 					<em key={i}>{s.text}</em>
+				) : s.style === "mark" ? (
+					// biome-ignore lint/suspicious/noArrayIndexKey: as above
+					<mark key={i} className="rounded bg-warning/25 px-0.5 text-inherit">
+						{s.text}
+					</mark>
 				) : (
 					// biome-ignore lint/suspicious/noArrayIndexKey: as above
 					<Fragment key={i}>{s.text}</Fragment>
@@ -111,6 +126,8 @@ export default function FormBody({ req, liveId, onCancel }: { req: UIRequest; li
 	const html = typeof req.html === "string" ? req.html : "";
 	const form = useMemo(() => parseHtmlForm(html), [html]);
 	const [answers, setAnswers] = useState<Answer[]>(() => firstAnswers(form.fields));
+	/** Each card's answer, by its place among the cards: yes, no, or skipped (absent). */
+	const [verdicts, setVerdicts] = useState<Map<number, boolean>>(new Map());
 	const [problems, setProblems] = useState<Map<number, FieldProblem>>(new Map());
 	const root = useRef<HTMLFormElement>(null);
 	const ime = useImeGuard();
@@ -164,6 +181,11 @@ export default function FormBody({ req, liveId, onCancel }: { req: UIRequest; li
 		e.preventDefault();
 		// No prototype, as omp's own: a control named `__proto__` is a key like any other.
 		const data: HtmlFormData = Object.create(null);
+		// A card answers `true` or `false` under its name; a skipped one is left out.
+		form.cards.forEach((card, c) => {
+			const verdict = verdicts.get(c);
+			if (card.name && verdict !== undefined) data[card.name] = verdict;
+		});
 		const found = new Map<number, FieldProblem>();
 		form.fields.forEach((field, i) => {
 			// omp reads only named controls: an unnamed one is shown, and neither sent nor checked.
@@ -393,6 +415,17 @@ export default function FormBody({ req, liveId, onCancel }: { req: UIRequest; li
 						{b.text}
 					</pre>
 				);
+			case "mermaid":
+				return (
+					<Suspense
+						key={key}
+						fallback={
+							<pre className="overflow-x-auto rounded-lg bg-bg-soft px-3 py-2 font-mono text-xs">{b.source}</pre>
+						}
+					>
+						<Diagram code={b.source} />
+					</Suspense>
+				);
 			case "table":
 				return (
 					<div key={key} className="overflow-x-auto">
@@ -428,6 +461,71 @@ export default function FormBody({ req, liveId, onCancel }: { req: UIRequest; li
 		}
 	};
 
+	/** One card of the deck: what it says, then its two sides and Skip as one choice. */
+	const card = (c: SwipeCard, at: number) => {
+		const verdict = verdicts.get(at);
+		const question = cardQuestion(c);
+		const sides: [label: string, value: boolean | undefined][] = [
+			[c.yes, true],
+			[c.no, false],
+			[t("panel.formCardSkip"), undefined],
+		];
+		return (
+			<fieldset
+				key={at}
+				className={cx(
+					"min-w-0 space-y-2 rounded-xl border px-3 py-2",
+					verdict === true ? "border-accent" : verdict === false ? "border-faint" : "border-border",
+				)}
+				aria-label={question}
+				data-testid="form-card"
+				data-card={c.name}
+			>
+				<div className="flex items-start gap-2">
+					<span className="mt-0.5 shrink-0 text-xs text-faint tabular-nums" aria-hidden="true">
+						{t("panel.formCardPlace", { n: at + 1, total: form.cards.length })}
+					</span>
+					<div className="min-w-0 flex-1 space-y-2">{c.blocks.map((b, k) => block(b, k))}</div>
+				</div>
+				<div className="flex flex-wrap gap-1.5">
+					{sides.map(([label, value]) => {
+						const on = verdict === value;
+						return (
+							<label
+								key={String(value)}
+								className={cx(
+									"inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm",
+									TOUCH,
+									on
+										? value === undefined
+											? "border-faint bg-hover"
+											: "border-accent bg-accent-soft"
+										: "border-border hover:bg-hover",
+								)}
+							>
+								<input
+									type="radio"
+									name={`${base}-card${at}`}
+									className="accent-[var(--accent)]"
+									checked={on}
+									onChange={() =>
+										setVerdicts((cur) => {
+											const next = new Map(cur);
+											if (value === undefined) next.delete(at);
+											else next.set(at, value);
+											return next;
+										})
+									}
+								/>
+								{label}
+							</label>
+						);
+					})}
+				</div>
+			</fieldset>
+		);
+	};
+
 	return (
 		<form ref={root} noValidate onSubmit={submit} className="space-y-4" data-testid="ask-form">
 			{form.sections.map((section, s) => {
@@ -446,6 +544,14 @@ export default function FormBody({ req, liveId, onCancel }: { req: UIRequest; li
 					</Box>
 				);
 			})}
+			{form.cards.length > 0 ? (
+				<section className="space-y-2" data-testid="form-cards">
+					<p className="text-xs text-muted tabular-nums" aria-live="polite">
+						{t("panel.formCards", { answered: verdicts.size, n: form.cards.length })}
+					</p>
+					{form.cards.map((c, at) => card(c, at))}
+				</section>
+			) : null}
 			{problems.size > 0 ? (
 				<p role="alert" className="text-xs text-danger">
 					{t("panel.formFix", { n: problems.size })}
