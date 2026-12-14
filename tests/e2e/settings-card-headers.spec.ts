@@ -52,7 +52,9 @@ test("every Settings card has the same title and the same intro, and the title i
 	// One intro recipe, smaller than the title: the cards of the Models page (every generation), then the one at the foot
 	// of the Application page.
 	await page.goto("/#/settings/models");
-	for (const { card } of INTROS) await expect(page.getByTestId(card)).toBeVisible();
+	// The model cards wait for omp to read its model configuration, which on Windows' runners with omp 19.6 can take longer
+	// than an assertion's default 15 s.
+	for (const { card } of INTROS) await expect(page.getByTestId(card)).toBeVisible({ timeout: 60_000 });
 	const intros: { card: string; px: number; line: string }[] = await Promise.all(
 		INTROS.map(async ({ card, intro }) => ({ card, ...(await typeOf(page.getByTestId(card), intro)) })),
 	);
