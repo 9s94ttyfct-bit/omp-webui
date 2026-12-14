@@ -166,7 +166,14 @@ test("a skill is turned off for every conversation, and omp stops offering it; t
 test("where the folder's own settings decide, the switch is saved but says it has no effect there", async () => {
 	const project = join(s.root, "project");
 	mkdirSync(join(project, ".omp"), { recursive: true });
-	writeFileSync(join(project, ".omp", "config.yml"), "disabledExtensions:\n  - rule:project-only\n");
+	// How a folder decides for itself: up to omp 19.4.10 a `disabledExtensions` of its own replaces the global list there;
+	// from 19.4.11, which has `enabledExtensions`, such a list adds to the global one, and `enabledExtensions` keeps on what
+	// it names.
+	const keepsOn = omp(["config", "get", "enabledExtensions", "--json"], s.work).exitCode === 0;
+	writeFileSync(
+		join(project, ".omp", "config.yml"),
+		keepsOn ? "enabledExtensions:\n  - skill:user-skill\n" : "disabledExtensions:\n  - rule:project-only\n",
+	);
 	const chat = await open({ kind: "new", cwd: project });
 	try {
 		const res = await send("/api/controls/skill", { live: chat.info.liveId, name: "user-skill", enabled: false });

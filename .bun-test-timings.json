@@ -140,6 +140,7 @@
     "tests/contract/remote-restart.test.ts": 3448,
     "tests/unit/adopt-silent-relay.test.ts": 3295,
     "tests/unit/git.test.ts": 3287,
+    "tests/contract/skill-switches-layered.test.ts": 3280,
     "tests/unit/migrate-hostile.test.ts": 3271,
     "tests/contract/rpc.test.ts": 3239,
     "tests/contract/lan-confirm.test.ts": 3217,

@@ -59,7 +59,9 @@ test("a prompt sent during a compaction is acknowledged at once and answered whe
 		// The summary is not answered until the test says so: how long the compaction runs is not a number of seconds that a
 		// busy machine can overtake.
 		release = omlx.hold();
-		const compacted = frames.next((f) => f.type === "command_output" && String(f.text).includes("Compaction complete"));
+		// omp says the compaction is over with the one line it answers `/compact` with: "Compaction complete. Tokens: …",
+		// from omp 19.5.0 one that names the method that ran ("Soft compacted. Tokens: …", "Smolscanned. Tokens: …").
+		const compacted = frames.after("command_output");
 		await rpc({ type: "prompt", message: "/compact" });
 		await pollUntil(
 			async () => (await rpc<{ isCompacting?: boolean }>({ type: "get_state" })).isCompacting === true,
@@ -90,6 +92,7 @@ test("a prompt sent during a compaction is acknowledged at once and answered whe
 		await answered;
 		// omp held it: its answer came after the compaction, not before.
 		expect(events).toEqual(["ack", "compaction over", "reply"]);
+		expect(String((await compacted).text)).not.toMatch(/failed|cancelled/);
 	} finally {
 		release();
 		void request(ws, { t: "close", liveId: info.liveId }).catch(() => {});

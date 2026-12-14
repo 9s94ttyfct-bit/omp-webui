@@ -230,6 +230,10 @@ export const en = {
 		"This project uses the global list. Switching a skill for this project alone gives it a list of its own in `.omp/config.yml`, starting as a copy of the global one.",
 	skillsProjectOwn:
 		"This project has its own list in `.omp/config.yml`, which replaces the global one here: the All folders switches do not change what is on in this project.",
+	skillsProjectGlobalLayered:
+		"This project uses the global list. Switching a skill for this project alone writes only that change into `.omp/config.yml`: `disabledExtensions` for one turned off here, `enabledExtensions` for one turned on here that is off everywhere.",
+	skillsProjectOwnLayered:
+		"This project turns skills on or off in `.omp/config.yml` (`disabledExtensions`, `enabledExtensions`), on top of the global list: the All folders switches still change the skills it does not name.",
 	skillsUseGlobal: "Use the global list",
 	skillsUninstallBody:
 		"omp removes it from its registry skills (`omp skill uninstall`). Skills that came with a plugin go with the plugin instead.",

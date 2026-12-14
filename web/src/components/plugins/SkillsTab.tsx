@@ -163,7 +163,17 @@ function InstalledSkills({
 					data-own={data.projectList}
 				>
 					<p className="min-w-0 flex-1 basis-64">
-						<WithCode text={t(data.projectList ? "plugins.skillsProjectOwn" : "plugins.skillsProjectGlobal")} />
+						<WithCode
+							text={t(
+								data.layered
+									? data.projectList
+										? "plugins.skillsProjectOwnLayered"
+										: "plugins.skillsProjectGlobalLayered"
+									: data.projectList
+										? "plugins.skillsProjectOwn"
+										: "plugins.skillsProjectGlobal",
+							)}
+						/>
 					</p>
 					{data.projectList ? (
 						<Button

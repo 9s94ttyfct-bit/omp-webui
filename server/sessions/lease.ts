@@ -24,10 +24,20 @@ import { platform, platformFor } from "../platform/index.ts";
  *   Linux, from omp 19.0.1, an open-file-description lock on that file, held by the process whose descriptor has it, and
  *   before 19.0.1 no file at all: an abstract Unix socket named from that path (omp's native `FileLock`), held by the
  *   process that has it bound (`Platform.locks` looks for both).
+ *
+ * omp 19.5.0 keeps the lease in its shared daemon instead (`session/lease-client.ts`, the daemon's `session-leases`
+ * module): nothing on the system names a holder any more, so omp's answer is all there is. A process here that has a
+ * conversation open has claimed it on activating it (an omp that finds it claimed goes on in a fresh sibling file), so a
+ * lease omp says is held while that process is on the file is taken to be its own. An omp that starts with no daemon
+ * running holds its claim in itself until the daemon it starts is up (well within a few seconds), and enrolls it then:
+ * until it has, no other process, omp's own included, can tell it is held.
  */
 
 /** The first omp with `omp session lease` (and RPC `get_session_lease`). */
 export const SESSION_LEASE_SINCE = "18.14.1";
+
+/** The first omp that keeps the lease in its daemon, where the system read finds nothing. */
+export const DAEMON_LEASE_SINCE = "19.5.0";
 
 /** The omp the server runs. `version`: what it reports, anything else when it could not report one. */
 export interface LeaseOmp {
@@ -66,6 +76,8 @@ export async function leaseHeldElsewhere(
 	const held = await ompSaysHeld(id, omp, system);
 	if (held === false) return null;
 	if (held && ours === null) return { pids: [] };
+	// omp answered, so its version is one it reports: from 19.5.0 the system has no holder to name (see above).
+	if (held && omp.version && compareVersions(omp.version, DAEMON_LEASE_SINCE) >= 0) return null;
 	const others = (await leaseHolders(id, system)).filter((pid) => pid !== ours);
 	return others.length ? { pids: others } : null;
 }

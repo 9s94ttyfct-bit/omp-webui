@@ -232,11 +232,16 @@ export interface InstalledSkill {
 	hidden: boolean;
 	/** A skill installed from omp's registry (`omp skill install`): its id and version, what Uninstall needs. */
 	registry: { id: string; version: string } | null;
-	/** `skill:<name>` is in the global `disabledExtensions` (what every folder without a list of its own uses). */
+	/**
+	 * `skill:<name>` is in the global `disabledExtensions` (what every folder without a list of its own uses), and from
+	 * omp 19.4.11 not in the global `enabledExtensions`.
+	 */
 	offGlobally: boolean;
 	/**
-	 * Whether the project folder's own list (`<folder>/.omp/config.yml`), which replaces the global one there, turns it
-	 * off; null when the folder has no list of its own (or is the home folder).
+	 * Whether it is off in the project folder. Up to omp 19.4.10: whether the folder's own list (`<folder>/.omp/config.yml`),
+	 * which replaces the global one there, turns it off, null when the folder has no list of its own. From 19.4.11
+	 * (`SkillsData.layered`): whether omp has it off there, its own lists and the global one together. Null for the home
+	 * folder.
 	 */
 	offInProject: boolean | null;
 	/** Known only by name: a list turns it off and omp no longer finds it. */
@@ -266,8 +271,16 @@ export interface SkillsData {
 	installed: InstalledSkill[];
 	/** The folder is a project (not the home folder): it can have a list of its own. */
 	project: boolean;
-	/** The project folder has its own `disabledExtensions`, which replaces the global list there. */
+	/**
+	 * The project folder has its own `disabledExtensions`, which replaces the global list there; from omp 19.4.11 its own
+	 * `disabledExtensions` or `enabledExtensions`, which say what differs there from the global list.
+	 */
 	projectList: boolean;
+	/**
+	 * omp 19.4.11 and later (it has `enabledExtensions`): a project's own `disabledExtensions` adds to the global list
+	 * instead of replacing it, and its `enabledExtensions` keeps on what it names.
+	 */
+	layered: boolean;
 }
 
 /** Where a skill is switched (`POST /api/plugins/skills/enable`): every folder's list, or one project folder's. */

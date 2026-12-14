@@ -1,6 +1,6 @@
 import { isRecord } from "../../shared/guards.ts";
 import { mcpSwitchable } from "../../shared/loaded.ts";
-import { hasCommand, mcpConfigs, parseMcpList, runJson } from "./loaded.ts";
+import { extensionsOff, hasCommand, mcpConfigs, parseMcpList, runJson } from "./loaded.ts";
 
 /**
  * The switches of the Loaded dialog, which the terminal has in `/extensions` and `omp plugin`: each is carried out by
@@ -89,11 +89,7 @@ export function switched(list: string[], names: string[], enabled: boolean): str
 export function setSkillEnabled(t: ToggleTarget, name: string, enabled: boolean): Promise<string | null> {
 	const id = `skill:${name}`;
 	// What this folder's omp reads, every layer merged: whether it already says what was asked.
-	const disagrees = async () => {
-		const effective = await runJson(t.bin, ["config", "get", "disabledExtensions", "--json"], t.cwd, t.env);
-		const off = isRecord(effective) && Array.isArray(effective.value) && effective.value.includes(id);
-		return off === enabled;
-	};
+	const disagrees = async () => (await extensionsOff(t.bin, t.cwd, t.env)).includes(id) === enabled;
 	return serialized(async () => {
 		const current = await globalDisabled(t.bin, t.neutral, t.env);
 		const next = switched(current, [name], enabled);
@@ -102,9 +98,16 @@ export function setSkillEnabled(t: ToggleTarget, name: string, enabled: boolean)
 		if (next.length === current.length && !(await disagrees())) return null;
 		// Written from the conversation's folder, so that omp names the layer that decides there.
 		const overriddenBy = await setGlobalDisabled(t.bin, t.cwd, t.env, next);
-		if (!overriddenBy) return null;
-		// Another layer wins here; whether it already says what was asked is what counts.
-		return (await disagrees()) ? overriddenBy : null;
+		// omp names a layer that sets `disabledExtensions` too. One that keeps the skill on with `enabledExtensions` (omp
+		// 19.4.11 and later) it does not name, and that can only stop a skill from going off.
+		if (!overriddenBy && enabled) return null;
+		// Another layer may win here; whether it already says what was asked is what counts.
+		if (!(await disagrees())) return null;
+		if (overriddenBy) return overriddenBy;
+		// The folder's own settings keep it on, or the global config itself does, which is no layer of this folder's.
+		const project = await runJson(t.bin, ["config", "list", "--scope", "project", "--json"], t.cwd, t.env);
+		const kept = isRecord(project) && isRecord(project.enabledExtensions) ? project.enabledExtensions.value : undefined;
+		return Array.isArray(kept) && kept.includes(id) ? "project" : null;
 	});
 }
 

@@ -4,7 +4,12 @@ import { basename, dirname } from "node:path";
 import { RpcClient } from "../../server/omp/rpc-client.ts";
 import { capabilities } from "../../server/platform/capabilities.ts";
 import { platform } from "../../server/platform/index.ts";
-import { type LeaseSystem, leaseHeldElsewhere, SESSION_LEASE_SINCE } from "../../server/sessions/lease.ts";
+import {
+	DAEMON_LEASE_SINCE,
+	type LeaseSystem,
+	leaseHeldElsewhere,
+	SESSION_LEASE_SINCE,
+} from "../../server/sessions/lease.ts";
 import { compareVersions, parseVersion } from "../../shared/omp-install.ts";
 import type { LiveInfo, SessionSummary } from "../../shared/protocol.ts";
 import { writeSimpleSession } from "../support/fixtures.ts";
@@ -20,7 +25,9 @@ import { connect, request } from "../support/ws.ts";
  * to a fresh copy of the conversation (the sidebar then lists two, and says it worked), and a delete removes the file
  * under the owner. Both are refused instead, with the reason; once the other omp is gone they work. No model is called.
  * The server asks omp (`omp session lease`, omp 18.14.1 and later) and reads the system for an older one; both look where
- * omp keeps the lease, which `PI_CONFIG_DIR` moves (audit A-004).
+ * omp keeps the lease, which `PI_CONFIG_DIR` moves (audit A-004). From omp 19.5.0 the lease is kept in omp's daemon, which
+ * the test's fresh home has none of until the terminal's omp starts one; until it is up and the terminal has enrolled its
+ * claim, nobody (omp included) can tell the conversation is held, so the terminal counts as holding it once omp says so.
  */
 
 /** A config root of its own (`PI_CONFIG_DIR`, a folder of the home), where omp keeps its session leases then. */
@@ -28,6 +35,8 @@ const ALT = ".omp-alt";
 /** The omp installed here, and whether it has `omp session lease`. */
 const installed = Bun.spawnSync(["omp", "--version"]).stdout.toString().trim();
 const ompAnswers = parseVersion(installed) !== null && compareVersions(installed, SESSION_LEASE_SINCE) >= 0;
+/** Whether it keeps the lease in its daemon, where the system read finds no holder. */
+const keptByDaemon = ompAnswers && compareVersions(installed, DAEMON_LEASE_SINCE) >= 0;
 
 let s: TestServer;
 /** A server run with `PI_CONFIG_DIR`, and so its omp processes. */
@@ -60,19 +69,40 @@ const terminalEnv = async (server: TestServer, extra: Record<string, string> = {
 	...extra,
 });
 
+/** Where a lease of an omp run with `env` is looked for. */
+const leaseSystem = (env: Record<string, string>): LeaseSystem => ({
+	env: { ...process.env, ...env },
+	home: env.HOME,
+	platform: platform.id,
+	proc: "/proc",
+});
+
 /** An omp of the test's own on `file` that has written to it, which is what takes a session's lease. */
-async function terminalOn(file: string, server = s, env?: Record<string, string>): Promise<RpcClient> {
+async function terminalOn(file: string, server = s, given?: Record<string, string>): Promise<RpcClient> {
+	const env = given ?? (await terminalEnv(server));
 	const terminal = new RpcClient({
 		bin: "omp",
 		args: ["--resume", file],
 		cwd: server.root,
-		env: env ?? (await terminalEnv(server)),
+		env,
 		onFrame() {},
 		onExit() {},
 	});
 	terminals.push(terminal);
 	await terminal.ready;
 	await terminal.call({ type: "set_session_name", name: "Named in the terminal" }, 30_000);
+	if (keptByDaemon) {
+		// The session it went on with (another, when the conversation was held already) is held once omp says so.
+		const { sessionFile } = await terminal.call<{ sessionFile?: string }>({ type: "get_state" });
+		const id = basename(sessionFile ?? file, ".jsonl").split("_")[1];
+		const current = { bin: "omp", version: installed };
+		await pollUntil(
+			async () => (await leaseHeldElsewhere(id, null, current, leaseSystem(env))) !== null,
+			"the terminal's omp to hold the lease in its daemon",
+			15_000,
+			100,
+		);
+	}
 	return terminal;
 }
 
@@ -191,30 +221,28 @@ test.skipIf(!capabilities.leaseHolders)(
 		const env = await terminalEnv(s, { PI_CONFIG_DIR: ALT });
 		const terminal = await terminalOn(file, s, env);
 		const { PI_CONFIG_DIR: _, ...withoutConfigDir } = env;
-		const system = (extra: Record<string, string>): LeaseSystem => ({
-			env: { ...process.env, ...extra },
-			home: env.HOME,
-			platform: platform.id,
-			proc: "/proc",
-		});
-		// An omp older than `omp session lease`: the system is read, which names the holder.
+		// An omp older than `omp session lease`: the system is read, which names the holder. omp 19.5.0 and later keep
+		// the lease in their daemon: the system has no holder to name, and only omp's answer (below) tells.
 		const older = { bin: "omp", version: "18.13.3" };
-		const read = await leaseHeldElsewhere(id, null, older, system(env));
-		expect(read?.pids.length).toBeGreaterThan(0);
-		expect(read?.pids).not.toContain(process.pid);
+		const read = await leaseHeldElsewhere(id, null, older, leaseSystem(env));
+		if (keptByDaemon) expect(read).toBeNull();
+		else {
+			expect(read?.pids.length).toBeGreaterThan(0);
+			expect(read?.pids).not.toContain(process.pid);
+		}
 		// Under the default config root nobody holds it.
-		expect(await leaseHeldElsewhere(id, null, older, system(withoutConfigDir))).toBeNull();
+		expect(await leaseHeldElsewhere(id, null, older, leaseSystem(withoutConfigDir))).toBeNull();
 		if (ompAnswers) {
 			// omp itself is asked, which names no process.
 			const current = { bin: "omp", version: installed };
-			expect(await leaseHeldElsewhere(id, null, current, system(env))).toEqual({ pids: [] });
-			expect(await leaseHeldElsewhere(id, null, current, system(withoutConfigDir))).toBeNull();
+			expect(await leaseHeldElsewhere(id, null, current, leaseSystem(env))).toEqual({ pids: [] });
+			expect(await leaseHeldElsewhere(id, null, current, leaseSystem(withoutConfigDir))).toBeNull();
 		}
 		terminal.kill("SIGKILL");
 		await terminal.whenExited;
-		expect(await leaseHeldElsewhere(id, null, older, system(env))).toBeNull();
+		expect(await leaseHeldElsewhere(id, null, older, leaseSystem(env))).toBeNull();
 		if (ompAnswers)
-			expect(await leaseHeldElsewhere(id, null, { bin: "omp", version: installed }, system(env))).toBeNull();
+			expect(await leaseHeldElsewhere(id, null, { bin: "omp", version: installed }, leaseSystem(env))).toBeNull();
 	},
 	120_000,
 );

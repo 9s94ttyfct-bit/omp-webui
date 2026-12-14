@@ -218,6 +218,10 @@ export const zh: Record<keyof typeof en, string> = {
 		"此项目使用全局列表。只为此项目开关某个技能时，会在 `.omp/config.yml` 中为它建立自己的列表，初始内容复制自全局列表。",
 	skillsProjectOwn:
 		"此项目在 `.omp/config.yml` 中有自己的列表，它在这里取代全局列表：「所有文件夹」开关不会改变此项目中开启的技能。",
+	skillsProjectGlobalLayered:
+		"此项目使用全局列表。只为此项目开关某个技能时，只把这一处改动写入 `.omp/config.yml`：在这里关闭的写入 `disabledExtensions`，在所有地方都关闭、却在这里开启的写入 `enabledExtensions`。",
+	skillsProjectOwnLayered:
+		"此项目在 `.omp/config.yml` 中（`disabledExtensions`、`enabledExtensions`）在全局列表之上开关技能：「所有文件夹」开关仍会改变它没有列出的技能。",
 	skillsUseGlobal: "改用全局列表",
 	skillsUninstallBody: "omp 会将它从注册表技能中移除（`omp skill uninstall`）。随插件安装的技能需随插件一起卸载。",
 	skillsRegistryTitle: "omp 的技能注册表",

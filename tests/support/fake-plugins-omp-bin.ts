@@ -104,11 +104,14 @@ if (argv[0] !== "plugin" && argv[0] !== "skill" && argv[0] !== "config") {
 			console.log("[]");
 		}
 	} else if (argv[0] === "config") {
-		// `disabledExtensions` only, as omp layers it: the folder's own `.omp/config.yml` replaces the global value there.
+		// `disabledExtensions` only, as omp 18 layers it: the folder's own `.omp/config.yml` replaces the global value
+		// there. `list --scope project` is that file's layer; `list` alone the settings in force there.
 		const project = projectDisabled();
-		if (verb === "get") console.log(JSON.stringify({ key: words[0], value: project ?? state.disabled ?? [] }));
-		else if (verb === "list")
+		const value = project ?? state.disabled ?? [];
+		if (verb === "get") console.log(JSON.stringify({ key: words[0], value }));
+		else if (verb === "list" && rest.includes("--scope"))
 			console.log(JSON.stringify(project ? { disabledExtensions: { value: project, type: "array" } } : {}));
+		else if (verb === "list") console.log(JSON.stringify({ disabledExtensions: { value, type: "array" } }));
 		else if (verb === "set") {
 			state.disabled = JSON.parse(words[1]);
 			console.log(

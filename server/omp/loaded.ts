@@ -343,12 +343,26 @@ export function parseRules(doc: unknown): LoadedRule[] {
 }
 
 /**
- * The skills `disabledExtensions` turns off (`skill:<name>`, how omp's Extension Control Center does it), as omp
- * resolves that setting for `cwd`: a folder's own `.omp/config.yml` that sets it replaces the global value.
+ * The extensions omp has off in `cwd` (`skill:<name>`, `rule:<name>`…), every layer of its settings merged as omp merges
+ * them. Up to omp 19.4.10 a folder's own `.omp/config.yml` that sets `disabledExtensions` replaces the global list there.
+ * From 19.4.11 a list that is not empty adds to it (an empty one still replaces it), and `enabledExtensions`, which an
+ * older omp does not have, keeps on what it names whatever a list says (omp's `extensibility/settings.ts`,
+ * `cfgDisabledExtensions`). `omp config get disabledExtensions` answers the merged list with nothing taken out of it, so
+ * both settings are read, in one `omp config list`.
  */
+export async function extensionsOff(bin: string, cwd: string, env: Record<string, string>): Promise<string[]> {
+	const doc = await runJson(bin, ["config", "list", "--json"], cwd, env);
+	const value = (key: string) => {
+		const entry = isRecord(doc) ? doc[key] : undefined;
+		return strings(isRecord(entry) ? entry.value : undefined);
+	};
+	const kept = new Set(value("enabledExtensions"));
+	return value("disabledExtensions").filter((id) => !kept.has(id));
+}
+
+/** The skills omp has off in `cwd`: `skill:<name>` in its extensions off there, how its Extension Control Center does it. */
 export async function disabledSkills(bin: string, cwd: string, env: Record<string, string>): Promise<string[]> {
-	const doc = await runJson(bin, ["config", "get", "disabledExtensions", "--json"], cwd, env);
-	return strings(isRecord(doc) ? doc.value : undefined)
+	return (await extensionsOff(bin, cwd, env))
 		.filter((id) => id.startsWith("skill:"))
 		.map((id) => id.slice("skill:".length));
 }

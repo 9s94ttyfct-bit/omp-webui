@@ -60,11 +60,17 @@ const script = async (req: ScriptedRequest): Promise<ScriptedTurn> => {
 	return { text: `Main answer ${mainCalls}.` };
 };
 
+/**
+ * The conversation's settings. The compact is a summary, the one the script writes: from omp 19.4.10 a compact goes first
+ * to the methods ahead of it in omp's default order, and with a `smol` model (the stub, here) that is `smolscan`, which has
+ * the model mark the turns to keep instead (`session/compaction/registry.ts`).
+ */
 const configText = (extra: string[] = []) =>
 	[
 		"modelRoles:",
 		...["default", "smol", "slow", "tiny", "commit"].map((r) => `  ${r}: cb/stub-model`),
 		"compaction:",
+		"  methodOrder: [soft]",
 		"  keepRecentTokens: 50",
 		...extra.map((l) => `  ${l}`),
 		"spelling:",
