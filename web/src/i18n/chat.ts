@@ -12,18 +12,8 @@ export const en = {
 	composerSteerNow: "Steer now",
 	composerRemoveQueued: "Remove queued message",
 	composerEditQueued: "Edit queued message",
-	queueEditSteer: "Editing a steering message",
-	queueEditFollowUp: "Editing a queued follow-up",
-	queueEditLabel: "Queued message text",
-	queueEditHint: "Enter saves · Shift+Enter new line · Esc cancels",
-	queueEditEndOne:
-		"Saving moves it to the end of the queue, so the 1 message that was behind it will be sent before it.",
-	queueEditEndMany:
-		"Saving moves it to the end of the queue, so the {n} messages that were behind it will be sent before it.",
 	queueEditLocked: "omp already sent this into the running response, so it can no longer be changed or removed.",
 	queueEditGone: "omp had already taken that message, so nothing was changed.",
-	composerCommands: "Commands",
-	composerFiles: "Files",
 	composerCommandUnwrap: "Edit /{name} as text",
 	composerCommandArgs: "Arguments of /{name}",
 	composerCommandNoArgs: "Arguments (optional)",

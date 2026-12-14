@@ -1,14 +1,16 @@
 import type { FamilyStats, SessionEntry } from "@shared/protocol.ts";
-import { Clock, Cpu, FolderOpen, Target, TriangleAlert, Users, Zap } from "lucide-react";
+import { Clock, Cpu, Flame, FolderOpen, Snowflake, Target, TriangleAlert, Users, Zap } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
+import { type CacheHeat, cacheHeat, fmtLeft, heatAt } from "../lib/cache-heat.ts";
 import { askChangeFolder } from "../lib/change-folder.ts";
 import { contextLevel } from "../lib/context-usage.ts";
 import { fmtCost, fmtCostExact, fmtInt, shortPath } from "../lib/format.ts";
 import { useFitSteps } from "../lib/media.ts";
 import { useStartConfig } from "../lib/model-config.ts";
 import { useNow } from "../lib/now.ts";
+import { serverOffsetMs } from "../lib/server-clock.ts";
 import { fmtElapsed, fmtWindow } from "../lib/stat-format.ts";
 import { type StatusFold, statusFolds, statusItems, statusSteps } from "../lib/status-line.ts";
 import { levelText } from "../lib/thinking-levels.ts";
@@ -122,12 +124,15 @@ export function ChatStatus({
 	const repo = useGit((s) => (cwd ? s.byCwd[cwd]?.git : undefined));
 	const pr = useGit((s) => (cwd ? s.byCwd[cwd]?.pr?.number : undefined));
 
+	const heat = useMemo(() => cacheHeat(entries, live?.info.cacheRefresh), [entries, live?.info.cacheRefresh]);
+
 	const spent = cost.main > 0 || cost.subagents > 0 || cost.advisor > 0;
 	// The line is one row, and shows as much of itself as its room holds: what does not fit gives way one item at a time,
 	// the least needed first (`STATUS_STEPS`). Until then nothing on it is cut short: an item gives way whole, and only
 	// the item whose turn it is ends in an ellipsis on its way out (the folder, the branch's name, at last the model's).
 	const steps = statusSteps({
 		cwd: Boolean(cwd),
+		cache: Boolean(heat),
 		time: Boolean(status.worked),
 		goal: Boolean(goal),
 		cost: spent,
@@ -150,6 +155,8 @@ export function ChatStatus({
 		goal?.status,
 		Boolean(ctx),
 		agentsRunning > 0,
+		heat?.usedAt,
+		heat?.ttlMs,
 	]);
 	// The header shows what the line has put elsewhere once the line has found its form, not each form on the way to it.
 	const told = useRef<string | null>(null);
@@ -168,7 +175,7 @@ export function ChatStatus({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: on unmount only; `onFolds` is the parent's state setter.
 	useLayoutEffect(() => () => onFolds([]), []);
 
-	const shown = [status.worked, model, goal, cwd, spent, ctx, agentsRunning, limitText, repo];
+	const shown = [status.worked, model, goal, cwd, spent, ctx, agentsRunning, limitText, repo, heat];
 	if (!shown.some(Boolean)) return null;
 	// The model's name, and the usage limit beside it, keep their whole width until everything before them has given way.
 	const modelShrinks = off.has("model-short") ? "min-w-0" : "shrink-0";
@@ -303,6 +310,7 @@ export function ChatStatus({
 					{Math.round(ctx.percent)}%<span className="text-faint">/ {fmtWindow(ctx.contextWindow)}</span>
 				</span>
 			) : null}
+			{heat ? <CacheHeatItem heat={heat} short={off.has("cache-short")} /> : null}
 			{agentsRunning > 0 ? (
 				<Tip label={t("chat.statusAgents", { n: agentsRunning })}>
 					<button
@@ -320,6 +328,55 @@ export function ChatStatus({
 				</Tip>
 			) : null}
 		</div>
+	);
+}
+
+/**
+ * Whether the prompt cache is still warm, as far as the page can tell (`cacheHeat`): a flame and the time it has left, by
+ * the provider's lifetime of a cache entry; a snowflake once that has passed; the last request's hit rate alone where the
+ * lifetime is not known. It ticks each second while the cache is warm. The tip says it is an estimate, and why.
+ */
+function CacheHeatItem({ heat, short }: { heat: CacheHeat; short: boolean }) {
+	const t = useT();
+	// omp stamps its times on the server's computer: the page's clock may be off from it.
+	const firstAt = heatAt(heat, Date.now() + serverOffsetMs());
+	const now = useNow(firstAt && firstAt.state !== "cold" ? 1000 : null) + serverOffsetMs();
+	const at = heatAt(heat, now);
+	const rate = heat.hit ? Math.round((heat.hit.read / heat.hit.prompt) * 100) : null;
+	const hitLine =
+		heat.hit && rate !== null
+			? t("chat.cacheHit", { rate, read: fmtInt(heat.hit.read), prompt: fmtInt(heat.hit.prompt) })
+			: t("chat.cacheNoHit");
+	const stateLine = !at
+		? t("chat.cacheUnknown")
+		: at.state === "cold"
+			? t("chat.cacheColdTip")
+			: t(heat.by === "refresh" ? "chat.cacheWarmTipRefresh" : "chat.cacheWarmTip", { left: fmtLeft(at.leftMs) });
+	const tip = `${stateLine}\n${hitLine}\n${t("chat.cacheCaveat")}`;
+	return (
+		<span
+			className={cx(
+				ITEM,
+				"shrink-0",
+				at?.state === "hot" ? "text-accent" : at?.state === "cooling" ? "text-warning" : "text-faint",
+			)}
+			title={tip}
+			data-testid="status-cache"
+			data-state={at?.state ?? "unknown"}
+			data-by={heat.by}
+			data-rate={rate ?? undefined}
+		>
+			{at?.state === "cold" ? (
+				<Snowflake size={11} className="shrink-0" aria-hidden />
+			) : (
+				<Flame size={11} className="shrink-0" aria-hidden />
+			)}
+			<span className="sr-only">{t("chat.cacheLabel")} </span>
+			{/* Where the line is short, the icon alone: its colour still says hot, about to go, or cold. */}
+			<span className={short ? "sr-only" : undefined}>
+				{at ? (at.state === "cold" ? t("chat.cacheCold") : fmtLeft(at.leftMs)) : rate !== null ? `${rate}%` : null}
+			</span>
+		</span>
 	);
 }
 

@@ -536,6 +536,7 @@
     "tests/unit/thinking-auto-state.test.ts": 12,
     "tests/unit/app-update.test.ts": 11,
     "tests/unit/attention-goal-run.test.ts": 11,
+    "tests/unit/cache-heat.test.ts": 11,
     "tests/unit/cli-args.test.ts": 11,
     "tests/unit/delta.test.ts": 11,
     "tests/unit/export-harden.test.ts": 11,

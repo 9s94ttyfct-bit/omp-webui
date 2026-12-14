@@ -2302,6 +2302,9 @@
 		"worktrees-tab.spec.ts › a repository that is not looked at says why, in Chinese too": 6.1,
 		"worktrees-tab.spec.ts › lists each worktree with its branch, what is uncommitted and its commits not on the main branch; Refresh looks again": 3.9,
 		"files-transfer.spec.ts › downloading › in an iPhone Home Screen app a file goes to the share sheet and the app stays; a sheet iOS refuses is offered on a toast": 2.8,
-		"ask-form-whole.spec.ts › a deck of yes/no cards is answered card by card: each side as true or false, a skipped card left out": 2.4
+		"ask-form-whole.spec.ts › a deck of yes/no cards is answered card by card: each side as true or false, a skipped card left out": 2.4,
+		"edit-completion.spec.ts › a queued message's editor completes commands; Esc closes the menu before the editor": 2.8,
+		"edit-completion.spec.ts › a skill the person invoked is their prompt: chip, what they typed, the skill's text folded, editable": 1.9,
+		"edit-completion.spec.ts › an earlier prompt being edited completes omp's commands, and holds back one omp would not run": 3.1
 	}
 }

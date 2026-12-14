@@ -71,6 +71,52 @@ export interface AgentMessage {
 	summary?: string;
 	/** `fileMention`: files omp read for `@path` mentions in the prompt. */
 	files?: { path: string; content?: string; lineCount?: number }[];
+	/** A prompt that invoked a skill (`skillPromptOf`): the skill, and the text omp gave the model for it. */
+	skill?: SkillInvocation;
+}
+
+/** A skill the person invoked with `/skill:name …`, as omp keeps it (omp 19.6 `skill-prompt`). */
+export interface SkillInvocation {
+	name: string;
+	/** What was typed after the command. */
+	args: string;
+	/** The skill's text as omp put it before the model. */
+	body: string;
+	/** How many lines the skill has, as omp counted them. */
+	lineCount?: number;
+}
+
+/**
+ * omp writes a skill the person invoked (`/skill:name args`) not as a user message but as a custom message of type
+ * `skill-prompt` with `attribution: "user"`, whose content is the skill's whole text; what was typed is in its details
+ * (`prompt`, `args`). omp itself takes it for the person's prompt (branching to it, editing it); so does the page: it
+ * reads as the user message of the line typed, with the skill beside it. One made per source object.
+ */
+const skillPrompts = new WeakMap<object, AgentMessage>();
+
+/** The user message a `skill-prompt` the person sent stands for; null for any other message. */
+export function skillPromptOf(source: object, m: Record<string, unknown>, at?: number): AgentMessage | null {
+	if (m.customType !== "skill-prompt" || m.attribution !== "user") return null;
+	const made = skillPrompts.get(source);
+	if (made) return made;
+	const d = isRecord(m.details) ? m.details : {};
+	const name = typeof d.name === "string" ? d.name : "";
+	const args = typeof d.args === "string" ? d.args : "";
+	const prompt =
+		typeof d.prompt === "string" && d.prompt.trim() ? d.prompt : `/skill:${name}${args.trim() ? ` ${args}` : ""}`;
+	const content =
+		typeof m.content === "string" || Array.isArray(m.content) ? (m.content as AgentMessage["content"]) : "";
+	const body = textOf({ role: "custom", content });
+	const timestamp = typeof m.timestamp === "number" ? m.timestamp : at;
+	const out: AgentMessage = {
+		role: "user",
+		attribution: "user",
+		content: [{ type: "text", text: prompt }],
+		...(timestamp !== undefined ? { timestamp } : {}),
+		skill: { name, args, body, ...(typeof d.lineCount === "number" ? { lineCount: d.lineCount } : {}) },
+	};
+	skillPrompts.set(source, out);
+	return out;
 }
 
 export function isAgentMessage(v: unknown): v is AgentMessage {
@@ -78,7 +124,19 @@ export function isAgentMessage(v: unknown): v is AgentMessage {
 }
 
 export function messageOf(e: SessionEntry): AgentMessage | null {
-	return e.type === "message" && isAgentMessage(e.message) ? e.message : null;
+	if (e.type === "message") {
+		if (!isAgentMessage(e.message)) return null;
+		// The live stream gives a skill the person invoked as a `custom` message: the prompt it stands for.
+		return (
+			(e.message.role === "custom" && skillPromptOf(e.message, e.message as unknown as Record<string, unknown>)) ||
+			e.message
+		);
+	}
+	if (e.type === "custom_message") {
+		const at = Date.parse(e.timestamp);
+		return skillPromptOf(e, e, Number.isNaN(at) ? undefined : at);
+	}
+	return null;
 }
 
 export function roleOf(e: SessionEntry): string | null {

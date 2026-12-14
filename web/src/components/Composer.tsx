@@ -1,4 +1,3 @@
-import { mentionOf } from "@shared/folder.ts";
 import { ArrowUp, Loader2, Paperclip, Pause, Play, Square, X, Zap } from "lucide-react";
 import {
 	type ClipboardEvent,
@@ -9,7 +8,6 @@ import {
 	Suspense,
 	useCallback,
 	useEffect,
-	useId,
 	useImperativeHandle,
 	useMemo,
 	useRef,
@@ -17,7 +15,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useT } from "../i18n/index.ts";
-import { api } from "../lib/api.ts";
 import { appendPiece, offerComposer } from "../lib/composer-bridge.ts";
 import { forgetDraft, keepDraft, prependDraft, readDraft } from "../lib/drafts.ts";
 import { type DropRequest, pickedFiles, takeDrop } from "../lib/drop-items.ts";
@@ -26,11 +23,12 @@ import { useImeGuard } from "../lib/ime.ts";
 import { SOFT_KEYBOARD_QUERY, useCrampedRow, useMediaQuery } from "../lib/media.ts";
 import { type Recall, recallDown, recallUp } from "../lib/recall.ts";
 import { matches, useShortcutLabel } from "../lib/shortcuts.ts";
-import { actsOnPick, commandPrefix, loadedCommands, loadedSlash, slashAt, unknownSlash } from "../lib/slash.ts";
+import { actsOnPick, commandPrefix, loadedCommands, loadedSlash, unknownSlash } from "../lib/slash.ts";
 import type { UploadScope } from "../lib/upload.ts";
 import { socket } from "../lib/ws.ts";
 import { useApp } from "../store/app.ts";
 import type { SlashCommand } from "../store/live.ts";
+import { type Suggestion, useCompletion } from "./Completion.tsx";
 import { QueueChip, type QueueKind } from "./QueueChip.tsx";
 import { SlashNotice } from "./SlashNotice.tsx";
 import { cx, IconButton, Kbd, Tip } from "./ui.tsx";
@@ -39,6 +37,8 @@ import { cx, IconButton, Kbd, Tip } from "./ui.tsx";
 // chunk of its own: only a drop (or a draft that holds a file) fetches it.
 const DropChoice = lazy(() => import("./DropChoice.tsx"));
 const AttachedFiles = lazy(() => import("./DropChoice.tsx").then((m) => ({ default: m.AttachedFiles })));
+// The command and file menu, fetched the first time it has something to list.
+const CompletionMenu = lazy(() => import("./CompletionMenu.tsx"));
 
 export interface ImageAttachment {
 	type: "image";
@@ -173,65 +173,6 @@ interface Props {
 	ref?: Ref<ComposerHandle>;
 }
 
-interface Suggestion {
-	value: string;
-	label: string;
-	description?: string;
-	hint?: string;
-	/** The command it puts at the start of the message, and the text left without what was typed of it (`slashAt`). */
-	command?: { name: string; rest: string };
-}
-
-/** The menu of commands whose names hold `q`, those that start with it first. */
-function commandsMatching(q: string, commands: SlashCommand[]): SlashCommand[] {
-	const lower = q.toLowerCase();
-	return commands
-		.filter((c) => c.name.toLowerCase().includes(lower) || c.aliases?.some((a) => a.toLowerCase().startsWith(lower)))
-		.sort((a, b) => Number(!a.name.toLowerCase().startsWith(lower)) - Number(!b.name.toLowerCase().startsWith(lower)))
-		.slice(0, 40);
-}
-
-/**
- * What the menu offers for `text` with the caret at `caret`: a command (or a subcommand of the one there) for a message that
- * starts with `/`, and a command for a `/name` typed anywhere else (`slashAt`), which goes to the start of the message with
- * the text around it as its arguments. With a command already at the start there is no second one: omp reads one.
- */
-function suggestionsFor(text: string, caret: number, commands: SlashCommand[], hasCommand: boolean): Suggestion[] {
-	if (!text.startsWith("/") || text.includes("\n")) {
-		const at = hasCommand ? null : slashAt(text, caret);
-		if (!at) return [];
-		return commandsMatching(at.query, commands).map((c) => ({
-			value: at.rest ? `/${c.name} ${at.rest}` : `/${c.name} `,
-			label: `/${c.name}`,
-			description: c.description,
-			hint: c.input?.hint,
-			command: { name: c.name, rest: at.rest },
-		}));
-	}
-	const space = text.indexOf(" ");
-	if (space < 0)
-		return commandsMatching(text.slice(1), commands).map((c) => ({
-			value: `/${c.name} `,
-			label: `/${c.name}`,
-			description: c.description,
-			hint: c.input?.hint,
-			command: { name: c.name, rest: "" },
-		}));
-	const name = text.slice(1, space);
-	const rest = text.slice(space + 1);
-	if (rest.includes(" ")) return [];
-	const cmd = commands.find((c) => c.name === name || c.aliases?.includes(name));
-	return (cmd?.subcommands ?? [])
-		.filter((s) => s.name.startsWith(rest))
-		.map((s) => ({ value: `/${name} ${s.name} `, label: s.name, description: s.description }));
-}
-
-/** The `@path` token being typed at the end of the text, if any. */
-function mentionQuery(text: string): string | null {
-	const m = /(?:^|\s)@([^\s@]*)$/.exec(text);
-	return m ? m[1] : null;
-}
-
 export function Composer({
 	commands,
 	onLoaded,
@@ -307,10 +248,6 @@ export function Composer({
 			mounted.current = false;
 		};
 	}, []);
-	const [sel, setSel] = useState(0);
-	/** The suggestion list's id, and its entries' (`${listId}-<n>`): the message box names the list and the highlighted entry. */
-	const listId = useId();
-	const [dismissed, setDismissed] = useState<string | null>(null);
 	// A `/name` omp would not run is held back with the web UI's counterpart; the notice shows for that text only.
 	const [held, setHeld] = useState<{ name: string; text: string; mode: SendMode } | null>(null);
 	const notice = held && held.text === text.trim() ? held : null;
@@ -355,37 +292,15 @@ export function Composer({
 	const ghostRef = useRef<Ghost | null>(null);
 	const [ghost, setGhost] = useState<Ghost | null>(null);
 	const predictSeq = useRef(0);
-	const mention = mentionQuery(text);
-	const [fileHits, setFileHits] = useState<{ q: string; files: string[] }>({ q: "", files: [] });
-	useEffect(() => {
-		if (mention === null || !cwd) return;
-		let live = true;
-		const t = setTimeout(() => {
-			api
-				.files(cwd, mention)
-				.then((files) => live && setFileHits({ q: mention, files }))
-				.catch(() => live && setFileHits({ q: mention, files: [] }));
-		}, 100);
-		return () => {
-			live = false;
-			clearTimeout(t);
-		};
-	}, [mention, cwd]);
-	const suggestions = useMemo((): Suggestion[] => {
-		if (dismissed === text) return [];
-		if (mention !== null) {
-			if (fileHits.q !== mention) return [];
-			// The text before the `@` that is typed; the path goes in as omp reads it back, quoted where it must be (#301).
-			const head = text.slice(0, text.length - mention.length - 1);
-			return fileHits.files.map((f) => ({ value: `${head}${mentionOf(f)} `, label: `@${f}` }));
-		}
-		return suggestionsFor(
-			text,
-			caret,
-			onLoaded ? [...commands, ...loadedCommands(commands, t("loaded.slashDescription"))] : commands,
-			hasChip,
-		);
-	}, [text, caret, hasChip, commands, dismissed, mention, fileHits, onLoaded, t]);
+	// With `onLoaded`, the menu offers `/status`, `/extensions` and `/skills` too, which open the Loaded dialog.
+	const offered = useMemo(
+		() => (onLoaded ? [...commands, ...loadedCommands(commands, t("loaded.slashDescription"))] : commands),
+		[commands, onLoaded, t],
+	);
+	const completion = useCompletion(text, caret, offered, cwd, hasChip);
+	const { suggestions, sel, listId } = completion;
+	// A queued message is edited with omp's own commands only: it goes to omp, and opening a dialog from it makes no sense.
+	const queueSource = useMemo(() => ({ commands, cwd }), [commands, cwd]);
 
 	/**
 	 * Take what the menu offers. A command that opens a part of the page (`/status`: the Loaded dialog) does that at once and
@@ -469,9 +384,6 @@ export function Composer({
 			observer.disconnect();
 		};
 	}, [fit]);
-
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset the highlighted suggestion whenever the list changes.
-	useEffect(() => setSel(0), [suggestions.length]);
 
 	const ghostFeedback = (f: GhostFeedback | undefined) => {
 		if (f && predictLive) void socket.rpc(predictLive, { type: "predict_word_feedback", ...f }).catch(() => {});
@@ -601,24 +513,11 @@ export function Composer({
 			unchip();
 			return;
 		}
-		if (suggestions.length) {
-			if (matches("menuNext", e) || matches("menuPrev", e)) {
-				e.preventDefault();
-				const step = matches("menuNext", e) ? 1 : suggestions.length - 1;
-				setSel((s) => (s + step) % suggestions.length);
-				return;
-			}
-			const pick = suggestions[sel];
-			if (pick && (matches("menuAccept", e) || (matches("send", e) && text.trim() !== pick.value.trim()))) {
-				e.preventDefault();
-				choose(pick);
-				return;
-			}
-			if (matches("menuDismiss", e)) {
-				e.preventDefault();
-				setDismissed(text);
-				return;
-			}
+		const menu = completion.menuKey(e);
+		if (menu === "handled") return;
+		if (menu) {
+			choose(menu);
+			return;
 		}
 		// Esc closes the held-back notice before it stops anything.
 		if (notice && matches("stop", e)) {
@@ -650,7 +549,7 @@ export function Composer({
 				// together with the text: from a frame callback it would come late when the page is busy, and collapse a
 				// selection made since (select all, then Delete) so that nothing is deleted.
 				flushSync(() => {
-					setDismissed(step.text);
+					completion.dismiss(step.text);
 					setText(step.text);
 				});
 				field.setSelectionRange(field.value.length, field.value.length);
@@ -729,6 +628,7 @@ export function Composer({
 							onPromote={onPromoteQueued ? () => onPromoteQueued(c.text) : undefined}
 							onRemove={onRemoveQueued ? () => onRemoveQueued(c.text, c.q) : undefined}
 							onEdit={onEditQueued ? (next) => onEditQueued(c.text, c.q, next) : undefined}
+							source={queueSource}
 							onEditing={(value) => {
 								if (value === null) editing.current.delete(c.key);
 								else editing.current.set(c.key, value);
@@ -745,43 +645,15 @@ export function Composer({
 				/>
 			) : null}
 			{suggestions.length ? (
-				<div
-					id={listId}
-					role="listbox"
-					aria-label={mention !== null ? t("chat.composerFiles") : t("chat.composerCommands")}
-					className="absolute bottom-full left-0 z-30 mb-2 max-h-72 w-full overflow-y-auto rounded-xl border border-border bg-surface p-1 shadow-xl"
-					data-testid="slash-menu"
-				>
-					{suggestions.map((s, i) => (
-						<button
-							type="button"
-							role="option"
-							id={`${listId}-${i}`}
-							tabIndex={-1}
-							aria-selected={i === sel}
-							key={s.value}
-							className={cx(
-								"flex w-full items-baseline gap-3 rounded-lg px-2.5 py-1.5 text-left text-sm",
-								i === sel ? "bg-hover" : "hover:bg-hover",
-							)}
-							// The message box keeps the keyboard: a press does not take focus from it.
-							onMouseDown={(e) => e.preventDefault()}
-							onClick={() => {
-								choose(s);
-								ta.current?.focus();
-							}}
-						>
-							<span className="shrink-0 font-mono text-xs text-accent">{s.label}</span>
-							{/* A long argument list gives way (with an ellipsis) before the description does, up to half the row. */}
-							{s.hint ? (
-								<span className="min-w-0 max-w-[50%] truncate font-mono text-xs text-faint" title={s.hint}>
-									{s.hint}
-								</span>
-							) : null}
-							<span className="min-w-0 flex-1 truncate text-xs text-muted">{s.description}</span>
-						</button>
-					))}
-				</div>
+				<Suspense fallback={null}>
+					<CompletionMenu
+						completion={completion}
+						onChoose={(s) => {
+							choose(s);
+							ta.current?.focus();
+						}}
+					/>
+				</Suspense>
 			) : null}
 			{/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for files; keyboard users use the Attach button. */}
 			<div

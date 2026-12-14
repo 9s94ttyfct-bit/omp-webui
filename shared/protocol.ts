@@ -303,6 +303,12 @@ export interface LiveInfo {
 	 */
 	quotaHold?: LiveQuotaHold;
 	/**
+	 * The last refresh of omp's cache warming that left the prompt cache warm (it read the cache, or wrote it anew): when it
+	 * ended, on the server's clock, for which provider and model, and how long the entry it wrote lives where omp's record
+	 * says (`ttl`). The page's estimate of the cache (`web/src/lib/cache-heat.ts`) counts from it as from a request.
+	 */
+	cacheRefresh?: { at: number; provider: string; model: string; ttl?: "5m" | "1h" };
+	/**
 	 * Moves whenever omp does something that could change an entry it already wrote: every frame but the streamed ones that
 	 * cannot (see `server/omp/in-flight.ts`). A page that attaches again on its connection (it came back to the
 	 * conversation) and finds the revision it last saw knows no entry was rewritten while it was away and reads only what

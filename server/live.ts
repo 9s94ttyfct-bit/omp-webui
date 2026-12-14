@@ -1687,6 +1687,7 @@ export class Live {
 				// Nothing holds a process that ended, and nothing is looked at for it (the hold file goes with its folder).
 				this.quota?.end();
 				delete this.info.quotaHold;
+				delete this.info.cacheRefresh;
 				clearTimeout(this.sleepFollow ?? undefined);
 				this.sleepFollow = null;
 				for (const call of this.serving.values()) call.abort();
@@ -2367,6 +2368,7 @@ export class Live {
 		}
 		this.compactQueue.frame(frame);
 		this.trackRetry(frame);
+		if (frame.type === "cache_warming_end") this.noteCacheRefresh(frame);
 		this.queuedSubagents.frame(frame);
 		if (frame.type === "subagent_lifecycle" && isRecord(frame.payload) && typeof frame.payload.id === "string") {
 			const { id, status } = frame.payload;
@@ -3083,6 +3085,28 @@ export class Live {
 		if (!all.some((a, i) => a === "--extension" && all[i + 1] === quota.extension)) return "notLoaded";
 		if (!this.quotaLoaded) this.quotaLoaded = existsSync(`${this.quotaFile}${QUOTA_LOADED_SUFFIX}`);
 		return this.quotaLoaded ? null : "notLoaded";
+	}
+
+	/**
+	 * A refresh of omp's cache warming ended (`cache_warming_end`, omp 19.6: `outcome`, and `usage` when it got an answer).
+	 * One that read the cache, or missed it and wrote it anew, leaves it warm from now: `LiveInfo.cacheRefresh`. One that
+	 * failed, was stopped or wrote nothing leaves the cache as it was.
+	 */
+	private noteCacheRefresh(frame: Record<string, unknown>): void {
+		const usage = isRecord(frame.usage) ? frame.usage : null;
+		const write = typeof usage?.cacheWrite === "number" ? usage.cacheWrite : 0;
+		if (!(frame.outcome === "hit" || (frame.outcome === "miss" && write > 0))) return;
+		if (typeof frame.provider !== "string" || typeof frame.model !== "string") return;
+		const cttl = isRecord(usage?.cttl) ? usage.cttl : null;
+		const short = typeof cttl?.ephemeral5m === "number" && cttl.ephemeral5m > 0;
+		const long = typeof cttl?.ephemeral1h === "number" && cttl.ephemeral1h > 0;
+		this.info.cacheRefresh = {
+			at: Date.now(),
+			provider: frame.provider,
+			model: frame.model,
+			...(short ? { ttl: "5m" as const } : long ? { ttl: "1h" as const } : {}),
+		};
+		this.pool.announce(this);
 	}
 
 	/** `LiveInfo.quotaHold` follows the tracker; true when it changed, and the pages have to be told. */

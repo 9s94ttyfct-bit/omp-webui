@@ -13,6 +13,7 @@ import {
 	Pencil,
 	RefreshCw,
 	ScrollText,
+	Sparkles,
 	SquareTerminal,
 	Target,
 } from "lucide-react";
@@ -30,19 +31,24 @@ import {
 	imageSrc,
 	mentionedFilesText,
 	resultsAdded,
+	type SkillInvocation,
+	skillPromptOf,
 	type ToolResults,
 	textOf,
 } from "../lib/messages.ts";
 import { classifyCustom, contentText, noticeOf, ruleReminders } from "../lib/notices.ts";
 import { serverOffsetMs } from "../lib/server-clock.ts";
+import { unknownSlash } from "../lib/slash.ts";
 import { useToolTimerMode } from "../lib/tool-timer.ts";
 import { editedMessage, userParts } from "../lib/user-message.ts";
 import { useApp } from "../store/app.ts";
 import type { ToolExec } from "../store/live.ts";
 import { AssistantError, InterruptedCalls } from "./AssistantError.tsx";
+import { CompletingField, useCompletionSource } from "./CompletingField.tsx";
 import { CopyButton, Markdown } from "./Markdown.tsx";
 import { FallbackNote, LiveNoticeRow, NoteRow, RuleNote, TypedNote } from "./NoticeRows.tsx";
 import { RestartDivider } from "./RestartNotes.tsx";
+import { SlashNotice } from "./SlashNotice.tsx";
 import { StartTime } from "./StartTime.tsx";
 import { ToolCard } from "./ToolCard.tsx";
 import { TurnStatsLine } from "./TurnStats.tsx";
@@ -220,6 +226,58 @@ function FileChip({ file }: { file: { name: string; bytes: number; text: string 
 	);
 }
 
+/** A skill invocation's bubble: the skill as a chip, then what was typed after the command. */
+function SkillPromptText({ skill }: { skill: SkillInvocation }) {
+	const t = useT();
+	const args = skill.args.trim();
+	return (
+		<>
+			<span
+				className="mr-1.5 inline-flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 align-baseline font-mono text-xs text-accent"
+				title={t("chat.userSkillChip", { name: skill.name })}
+				data-testid="user-skill"
+			>
+				<Sparkles size={12} aria-hidden />
+				{skill.name}
+			</span>
+			{args}
+		</>
+	);
+}
+
+/** The text omp gave the model for the skill, folded under the bubble. */
+function SkillBody({ skill }: { skill: SkillInvocation }) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const id = useId();
+	if (!skill.body.trim()) return null;
+	const lines = skill.lineCount ?? skill.body.split("\n").length;
+	return (
+		<div className="flex w-full max-w-[85%] flex-col items-end">
+			<button
+				type="button"
+				aria-expanded={open}
+				aria-controls={id}
+				className="inline-flex items-center gap-1 rounded px-1 text-xs text-muted hover:text-fg"
+				onClick={() => setOpen((o) => !o)}
+				data-testid="user-skill-body-toggle"
+			>
+				{open ? t("chat.userSkillHide") : t("chat.userSkillShow", { n: lines })}
+				<ChevronDown size={12} className={cx("transition-transform", open && "rotate-180")} aria-hidden />
+			</button>
+			{open ? (
+				<div
+					id={id}
+					className="mt-1 max-h-96 w-full overflow-y-auto rounded-xl border border-border bg-surface px-4 py-2 text-sm"
+					data-testid="user-skill-body"
+				>
+					<Markdown text={skill.body} />
+				</div>
+			) : null}
+		</div>
+	);
+}
+
 function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) {
 	const t = useT();
 	const [editing, setEditing] = useState(false);
@@ -229,18 +287,45 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 	// alone. Copy and everything else keep the full text.
 	const { typed, files } = useMemo(() => userParts(text), [text]);
 	const [draft, setDraft] = useState(typed);
+	const source = useCompletionSource();
+	// A `/name` omp would not run is held back, as the composer holds it: for this text, and the way it was to be sent.
+	const [held, setHeld] = useState<{ name: string; text: string; here: boolean } | null>(null);
+	const notice = held && held.text === draft.trim() ? held : null;
 	const images = blocks(message).filter((b) => b.type === "image");
+	const send = (here: boolean, force = false) => {
+		if (!entry) return;
+		// As the composer: a message with pictures or files is a message, whatever it starts with.
+		const unknown = force || files.length || images.length ? null : unknownSlash(draft.trim(), source.commands);
+		if (unknown) {
+			setHeld({ name: unknown, text: draft.trim(), here });
+			return;
+		}
+		setHeld(null);
+		setEditing(false);
+		// The attached files' blocks are put back as they were: editing the words never loses them.
+		const next = editedMessage(draft.trim(), files);
+		if (here) actions.editHere?.(entry, next);
+		else actions.edit?.(entry, next);
+	};
 	return (
 		<div className="group flex flex-col items-end gap-1 fade-in" data-testid="msg-user" data-entry-id={entry?.id}>
 			{editing ? (
 				<div className="w-full max-w-[85%] rounded-2xl border border-border bg-surface p-3 has-[textarea:focus-visible]:border-accent has-[textarea:focus-visible]:ring-1 has-[textarea:focus-visible]:ring-accent">
-					<textarea
+					{notice ? (
+						<SlashNotice
+							name={notice.name}
+							onSendAnyway={() => send(notice.here, true)}
+							onDismiss={() => setHeld(null)}
+						/>
+					) : null}
+					<CompletingField
 						className="min-h-24 w-full resize-y bg-transparent text-[15px] outline-none"
 						value={draft}
+						source={source}
 						aria-label={t("chat.userEditMessage")}
-						onChange={(e) => setDraft(e.target.value)}
-						// biome-ignore lint/a11y/noAutofocus: entering edit mode is an explicit user action
+						onChange={setDraft}
 						autoFocus
+						data-testid="user-edit-text"
 					/>
 					{actions.edit ? null : (
 						<p className="mt-1 text-xs text-muted" data-testid="edit-busy">
@@ -249,18 +334,21 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 					)}
 					{files.length ? <FileChips files={files} spaced /> : null}
 					<div className="mt-2 flex justify-end gap-2">
-						<Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+						<Button
+							size="sm"
+							variant="ghost"
+							onClick={() => {
+								setHeld(null);
+								setEditing(false);
+							}}
+						>
 							{t("common.cancel")}
 						</Button>
 						<Button
 							size="sm"
 							variant="outline"
 							disabled={(!draft.trim() && !files.length) || !actions.edit}
-							onClick={() => {
-								setEditing(false);
-								// The attached files' blocks are put back as they were: editing the words never loses them.
-								if (entry) actions.edit?.(entry, editedMessage(draft.trim(), files));
-							}}
+							onClick={() => send(false)}
 						>
 							{t("chat.userSendAsBranch")}
 						</Button>
@@ -268,10 +356,7 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 							size="sm"
 							variant="primary"
 							disabled={(!draft.trim() && !files.length) || !actions.editHere}
-							onClick={() => {
-								setEditing(false);
-								if (entry) actions.editHere?.(entry, editedMessage(draft.trim(), files));
-							}}
+							onClick={() => send(true)}
 						>
 							{t("chat.userSendHere")}
 						</Button>
@@ -292,10 +377,17 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 							))}
 						</div>
 					) : null}
-					{interview ? <InterviewChip request={interview} text={text} /> : typed}
+					{interview ? (
+						<InterviewChip request={interview} text={text} />
+					) : message.skill ? (
+						<SkillPromptText skill={message.skill} />
+					) : (
+						typed
+					)}
 					{files.length ? <FileChips files={files} spaced={typed !== ""} /> : null}
 				</div>
 			)}
+			{message.skill && !editing ? <SkillBody skill={message.skill} /> : null}
 			<div className="flex items-center gap-0.5">
 				<div
 					className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-100 focus-within:opacity-100"
@@ -607,6 +699,11 @@ export const MessageRow = memo(function MessageRow(props: RowProps) {
 	if (message.role === "custom" || message.role === "hookMessage") {
 		// A message omp keeps to itself (a rule's injected text) is not a row, here or in the saved transcript.
 		if (message.display === false) return null;
+		// A skill the person invoked, as the live stream gives it: their prompt (see `skillPromptOf`).
+		const prompt = skillPromptOf(message, message as unknown as Record<string, unknown>);
+		if (prompt) return <UserMessage {...props} message={prompt} />;
+		const skill = skillNote(message.customType, message.details, message.content);
+		if (skill) return <NoteRow icon={<Sparkles size={14} />} title={t("chat.noteSkill", skill)} text={skill.text} />;
 		const typed = classifyCustom(message.customType, message.details, message.content);
 		if (typed) return <TypedNote note={typed} />;
 		return (
@@ -631,6 +728,19 @@ export const MessageRow = memo(function MessageRow(props: RowProps) {
 	}
 	return null;
 }, sameRow);
+
+/**
+ * A skill not invoked by the person (omp's own, an extension's): a note named after the skill, with what came with it
+ * and the skill's text. Null for anything else; one the person sent is their prompt (`skillPromptOf`).
+ */
+function skillNote(customType: unknown, details: unknown, content: unknown): { name: string; text: string } | null {
+	if (customType !== "skill-prompt") return null;
+	const d = details && typeof details === "object" ? (details as Record<string, unknown>) : {};
+	const name = typeof d.name === "string" && d.name ? d.name : "?";
+	const args = typeof d.args === "string" ? d.args.trim() : "";
+	const body = contentText(content).trim();
+	return { name, text: args && body ? `${args}\n\n---\n\n${body}` : args || body };
+}
 
 /** Rows for non-message entries (summaries, compaction, model switches). */
 export function EntryNote({ entry }: { entry: SessionEntry }) {
@@ -665,6 +775,8 @@ export function EntryNote({ entry }: { entry: SessionEntry }) {
 		);
 	}
 	if (entry.type === "custom_message") {
+		const skill = skillNote(entry.customType, entry.details, entry.content);
+		if (skill) return <NoteRow icon={<Sparkles size={14} />} title={t("chat.noteSkill", skill)} text={skill.text} />;
 		const typed = classifyCustom(entry.customType, entry.details, entry.content);
 		if (typed) return <TypedNote note={typed} />;
 		return (

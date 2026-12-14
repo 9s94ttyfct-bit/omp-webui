@@ -96,12 +96,13 @@ import { closeBig, useBig } from "../store/big.ts";
 import { useGit } from "../store/git.ts";
 import { conversationOf, useGuard } from "../store/guard.ts";
 import { useHistory } from "../store/history.ts";
-import { isApproval, type LiveState, type OverlayMessage } from "../store/live.ts";
+import { isApproval, type LiveState, type OverlayMessage, type SlashCommand } from "../store/live.ts";
 import { useMdEditor } from "../store/md-editor.ts";
 import { clearGoal, conversationKey, showGoal } from "../store/shown-goal.ts";
 import { ApprovalPicker } from "./ApprovalPicker.tsx";
 import { ArchivedMark } from "./ArchivedMark.tsx";
 import { ChatStatus, StatusMenuRows } from "./ChatStatus.tsx";
+import { CompletionContext } from "./CompletingField.tsx";
 import { Composer, type ComposerDraft, type ComposerHandle, type ImageAttachment, type SendMode } from "./Composer.tsx";
 import { ComposerMore } from "./ComposerMore.tsx";
 import { ErrorBoundary, ErrorScreen } from "./ErrorBoundary.tsx";
@@ -561,6 +562,18 @@ function assertIdle(id: string): void {
 }
 
 /**
+ * Send an edited prompt. A command omp runs without the model (`agentInvoked: false`) streams nothing, so the entries it
+ * wrote are fetched, as the composer's send does.
+ */
+async function promptAgain(id: string, text: string, images: PromptImage[]): Promise<void> {
+	const r = await socket.rpc<{ agentInvoked?: boolean } | undefined>(id, { type: "prompt", message: text, images });
+	if (r && r.agentInvoked === false && text.startsWith("/")) void refreshEntries(id);
+}
+
+/** No commands yet (the conversation has no omp running): one array, so that what is drawn from it can tell nothing changed. */
+const NO_COMMANDS: SlashCommand[] = [];
+
+/**
  * The conversation as it is kept as a branch beside it, and the process back on the conversation's own file at `entryId`
  * (a reply: after it; a prompt: just before it, as omp's `navigate_tree` moves): omp's fork of the whole session makes the
  * copy and moves the process there, `switch_session` brings it back, `navigate_tree` moves its leaf.
@@ -673,6 +686,9 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	const folderScope = useMemo(() => ({ live: liveId, file: currentFile }), [liveId, currentFile]);
 	const cwd = live?.info.cwd ?? summary?.cwd;
 	const mdOpen = useMemo(() => ({ scope: folderScope, chatKey, base: "", cwd }), [folderScope, chatKey, cwd]);
+	// What an earlier prompt being edited completes from: omp's commands, and the folder for `@file`.
+	const liveCommands = live?.commands;
+	const completionSource = useMemo(() => ({ commands: liveCommands ?? NO_COMMANDS, cwd }), [liveCommands, cwd]);
 
 	// Load the lineage family when the file changes, or a conversation of the family does (a branch is written or removed,
 	// another omp process appends to one): not for a write anywhere else, nor to the live file, whose entries arrive here.
@@ -1264,7 +1280,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 								assertIdle(id);
 								await socket.rpc(id, { type: "branch", entryId: entry.id });
 								setViewLeaf(null);
-								await socket.rpc(id, { type: "prompt", message: text, images });
+								await promptAgain(id, text, images);
 							} catch (e) {
 								// The edit exists nowhere else: it goes back to the composer instead of vanishing with the error.
 								giveBack(toDraft(text, images));
@@ -1341,7 +1357,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 								// A move to a prompt goes to just before it: the edit is sent where the prompt was, as another version of it.
 								await keepAsBranchAndGoTo(id, entry.id);
 								setViewLeaf(null);
-								await socket.rpc(id, { type: "prompt", message: text, images });
+								await promptAgain(id, text, images);
 							} catch (e) {
 								// The edit exists nowhere else: it goes back to the composer instead of vanishing with the error.
 								giveBack(toDraft(text, images));
@@ -1711,35 +1727,37 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 									scrolled(e.currentTarget, transcript.current?.endShown() !== false);
 								}}
 							>
-								<Transcript
-									ref={transcript}
-									scroller={scroller}
-									path={path}
-									idx={fam.idx}
-									toolResults={toolResults}
-									live={live}
-									streaming={streaming || maybeRunning}
-									actions={actions}
-									focusId={focusId}
-									hasFile={Boolean(currentFile)}
-									commandNotes={commandNotes}
-									onReopen={currentFile ? reopen : null}
-									restore={reading?.window}
-									history={hist}
-									before={
-										<>
-											{loadErrorBox}
-											{viewLeaf && viewLeaf !== headLeaf ? (
-												<div className="rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-fg">
-													{t("chat.viewingEarlier")}{" "}
-													<button type="button" className="underline" onClick={() => setViewLeaf(null)}>
-														{t("chat.backToLatest")}
-													</button>
-												</div>
-											) : null}
-										</>
-									}
-								/>
+								<CompletionContext.Provider value={completionSource}>
+									<Transcript
+										ref={transcript}
+										scroller={scroller}
+										path={path}
+										idx={fam.idx}
+										toolResults={toolResults}
+										live={live}
+										streaming={streaming || maybeRunning}
+										actions={actions}
+										focusId={focusId}
+										hasFile={Boolean(currentFile)}
+										commandNotes={commandNotes}
+										onReopen={currentFile ? reopen : null}
+										restore={reading?.window}
+										history={hist}
+										before={
+											<>
+												{loadErrorBox}
+												{viewLeaf && viewLeaf !== headLeaf ? (
+													<div className="rounded-lg border border-accent/30 bg-accent-soft px-3 py-2 text-xs text-fg">
+														{t("chat.viewingEarlier")}{" "}
+														<button type="button" className="underline" onClick={() => setViewLeaf(null)}>
+															{t("chat.backToLatest")}
+														</button>
+													</div>
+												) : null}
+											</>
+										}
+									/>
+								</CompletionContext.Provider>
 							</div>
 							{!atBottom ? (
 								<button

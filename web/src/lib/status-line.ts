@@ -71,6 +71,7 @@ export function statusItems(
 export const STATUS_STEPS = [
 	"cwd-short",
 	"cwd",
+	"cache-short",
 	"time",
 	"goal",
 	"cost",
@@ -85,6 +86,8 @@ export type StatusFold = "cwd" | "time" | "goal" | "cost";
 /** The items the line has: a step for an item it does not have would change nothing, and is not one of its steps. */
 export interface StatusHas {
 	cwd: boolean;
+	/** The prompt cache's estimate: it gives way to its icon alone (its time and hit rate stay in its tip). */
+	cache: boolean;
 	time: boolean;
 	goal: boolean;
 	cost: boolean;
@@ -95,6 +98,7 @@ export interface StatusHas {
 const STATUS_STEP_ITEM: Record<StatusStep, keyof StatusHas> = {
 	"cwd-short": "cwd",
 	cwd: "cwd",
+	"cache-short": "cache",
 	time: "time",
 	goal: "goal",
 	cost: "cost",

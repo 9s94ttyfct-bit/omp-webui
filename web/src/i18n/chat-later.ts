@@ -7,6 +7,18 @@
 export const en = {
 	/** Where the message box is narrow: the button that shows its less used controls. */
 	composerMore: "More controls",
+	// The `/` and `@` menu of a message field (loaded the first time it lists something)
+	composerCommands: "Commands",
+	composerFiles: "Files",
+	// The editor of a queued message (loaded when it opens)
+	queueEditSteer: "Editing a steering message",
+	queueEditFollowUp: "Editing a queued follow-up",
+	queueEditLabel: "Queued message text",
+	queueEditHint: "Enter saves · Shift+Enter new line · Esc cancels",
+	queueEditEndOne:
+		"Saving moves it to the end of the queue, so the 1 message that was behind it will be sent before it.",
+	queueEditEndMany:
+		"Saving moves it to the end of the queue, so the {n} messages that were behind it will be sent before it.",
 	// Agent turn work summary
 	turnWorkedFor: "Worked for {duration} · ",
 	turnToolCall: "{n} tool call",
@@ -205,6 +217,10 @@ export const en = {
 	fileChipShow: "Show file contents",
 	fileChipHide: "Hide file contents",
 	userFork: "Fork into a new conversation",
+	userSkillChip: "Skill {name}",
+	userSkillShow: "Show the skill's text ({n} lines)",
+	userSkillHide: "Hide the skill's text",
+	noteSkill: "Skill: {name}",
 	thinking: "Thinking…",
 	thoughtProcess: "Thought process",
 	usageRequest: "{n} request",
@@ -225,6 +241,18 @@ export const en = {
 
 	// The status line under the composer (the TUI's bottom line)
 	statusContextLabel: "Context",
+	cacheLabel: "Prompt cache",
+	cacheCold: "cold",
+	cacheWarmTip: "Prompt cache (estimate): warm, expires in about {left} (counted from the end of the last request).",
+	cacheWarmTipRefresh:
+		"Prompt cache (estimate): warm, expires in about {left} (counted from omp's last cache warming refresh).",
+	cacheColdTip:
+		"Prompt cache (estimate): its time has passed; the next request likely writes the prompt to the cache again.",
+	cacheUnknown: "Prompt cache: how long this provider keeps it is not known.",
+	cacheHit: "Last request: {rate}% of its prompt read from the cache ({read} of {prompt} tokens).",
+	cacheNoHit: "No finished request yet to tell how much was read from the cache.",
+	cacheCaveat:
+		"Counted from the provider's cache lifetime, not reported by it: a change of model or of the prompt's start, or the provider dropping the cache early, still misses.",
 	statusWorkedLabel: "Working time",
 	statusWorked: "The agent has worked {value} in this conversation. Time between prompts is not counted.",
 	statusGoalLabel: "Goal",

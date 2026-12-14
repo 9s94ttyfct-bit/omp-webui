@@ -142,13 +142,14 @@ describe("the goal", () => {
 });
 
 describe("what gives way where the room is short", () => {
-	const all = { cwd: true, time: true, goal: true, cost: true, branch: true, model: true };
+	const all = { cwd: true, cache: true, time: true, goal: true, cost: true, branch: true, model: true };
 
 	test("the line's least needed items go first, one at a time; the context and the agents are never among them", () => {
 		expect(statusSteps(all)).toEqual([...STATUS_STEPS]);
 		expect(STATUS_STEPS).toEqual([
 			"cwd-short",
 			"cwd",
+			"cache-short",
 			"time",
 			"goal",
 			"cost",
@@ -159,7 +160,11 @@ describe("what gives way where the room is short", () => {
 	});
 
 	test("an item the line does not have is no step of it", () => {
-		expect(statusSteps({ ...all, cwd: false, goal: false, branch: false })).toEqual(["time", "cost", "model-short"]);
+		expect(statusSteps({ ...all, cwd: false, cache: false, goal: false, branch: false })).toEqual([
+			"time",
+			"cost",
+			"model-short",
+		]);
 	});
 
 	test("what has gone off the line is what the steps taken put elsewhere, never a name only shortened", () => {
@@ -167,7 +172,8 @@ describe("what gives way where the room is short", () => {
 		expect(statusFolds(steps, 0)).toEqual([]);
 		expect(statusFolds(steps, 1)).toEqual([]);
 		expect(statusFolds(steps, 2)).toEqual(["cwd"]);
-		expect(statusFolds(steps, 4)).toEqual(["cwd", "time", "goal"]);
+		expect(statusFolds(steps, 3)).toEqual(["cwd"]);
+		expect(statusFolds(steps, 5)).toEqual(["cwd", "time", "goal"]);
 		expect(statusFolds(steps, steps.length)).toEqual(["cwd", "time", "goal", "cost"]);
 	});
 
