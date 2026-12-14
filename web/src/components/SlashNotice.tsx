@@ -1,4 +1,5 @@
 import { TriangleAlert } from "lucide-react";
+import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { showShortcutsSettings } from "../lib/shortcut-view.ts";
 import { type WebEquivalent, webEquivalent } from "../lib/slash.ts";

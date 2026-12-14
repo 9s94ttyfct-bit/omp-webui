@@ -30,15 +30,15 @@ import { useApp } from "../store/app.ts";
 import type { SlashCommand } from "../store/live.ts";
 import { type Suggestion, useCompletion } from "./Completion.tsx";
 import { QueueChip, type QueueKind } from "./QueueChip.tsx";
-import { SlashNotice } from "./SlashNotice.tsx";
 import { cx, IconButton, Kbd, Tip } from "./ui.tsx";
 
 // The choice between attaching dropped files and inserting their paths, and the chips of the text files attached, are a
 // chunk of its own: only a drop (or a draft that holds a file) fetches it.
 const DropChoice = lazy(() => import("./DropChoice.tsx"));
 const AttachedFiles = lazy(() => import("./DropChoice.tsx").then((m) => ({ default: m.AttachedFiles })));
-// The command and file menu, fetched the first time it has something to list.
+// The command and file menu, fetched the first time it has something to list; the notice of a command omp would not run.
 const CompletionMenu = lazy(() => import("./CompletionMenu.tsx"));
+const SlashNotice = lazy(() => import("./SlashNotice.tsx").then((m) => ({ default: m.SlashNotice })));
 
 export interface ImageAttachment {
 	type: "image";
@@ -638,11 +638,13 @@ export function Composer({
 				</div>
 			) : null}
 			{notice ? (
-				<SlashNotice
-					name={notice.name}
-					onSendAnyway={() => void submit(notice.mode, true)}
-					onDismiss={() => setHeld(null)}
-				/>
+				<Suspense fallback={null}>
+					<SlashNotice
+						name={notice.name}
+						onSendAnyway={() => void submit(notice.mode, true)}
+						onDismiss={() => setHeld(null)}
+					/>
+				</Suspense>
 			) : null}
 			{suggestions.length ? (
 				<Suspense fallback={null}>

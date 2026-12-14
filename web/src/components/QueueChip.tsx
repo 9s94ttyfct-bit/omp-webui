@@ -37,6 +37,13 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 	const [open, setOpen] = useState(false);
 	// The editor is saving: it cannot be closed until that settles.
 	const busy = useRef(false);
+	// The editor's menu is open: Esc closes it, not the editor.
+	const menu = useRef(false);
+	const close = () => {
+		setOpen(false);
+		menu.current = false;
+		onEditing?.(null);
+	};
 
 	const label = (
 		<span className={cx("font-medium", kind === "steering" ? "text-accent" : "text-muted")}>
@@ -64,8 +71,8 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 					open={open}
 					onOpenChange={(o) => {
 						if (busy.current) return;
-						setOpen(o);
-						if (!o) onEditing?.(null);
+						if (o) setOpen(true);
+						else close();
 					}}
 				>
 					<Tip label={t("chat.composerEditQueued")}>
@@ -80,8 +87,20 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 							</button>
 						</Popover.Trigger>
 					</Tip>
-					{open ? (
-						<Popover.Portal>
+					<Popover.Portal>
+						<Popover.Content
+							side="top"
+							align="start"
+							sideOffset={8}
+							collisionPadding={8}
+							aria-label={kind === "steering" ? t("chat.queueEditSteer") : t("chat.queueEditFollowUp")}
+							className="z-50 w-96 max-w-[calc(100vw-1rem)] rounded-2xl border border-border bg-surface p-3 shadow-2xl outline-none"
+							data-testid="queue-edit"
+							data-kind={kind}
+							onEscapeKeyDown={(e) => {
+								if (menu.current) e.preventDefault();
+							}}
+						>
 							<Suspense fallback={null}>
 								<QueueEdit
 									kind={kind}
@@ -89,18 +108,18 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 									after={after}
 									source={source}
 									onEdit={onEdit}
-									onClose={() => {
-										setOpen(false);
-										onEditing?.(null);
-									}}
+									onClose={close}
 									onBusy={(b) => {
 										busy.current = b;
 									}}
 									onEditing={onEditing}
+									onMenu={(m) => {
+										menu.current = m;
+									}}
 								/>
 							</Suspense>
-						</Popover.Portal>
-					) : null}
+						</Popover.Content>
+					</Popover.Portal>
 				</Popover.Root>
 			) : (
 				<span className="max-w-64 truncate">{text}</span>

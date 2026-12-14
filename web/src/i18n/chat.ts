@@ -12,6 +12,8 @@ export const en = {
 	composerSteerNow: "Steer now",
 	composerRemoveQueued: "Remove queued message",
 	composerEditQueued: "Edit queued message",
+	queueEditSteer: "Editing a steering message",
+	queueEditFollowUp: "Editing a queued follow-up",
 	queueEditLocked: "omp already sent this into the running response, so it can no longer be changed or removed.",
 	queueEditGone: "omp had already taken that message, so nothing was changed.",
 	composerCommandUnwrap: "Edit /{name} as text",
@@ -35,10 +37,6 @@ export const en = {
 	composerResumeSend: "Resume & send",
 
 	// Slash commands omp cannot run
-	slashUnknownTitle: "“/{name}” is not available here",
-	slashUnknownBody:
-		"This conversation's omp has no such command, so it would send the text to the model as an ordinary message.",
-	slashSendAnyway: "Send to model anyway",
 	slashOpenPanel: "Open side panel",
 	slashSearch: "Search conversations",
 	slashWebNew: "Start a new conversation with New chat.",

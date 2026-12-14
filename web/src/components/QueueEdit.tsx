@@ -1,4 +1,3 @@
-import * as Popover from "@radix-ui/react-popover";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
@@ -11,9 +10,9 @@ import { SlashNotice } from "./SlashNotice.tsx";
 import { Button, cx } from "./ui.tsx";
 
 /**
- * The editor of a queued message (`QueueChip`), loaded when it opens: the queue is on the first page, its editor is not.
- * It is there while it is open, and starts from the message's text. Its field completes omp's commands and files; a
- * `/name` omp would not run is held back as the composer holds it.
+ * What the editor of a queued message holds (`QueueChip` draws its box, which Esc closes even before this has loaded):
+ * the queue is on the first page, this is not. It is there while the editor is open, and starts from the message's text.
+ * Its field completes omp's commands and files; a `/name` omp would not run is held back as the composer holds it.
  */
 export default function QueueEdit({
 	kind,
@@ -24,6 +23,7 @@ export default function QueueEdit({
 	onClose,
 	onBusy,
 	onEditing,
+	onMenu,
 }: {
 	kind: QueueKind;
 	text: string;
@@ -34,13 +34,13 @@ export default function QueueEdit({
 	/** Saving is under way: the editor cannot be closed until it has settled. */
 	onBusy: (busy: boolean) => void;
 	onEditing?: (text: string | null) => void;
+	/** The field's menu is open (Esc closes it, not the editor). */
+	onMenu: (open: boolean) => void;
 }) {
 	const t = useT();
 	const ime = useImeGuard();
 	const [value, setValue] = useState(text);
 	const [saving, setSaving] = useState(false);
-	// The field's menu is open: Esc closes it, not the editor.
-	const [menu, setMenu] = useState(false);
 	// A `/name` omp would not run, held back for this text only.
 	const [held, setHeld] = useState<{ name: string; text: string } | null>(null);
 	const notice = held && held.text === value.trim() ? held : null;
@@ -81,19 +81,7 @@ export default function QueueEdit({
 	const title = kind === "steering" ? t("chat.queueEditSteer") : t("chat.queueEditFollowUp");
 
 	return (
-		<Popover.Content
-			side="top"
-			align="start"
-			sideOffset={8}
-			collisionPadding={8}
-			aria-label={title}
-			className="z-50 w-96 max-w-[calc(100vw-1rem)] rounded-2xl border border-border bg-surface p-3 shadow-2xl outline-none"
-			data-testid="queue-edit"
-			data-kind={kind}
-			onEscapeKeyDown={(e) => {
-				if (menu) e.preventDefault();
-			}}
-		>
+		<>
 			<div className={cx("mb-2 text-xs font-medium", kind === "steering" ? "text-accent" : "text-muted")}>{title}</div>
 			{notice ? (
 				<SlashNotice name={notice.name} onSendAnyway={() => void save(true)} onDismiss={() => setHeld(null)} />
@@ -106,7 +94,7 @@ export default function QueueEdit({
 				readOnly={saving}
 				source={source ?? { commands: [] }}
 				onChange={setValue}
-				onMenu={setMenu}
+				onMenu={onMenu}
 				onKeyDown={onKeyDown}
 				onCompositionEnd={ime.onCompositionEnd}
 				onFocus={(e) => e.target.setSelectionRange(e.target.value.length, e.target.value.length)}
@@ -135,6 +123,6 @@ export default function QueueEdit({
 					</Button>
 				</div>
 			</div>
-		</Popover.Content>
+		</>
 	);
 }

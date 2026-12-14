@@ -10,9 +10,12 @@ export const en = {
 	// The `/` and `@` menu of a message field (loaded the first time it lists something)
 	composerCommands: "Commands",
 	composerFiles: "Files",
+	// The notice of a `/name` omp would not run (loaded when it is shown)
+	slashUnknownTitle: "“/{name}” is not available here",
+	slashUnknownBody:
+		"This conversation's omp has no such command, so it would send the text to the model as an ordinary message.",
+	slashSendAnyway: "Send to model anyway",
 	// The editor of a queued message (loaded when it opens)
-	queueEditSteer: "Editing a steering message",
-	queueEditFollowUp: "Editing a queued follow-up",
 	queueEditLabel: "Queued message text",
 	queueEditHint: "Enter saves · Shift+Enter new line · Esc cancels",
 	queueEditEndOne:
