@@ -186,6 +186,11 @@ export interface WorkingFolder {
 	/** Its program's name (`node`, `zsh`). */
 	name: string;
 	cwd: string;
+	/**
+	 * Which of omp's own processes it is: the name in omp's hidden `__omp_worker_<name>` argument (`daemon`,
+	 * `shell_process`, `mnemopi_embed`); null for any other program, absent when the command lines could not be read.
+	 */
+	worker?: string | null;
 }
 
 /** Moving what a deleted conversation left to the Trash (docs/superpowers/specs/2026-11-11-delete-session-folder-design.md). */

@@ -4,7 +4,7 @@ import { arch, release, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { type NetCounters, parseMeminfo, parseProcMounts, parseProcNetDev } from "../host-parse.ts";
 import { capabilitiesFor } from "./capabilities.ts";
-import { posixCommands, posixHostProcesses, posixProcesses, posixShell } from "./posix.ts";
+import { ompWorkerOf, posixCommands, posixHostProcesses, posixProcesses, posixShell } from "./posix.ts";
 import type { LockOps, LoginItemOps, Platform, ProcessOps, SystemDeps, TrashOps, WorkingFolder } from "./types.ts";
 
 /**
@@ -165,6 +165,8 @@ export function linuxTrash(deps: SystemDeps, uid: () => number | undefined, proc
 				const cwd = await readlink(join(proc, entry, "cwd")).catch(() => null);
 				if (cwd === null || !cwd.startsWith("/")) continue;
 				const name = (deps.readFile(join(proc, entry, "comm")) ?? "").trim();
+				const command = (deps.readFile(join(proc, entry, "cmdline")) ?? "").split("\0").join(" ");
+				const worker = ompWorkerOf(command, cwd, deps.env);
 				// `<pid> (<comm>) <state> <ppid> …`: the name may hold spaces and parentheses, so read after its last `)`.
 				const status = deps.readFile(join(proc, entry, "stat")) ?? "";
 				const ppid =
@@ -174,7 +176,7 @@ export function linuxTrash(deps: SystemDeps, uid: () => number | undefined, proc
 							.trim()
 							.split(" ")[1],
 					) || 0;
-				out.push({ pid, ppid, name, cwd });
+				out.push({ pid, ppid, name, cwd, worker });
 			}
 			return out;
 		},

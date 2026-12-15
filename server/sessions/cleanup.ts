@@ -168,9 +168,29 @@ export class DeleteCleanup {
 				if (leavingPids.has(p)) return true;
 			return false;
 		};
+		const worker = new Map((folders ?? []).map((w) => [w.pid, w.worker ?? null]));
+		/**
+		 * One of the services omp's daemon keeps for every session (omp 19.x: MCP and language servers, the memory
+		 * index): it works in the folder of the session that first asked for it, and stays a while after that session has
+		 * ended, but it is omp's, not anyone's work there. A named Bash service the daemon runs (`shell_process`, a dev
+		 * server) and what that started are a person's: they count. The daemon itself works in its own runtime folder: a
+		 * process that looks like it in a folder (`ompWorkerOf`) counts.
+		 */
+		const ompService = (pid: number): boolean => {
+			for (
+				let p: number | undefined = pid, depth = 0;
+				p !== undefined && p > 1 && depth < 64;
+				p = parent.get(p), depth++
+			) {
+				const kind = worker.get(p);
+				if (kind === "shell_process") return false;
+				if (kind === "daemon" && p !== pid) return true;
+			}
+			return false;
+		};
 		for (const w of folders ?? []) {
 			// A conversation's own omp is that conversation (counted above, or being deleted).
-			if (own.has(w.pid) || livePids.has(w.pid) || startedByLeaving(w.pid)) continue;
+			if (own.has(w.pid) || livePids.has(w.pid) || startedByLeaving(w.pid) || ompService(w.pid)) continue;
 			const who: UsedBy = terminals.has(w.pid)
 				? { kind: "terminal", name: w.name, pid: w.pid }
 				: { kind: "process", name: w.name, pid: w.pid };

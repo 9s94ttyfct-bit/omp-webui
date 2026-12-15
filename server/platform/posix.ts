@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { parsePs } from "../host-parse.ts";
@@ -97,6 +97,42 @@ async function pinnedPs(deps: SystemDeps, args: string[]): Promise<string | null
 	} catch {
 		return null;
 	}
+}
+
+/** Whether `cwd` is omp's daemon's runtime folder: `OMP_DAEMON_DIR`, else `<omp's state>/run/daemon`. */
+function isDaemonDir(cwd: string, env: SystemDeps["env"]): boolean {
+	const named = env.OMP_DAEMON_DIR;
+	if (!named) return cwd.endsWith("/run/daemon");
+	if (cwd === named) return true;
+	try {
+		return cwd === realpathSync(named);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The omp worker a process with command line `command`, working in `cwd`, is (`omp __omp_worker_shell_process --source …`
+ * → `shell_process`); null for any other program. omp starts and re-executes its daemon with the selector as its last
+ * argument, in the daemon's runtime folder (`isDaemonDir`): `daemon` is only that, so a search for the word
+ * (`grep -r __omp_worker_daemon`, in a project) is not omp's daemon.
+ */
+export function ompWorkerOf(command: string, cwd: string, env: SystemDeps["env"]): string | null {
+	const worker = /(?:^|\s)__omp_worker_([a-z0-9_]+)(?=\s|$)/.exec(command)?.[1] ?? null;
+	if (worker === "daemon" && !(/\s__omp_worker_daemon\s*$/.test(command) && isDaemonDir(cwd, env))) return null;
+	return worker;
+}
+
+/** Every process's command line by pid, from the system's `ps`; null when `ps` could not be asked. */
+export async function commandLines(deps: SystemDeps): Promise<Map<number, string> | null> {
+	const listing = await pinnedPs(deps, ["-A", "-o", "pid=,command="]);
+	if (listing === null) return null;
+	const out = new Map<number, string>();
+	for (const line of listing.split("\n")) {
+		const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+		if (m) out.set(Number(m[1]), m[2]);
+	}
+	return out;
 }
 
 /** A process's identity from `ps`: its start (`lstart`) and command line. */

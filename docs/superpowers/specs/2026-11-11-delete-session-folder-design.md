@@ -122,7 +122,11 @@ the page shows a toast for anything not moved, and the conversation stays delete
   `~/omp`, where New chat makes each new project's folder, would otherwise block every folder in it); for Terminal tabs
   and processes only "this folder or inside it" counts (every app's working folder is `/`). `usedBy` names them ("a
   Terminal tab", "node (pid 4120)"). The omp processes of the conversations being deleted are not counted (the delete
-  ends them), nor what they started (`lsof`'s parent pids: its MCP servers, which end with it). After the delete, the
+  ends them), nor what they started (`lsof`'s parent pids: its MCP servers, which end with it), nor what omp's daemon
+  (omp 19.x, `omp __omp_worker_daemon`) runs for the sessions: its MCP and language servers and memory index work in the
+  folder of the session that first asked and stay after it ends, but they are omp's. A named Bash service the daemon runs
+  (`__omp_worker_shell_process`) and what it started count. Command lines come from `ps` (macOS) or
+  `/proc/<pid>/cmdline` (Linux); without them the daemon's processes count like any other. After the delete, the
   move waits up to 5 s for processes that are all that runs in a picked folder to end; one that goes on (a dev server
   the agent started) is then on its own and refuses the move, by name.
 - **git**: in a repository, uncommitted work is `git status --porcelain -- <path>` (limited to what would move, so a

@@ -13,7 +13,16 @@ import {
 import { capabilitiesFor } from "./capabilities.ts";
 import { macMetadata } from "./darwin-copyfile.ts";
 import { macNetBytes } from "./darwin-net.ts";
-import { HOST_READ_MS, posixCommands, posixHostProcesses, posixProcesses, posixShell, psIdentity } from "./posix.ts";
+import {
+	commandLines,
+	HOST_READ_MS,
+	ompWorkerOf,
+	posixCommands,
+	posixHostProcesses,
+	posixProcesses,
+	posixShell,
+	psIdentity,
+} from "./posix.ts";
 import type { DesktopOps, LockOps, Platform, SystemDeps, TrashOps, WorkingFolder } from "./types.ts";
 
 /** How long `open`, and the question to LaunchServices, may take. */
@@ -135,7 +144,12 @@ function trash(deps: SystemDeps, uid: () => number | undefined): TrashOps {
 					const { stdout } = await deps.run([lsof, "-a", "-d", "cwd", "-u", String(me), "-F", "pRcn"], {
 						timeoutMs: LSOF_MS,
 					});
-					if (stdout.trim()) return parseLsofCwds(stdout);
+					if (!stdout.trim()) continue;
+					const folders = parseLsofCwds(stdout);
+					// lsof has no command lines: `ps` tells which of them are omp's own processes.
+					const commands = await commandLines(deps);
+					if (commands) for (const w of folders) w.worker = ompWorkerOf(commands.get(w.pid) ?? "", w.cwd, deps.env);
+					return folders;
 				} catch {
 					// not there (or it hung): the next place
 				}
