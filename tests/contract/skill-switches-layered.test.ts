@@ -99,5 +99,7 @@ test.skipIf(!layered)(
 		expect(config()).toBe("");
 		expect(state(global)).toEqual({ "user-skill": [true, true], "other-skill": [false, false] });
 	},
-	120_000,
+	// Each step runs several of omp's `config` commands and lists the skills again: on Windows, where starting omp takes
+	// seconds, the whole took 78 s with omp 19.6 and more than 120 s with 19.7.
+	300_000,
 );
