@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { InstalledPlugin, PluginJob, PluginReload, PluginSetting, PluginsData } from "../../shared/plugins.ts";
 import type { LiveInfo } from "../../shared/protocol.ts";
+import { holdsContextChanges } from "../support/omp-version.ts";
 import { pollUntil } from "../support/poll.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { connect, request } from "../support/ws.ts";
@@ -140,6 +141,8 @@ test("a local marketplace: added, its catalog listed, a plugin installed, switch
 	const ws = await connect(s);
 	const chat = await request<LiveInfo>(ws, { t: "open", target: { kind: "new", cwd: s.work } });
 	const reloadedHere = (reloads: PluginReload[]) => reloads.find((r) => r.liveId === chat.liveId)?.state;
+	// From omp 19.7 the model is given the reloaded plugins at its next context refresh.
+	const reloaded = holdsContextChanges() ? "held" : "reloaded";
 	try {
 		const empty = await list();
 		expect(empty.marketplaces).toEqual([]);
@@ -170,7 +173,7 @@ test("a local marketplace: added, its catalog listed, a plugin installed, switch
 		const install = await job({ action: "install", spec: "greeter@testmarket", scope: "user" });
 		expect(install.state).toBe("done");
 		expect(install.output).toContain("Installed greeter");
-		expect(reloadedHere(install.reloads)).toBe("reloaded");
+		expect(reloadedHere(install.reloads)).toBe(reloaded);
 		const after = await list();
 		expect(installed(after)).toMatchObject([
 			{
@@ -203,7 +206,7 @@ test("a local marketplace: added, its catalog listed, a plugin installed, switch
 			enabled: false,
 		});
 		expect(off.status).toBe(200);
-		expect(reloadedHere(off.body.reloads)).toBe("reloaded");
+		expect(reloadedHere(off.body.reloads)).toBe(reloaded);
 		expect(installed(await list())[0].enabled).toBe(false);
 		expect((await post("/api/plugins/enable", { id: "greeter@testmarket", scope: "user", enabled: true })).status).toBe(
 			200,
@@ -231,7 +234,7 @@ test("a local marketplace: added, its catalog listed, a plugin installed, switch
 
 		const removed = await job({ action: "uninstall", id: "greeter@testmarket", scope: "user" });
 		expect(removed.state).toBe("done");
-		expect(reloadedHere(removed.reloads)).toBe("reloaded");
+		expect(reloadedHere(removed.reloads)).toBe(reloaded);
 		expect(installed(await list())).toEqual([]);
 
 		expect((await job({ action: "marketplace-remove", name: "testmarket" })).state).toBe("done");

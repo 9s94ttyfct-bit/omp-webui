@@ -101,6 +101,7 @@ export const en = {
 	jobDismiss: "Dismiss",
 	jobOutput: "What omp printed",
 	reloaded: "Reloaded its plugins: {names}",
+	held: "Reloaded its plugins; its model is given them at its next context refresh (/refresh in the conversation does it now): {names}",
 	restart: "Needs a restart to see it (Restart in its panel): {names}",
 	paused: "Paused, sees it after a resume and a restart: {names}",
 	conversation: "a new conversation",

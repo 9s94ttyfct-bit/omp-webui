@@ -92,6 +92,7 @@ export const zh: Record<keyof typeof en, string> = {
 	jobDismiss: "关闭",
 	jobOutput: "omp 的输出",
 	reloaded: "已重新加载插件：{names}",
+	held: "已重新加载插件，模型会在下次刷新上下文时看到（在对话里输入 /refresh 可立即应用）：{names}",
 	restart: "需要重启才能看到（在其面板中点“重启”）：{names}",
 	paused: "已暂停，恢复并重启后才能看到：{names}",
 	conversation: "新对话",

@@ -566,6 +566,7 @@ function ReloadSummary({ reloads }: { reloads: PluginReload[] }) {
 	const by = (state: PluginReload["state"]) => reloads.filter((r) => r.state === state);
 	const lines: [MessageKey, PluginReload[]][] = [
 		["plugins.reloaded", by("reloaded")],
+		["plugins.held", by("held")],
 		["plugins.restart", by("restart")],
 		["plugins.paused", by("paused")],
 	];

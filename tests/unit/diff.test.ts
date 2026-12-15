@@ -61,6 +61,12 @@ test("hashlinePaths finds every file header of an edit input", () => {
 	).toEqual(["src/a.ts", "src/new.ts", "old.ts"]);
 	expect(hashlinePaths("[a.ts#1234]\n[a.ts#1234]")).toEqual(["a.ts"]);
 	expect(hashlinePaths("no headers here")).toEqual([]);
+	// omp's default edit mode: each file under `@@:open`; a body row that is such a line literally is escaped with `\`.
+	expect(
+		hashlinePaths(
+			"@@:open src/queue.ts\n@@:find\nold\n@@:rep\n\\@@:open not/a/file.ts\n@@:open dir with space/b.ts\n@@:after\nx\n*** End Patch",
+		),
+	).toEqual(["src/queue.ts", "dir with space/b.ts"]);
 });
 
 test("splitWarnings separates the Warnings section and further text blocks from the output", () => {

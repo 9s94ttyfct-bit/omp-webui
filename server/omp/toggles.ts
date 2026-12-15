@@ -9,7 +9,8 @@ import { extensionsOff, hasCommand, mcpConfigs, parseMcpList, runJson } from "./
  * A skill is turned off by `skill:<name>` in the global `disabledExtensions` setting, which is what the terminal's
  * Extension Control Center writes; omp's processes watch their `config.yml` and rediscover skills when it changes,
  * so no restart is needed. A plugin is switched by `omp plugin enable|disable`; a running omp is then told to
- * `/reload-plugins`, which refreshes its skills and commands at once.
+ * `/reload-plugins`, which refreshes its skills and commands at once. From omp 19.7 what the model is given (its skills,
+ * tools) follows at its next context refresh, to keep the prompt cache (`holdsChanges`); `/refresh` gives it now.
  *
  * An MCP server is switched by the conversation's own omp with `/mcp enable|disable <name>` (omp has no CLI for it),
  * which writes `enabled` where the server is configured, the project's `.omp/mcp.json` or the user's `mcp.json`.
@@ -154,6 +155,25 @@ export async function setPluginEnabled(
 	const args = ["plugin", enabled ? "enable" : "disable", ...(scope ? ["--scope", scope] : []), name, "--json"];
 	await serialized(() => runJson(t.bin, args, t.cwd, t.env));
 	return omp ? reloadPlugins(omp) : false;
+}
+
+/**
+ * Whether `omp` holds a change to what its model is given (skills, tools, settings) until its next context refresh: omp
+ * 19.7 and later keep the prompt cache warm so, and apply such a change at once only with `/refresh` (which it lists).
+ * Its commands follow at once either way.
+ */
+export async function holdsChanges(omp: PluginProcess): Promise<boolean> {
+	const catalog = await omp.rpc({ type: "get_available_commands" }, { user: true });
+	return catalog.success && isRecord(catalog.data) && hasCommand(catalog.data.commands, "refresh");
+}
+
+/**
+ * Have `omp` apply the changes it holds now (`/refresh`, one break of the prompt cache). omp's own answer ("Nothing to
+ * apply…" or "Applied…"); null when it has no such command.
+ */
+export async function refreshContext(omp: PluginProcess): Promise<string | null> {
+	if (!(await holdsChanges(omp))) return null;
+	return (await omp.command("/refresh", { user: true })) ?? "";
 }
 
 /**

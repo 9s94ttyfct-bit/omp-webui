@@ -117,11 +117,14 @@ export interface PluginSetting {
 	value: string | null;
 }
 
-/** What a running conversation did after a change: reloaded its plugins, or needs a restart (or a resume) to see it. */
+/**
+ * What a running conversation did after a change: reloaded its plugins, or needs a restart (or a resume) to see it.
+ * `held`: reloaded, but its omp (19.7 and later) gives the model the change at its next context refresh.
+ */
 export interface PluginReload {
 	liveId: string;
 	sessionFile: string | null;
-	state: "reloaded" | "restart" | "paused";
+	state: "reloaded" | "held" | "restart" | "paused";
 }
 
 /** The changes the page makes through a job (`POST /api/plugins/jobs`). */

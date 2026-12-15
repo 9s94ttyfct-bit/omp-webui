@@ -76,7 +76,7 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	descriptionCollapse: "收起说明",
 
 	skillsNote:
-		"技能在 omp 的设置（disabledExtensions）里关闭，所以关掉的技能在所有对话里都保持关闭。omp 会立刻不再提供它。",
+		"技能在 omp 的设置（disabledExtensions）里关闭，所以关掉的技能在所有对话里都保持关闭。它的命令会立刻消失；从 omp 19.7 起，模型要到下次刷新上下文时才知道。",
 	skillOff: "已关闭",
 	skillOffTip: "已关闭：omp 不再提供这个技能，所以这里没有它的说明。",
 	skillSwitch: "使用技能 {name}",
@@ -87,4 +87,9 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	pluginSwitchLight: "轻量模式下 omp 不加载插件",
 	pluginNotReloaded: "已切换 {name}，但这个对话的 omp 无法重新加载插件，将在 omp 下次启动时生效。",
 	pluginFailed: "无法更改插件 {name}：{error}",
+	changeHeld:
+		"已切换 {name}。为了保留提示缓存，omp 会在下次刷新上下文时才把这个变化交给模型；点“立即应用”会让缓存失效一次。",
+	applyNow: "立即应用",
+	applied: "omp 已把这个变化交给模型。",
+	applyFailed: "无法立即应用：{error}",
 };

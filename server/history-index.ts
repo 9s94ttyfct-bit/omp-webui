@@ -76,6 +76,25 @@ const READ_MAX = 4 * 1024 * 1024;
 /** A parent that is not (yet) among the entries: asked again when it is needed. */
 const MISSING = -2;
 
+/**
+ * omp 19.7's `committed-head` entry (`{"type":"custom","customType":"committed-head","data":{…}}`): the system prompt and tool
+ * specs a request sent (100-200 KB, the person's context files and injected memory among them), kept so that a resumed omp
+ * sends the same bytes. Replay state, not the conversation: a page gets the entry without its `data`, as omp's own export
+ * leaves it out, and it counts as that small in a window.
+ */
+const COMMITTED_HEAD = "committed-head";
+const COMMITTED_HEAD_MARK = `"customType":"${COMMITTED_HEAD}"`;
+/** What a `committed-head` entry without its data weighs in a window's bytes: about its line then. */
+const HEAD_COST = 256;
+
+/** A `committed-head` line as a page gets it: the entry without its data. The line itself when it is not JSON. */
+export function withoutHeadData(text: string): string {
+	const obj = parseObject(text);
+	if (!obj) return text;
+	delete obj.data;
+	return JSON.stringify(obj);
+}
+
 const SAFE = String.raw`[\x20\x21\x23-\x5b\x5d-\x7e]`;
 /**
  * The start of a line as omp writes an entry: type, id, parentId, timestamp, and for a message its role. Printable ASCII
@@ -155,6 +174,8 @@ export class FileIndex {
 	readonly roles: number[] = [];
 	readonly attrs: number[] = [];
 	readonly byId = new Map<string, number>();
+	/** The `committed-head` entries (`COMMITTED_HEAD`), by index. */
+	private readonly heads = new Set<number>();
 	private readonly parentIdx: number[] = [];
 	/** Whether the last entry is a line that has no newline yet: it is read again when the file grows. */
 	private pending = false;
@@ -202,6 +223,16 @@ export class FileIndex {
 	/** The id of the last entry line, null when there is none. */
 	get head(): string | null {
 		return this.ids.at(-1) ?? null;
+	}
+
+	/** Whether entry `i` is omp's `committed-head` replay state (`COMMITTED_HEAD`): a page gets it without its data. */
+	isHead(i: number): boolean {
+		return this.heads.has(i);
+	}
+
+	/** What entry `i` weighs in a window's bytes: its line, or a `committed-head` entry as a page gets it. */
+	cost(i: number): number {
+		return this.heads.has(i) ? HEAD_COST : (this.lens[i] as number);
 	}
 
 	/** What a parsed line (of a message entry) says of its role, for the entries the start of the line did not say it of. */
@@ -316,6 +347,7 @@ export class FileIndex {
 	/** Take back the last entry (a line that had no newline when it was read). */
 	private popLast(): void {
 		const id = this.ids.pop() as string;
+		this.heads.delete(this.ids.length);
 		this.byId.delete(id);
 		this.parents.pop();
 		this.types.pop();
@@ -395,6 +427,8 @@ export class FileIndex {
 			if (m && m[1] !== "session" && m[1] !== "title") {
 				const type = this.typeOf(m[1] as string);
 				const parent = m[3] as string;
+				// A custom entry is rare: only its own line is looked through for the mark.
+				if (type === "custom" && text.slice(s, e).includes(COMMITTED_HEAD_MARK)) this.heads.add(this.ids.length);
 				this.push(
 					own(m[2] as string),
 					parent === "null" ? null : own(parent.slice(1, -1)),
@@ -424,6 +458,7 @@ export class FileIndex {
 		}
 		if (typeof obj.id !== "string") return;
 		const type = typeof obj.type === "string" ? obj.type : "";
+		if (type === "custom" && obj.customType === COMMITTED_HEAD) this.heads.add(this.ids.length);
 		let role: number = Role.NOT_MESSAGE;
 		let attr: number = Attr.UNCHECKED;
 		if (type === "message") {

@@ -55,12 +55,14 @@ export function listingRows(content: string): DiffRow[] {
 
 const HASHLINE_HEADER = /^["']?\[["']?(.+?)["']?#[0-9a-fA-F]{4}["']?\]["']?\s*$/;
 const PATCH_HEADER = /^\*\*\* (?:Update|Add|Delete) File:\s*(.+?)\s*$/;
+/** omp's default edit mode (`sloppy`): `@@:open path` opens each file (a literal such line in a body is `\@@:open`). */
+const OPEN_HEADER = /^@@:open[ \t]+(.+?)\s*$/;
 
-/** Every file an edit `input` addresses, in order: `[path#TAG]` headers and `*** Update File:` lines. */
+/** Every file an edit `input` addresses, in order: `@@:open path`, `[path#TAG]` headers and `*** Update File:` lines. */
 export function hashlinePaths(input: string): string[] {
 	const paths: string[] = [];
 	for (const line of input.split("\n")) {
-		const m = HASHLINE_HEADER.exec(line) ?? PATCH_HEADER.exec(line);
+		const m = OPEN_HEADER.exec(line) ?? HASHLINE_HEADER.exec(line) ?? PATCH_HEADER.exec(line);
 		const path = m?.[1].replace(/^["']|["']$/g, "");
 		if (path && !paths.includes(path)) paths.push(path);
 	}

@@ -43,3 +43,9 @@ export const savesPlanModeContext = (): boolean => !ompAtLeast("19.2.0");
  * which are not started; the context files (AGENTS.md) stay. Before it, `--no-tools` left out only the built-in tools.
  */
 export const noToolsLeavesOutMcp = (): boolean => ompAtLeast("19.2.0");
+
+/**
+ * omp 19.7.0 holds a change to what the model is given (skills, tools, settings) until its next context refresh, to keep
+ * the prompt cache, and has `/refresh` to give it now; before it, such a change reached the model at once.
+ */
+export const holdsContextChanges = (): boolean => ompAtLeast("19.7.0");

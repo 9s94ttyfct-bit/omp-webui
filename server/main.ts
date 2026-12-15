@@ -287,6 +287,7 @@ const TOKEN_PAGE_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | null> = new
 	["force", null],
 	["forget-approvals", null],
 	["reload-plugins", null],
+	["refresh", null],
 	["mcp", new Set(["list", "resources", "prompts", "notifications", "help"])],
 	["plugins", new Set(["list"])],
 	["marketplace", new Set(["list", "installed", "discover", "help"])],

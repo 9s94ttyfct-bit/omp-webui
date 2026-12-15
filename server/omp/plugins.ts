@@ -57,7 +57,7 @@ import {
 	type SkillSwitchDeps,
 	switchSkills,
 } from "./skill-switches.ts";
-import { reloadPlugins, serialized, validPlugin, validSkill } from "./toggles.ts";
+import { holdsChanges, reloadPlugins, serialized, validPlugin, validSkill } from "./toggles.ts";
 
 /**
  * The Plugins page (`#/plugins`): omp's plugins, listed and changed with omp's own CLI (`omp plugin …`), never by editing
@@ -563,10 +563,12 @@ export async function reloadConversations(pool: LivePool): Promise<PluginReload[
 			if (live.info.pausedAt !== null) return { ...base, state: "paused" };
 			try {
 				const done = await withTimeout(reloadPlugins(live, false), RELOAD_MS, "reload-plugins");
-				return { ...base, state: done ? "reloaded" : "restart" };
+				if (!done) return { ...base, state: "restart" };
 			} catch {
 				return { ...base, state: "restart" };
 			}
+			const held = await withTimeout(holdsChanges(live), RELOAD_MS, "commands").catch(() => false);
+			return { ...base, state: held ? "held" : "reloaded" };
 		}),
 	);
 }

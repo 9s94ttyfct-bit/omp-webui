@@ -509,12 +509,17 @@ export interface ControlTarget {
 export const controls = {
 	/** Make `markdown` (omp's `/todo edit` format) the todo list of a running conversation. */
 	replaceTodos: (live: string, markdown: string) => post<{ ok: true }>("/api/controls/todos", { live, markdown }),
-	/** A skill on or off for every conversation; `overridden` names the settings layer that decides for this folder. */
+	/**
+	 * A skill on or off for every conversation; `overridden` names the settings layer that decides for this folder. `held`:
+	 * the conversation's omp (19.7 and later) gives its model the change at its next context refresh (`refreshContext`).
+	 */
 	setSkill: (target: ControlTarget, name: string, enabled: boolean) =>
-		post<{ ok: true; overridden: string | null }>("/api/controls/skill", { ...target, name, enabled }),
-	/** A plugin on or off; `reloaded`: the conversation's running omp has reloaded its plugins. */
+		post<{ ok: true; overridden: string | null; held: boolean }>("/api/controls/skill", { ...target, name, enabled }),
+	/** A plugin on or off; `reloaded`: the conversation's running omp has reloaded its plugins. `held`: as `setSkill`'s. */
 	setPlugin: (target: ControlTarget, name: string, enabled: boolean, scope: string | null) =>
-		post<{ ok: true; reloaded: boolean }>("/api/controls/plugin", { ...target, name, enabled, scope }),
+		post<{ ok: true; reloaded: boolean; held: boolean }>("/api/controls/plugin", { ...target, name, enabled, scope }),
+	/** The conversation's omp gives its model the changes it holds now (`/refresh`: one prompt-cache break); omp's answer. */
+	refreshContext: (live: string) => post<{ ok: true; text: string }>("/api/controls/refresh", { live }),
 	/**
 	 * An MCP server of a running conversation on or off in the config it is defined in (`scope`: `user`, `project`).
 	 * The running omp does not connect or drop servers after it started: the change applies once it is started anew.

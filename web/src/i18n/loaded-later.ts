@@ -90,7 +90,7 @@ export const en = {
 
 	// Switches for skills and plugins
 	skillsNote:
-		"Skills are switched off in omp’s settings (disabledExtensions), so a skill that is off stays off in every conversation. omp stops offering it at once.",
+		"Skills are switched off in omp’s settings (disabledExtensions), so a skill that is off stays off in every conversation. Its command goes at once; from omp 19.7 the model is told at its next context refresh.",
 	skillOff: "off",
 	skillOffTip: "Turned off: omp does not offer this skill, so it has no description here.",
 	skillSwitch: "Use the skill {name}",
@@ -104,4 +104,9 @@ export const en = {
 	pluginNotReloaded:
 		"{name} was switched, but this conversation’s omp could not reload plugins. It will take effect when omp next starts.",
 	pluginFailed: "Couldn’t change the plugin {name}: {error}",
+	changeHeld:
+		"{name} is switched. To keep the prompt cache, omp gives the model the change at its next context refresh; Apply now breaks the cache once.",
+	applyNow: "Apply now",
+	applied: "omp gave the model the change.",
+	applyFailed: "Couldn’t apply the change now: {error}",
 };

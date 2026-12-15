@@ -2,7 +2,16 @@ import { closeSync, openSync } from "node:fs";
 import { isRecord } from "../shared/guards.ts";
 import { PATH_ABOVE_PROMPTS } from "../shared/protocol.ts";
 import type { FamilyMember } from "./family.ts";
-import { Attr, changedSince, type FileIndex, IndexCache, parseObject, Role, readEntries } from "./history-index.ts";
+import {
+	Attr,
+	changedSince,
+	type FileIndex,
+	IndexCache,
+	parseObject,
+	Role,
+	readEntries,
+	withoutHeadData,
+} from "./history-index.ts";
 import { MIN_WINDOW_ENTRIES, ViewError, type ViewRequest, WINDOW_BYTES, WINDOW_ENTRIES } from "./history-request.ts";
 import { statsOf } from "./history-stats.ts";
 
@@ -76,7 +85,10 @@ class Reader {
 		const todo = idxs.filter((i) => !memo.has(i)).sort((a, b) => a - b);
 		if (!todo.length) return;
 		const texts = readEntries(this.fd(index), index, todo);
-		for (let k = 0; k < todo.length; k++) memo.set(todo[k] as number, texts[k] as string);
+		for (let k = 0; k < todo.length; k++) {
+			const i = todo[k] as number;
+			memo.set(i, index.isHead(i) ? withoutHeadData(texts[k] as string) : (texts[k] as string));
+		}
 	}
 
 	text(index: FileIndex, i: number): string {
@@ -153,7 +165,7 @@ class Path {
 		const out: number[] = [];
 		let bytes = 0;
 		for (let i = from; i >= 0 && out.length <= this.index.length; i = this.index.parentOf(i)) {
-			const len = this.index.lens[i] as number;
+			const len = this.index.cost(i);
 			if (out.length >= budget.min && (out.length >= budget.entries || bytes + len > budget.bytes)) break;
 			out.push(i);
 			bytes += len;
@@ -191,7 +203,7 @@ class Path {
 				up.push(...more);
 				return;
 			}
-			bytes += this.index.lens[i] as number;
+			bytes += this.index.cost(i);
 			if (more.length >= EXTEND_ENTRIES || bytes >= EXTEND_BYTES) break;
 		}
 		for (let k = up.length - 1; k >= 0; k--) {
@@ -208,12 +220,12 @@ class Path {
 	 */
 	alignEnd(down: number[], taken: number): number {
 		if (taken >= down.length || this.turnStart(down[taken] as number)) return Math.min(taken, down.length);
-		let bytes = this.index.lens[down[taken] as number] as number;
+		let bytes = this.index.cost(down[taken] as number);
 		for (let m = taken + 1; ; m++) {
 			if (m >= down.length) return down.length;
 			if (this.turnStart(down[m] as number)) return m;
 			if (m - taken >= EXTEND_ENTRIES || bytes >= EXTEND_BYTES) break;
-			bytes += this.index.lens[down[m] as number] as number;
+			bytes += this.index.cost(down[m] as number);
 		}
 		for (let j = taken; j > 0; j--) if (this.assistant(down[j] as number)) return j;
 		return taken;
@@ -224,7 +236,7 @@ class Path {
 		let bytes = 0;
 		let k = 0;
 		for (; k < down.length; k++) {
-			const len = this.index.lens[down[k] as number] as number;
+			const len = this.index.cost(down[k] as number);
 			if (k >= budget.min && (k >= budget.entries || bytes + len > budget.bytes)) break;
 			bytes += len;
 		}

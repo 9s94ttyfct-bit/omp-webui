@@ -5,6 +5,7 @@ import { capabilities } from "../../server/platform/capabilities.ts";
 import type { LoadedData, LoadedPlugin, LoadedSkill } from "../../shared/loaded.ts";
 import type { LiveInfo } from "../../shared/protocol.ts";
 import { has } from "../support/needs.ts";
+import { holdsContextChanges } from "../support/omp-version.ts";
 import { pollUntil } from "../support/poll.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { type StubOmlx, startStubOmlx } from "../support/stub-omlx.ts";
@@ -23,6 +24,8 @@ let omlx: StubOmlx;
  * switch that waited cannot pass for one that did not, whatever omp's commands take on a busy machine.
  */
 const SKILL_SETTLE_MS = 30_000;
+/** From omp 19.7 a switch that reached the conversation's omp reaches its model at the next context refresh. */
+const HELD = holdsContextChanges();
 
 const send = (path: string, body: unknown) =>
 	fetch(`${s.url}${path}`, {
@@ -135,7 +138,7 @@ test("a skill is turned off for every conversation, and omp stops offering it; t
 
 		const off = await send("/api/controls/skill", { live: chat.info.liveId, name: "demo-skill", enabled: false });
 		expect(off.status).toBe(200);
-		expect(await off.json()).toEqual({ ok: true, overridden: null });
+		expect(await off.json()).toEqual({ ok: true, overridden: null, held: HELD });
 		// The running omp rediscovers its skills when its config changes: no restart.
 		await pollUntil(async () => !(await chat.commands()).includes("skill:demo-skill"), "omp to drop the skill");
 		expect((await chat.commands()).includes("skill:other-skill")).toBe(true);
@@ -163,6 +166,25 @@ test("a skill is turned off for every conversation, and omp stops offering it; t
 	}
 }, 120_000);
 
+test("Apply now has omp give its model the changes it holds (/refresh), and says what omp answered", async () => {
+	const chat = await open({ kind: "new", cwd: s.work });
+	try {
+		const res = await send("/api/controls/refresh", { live: chat.info.liveId });
+		if (!HELD) {
+			// Before omp 19.7 a change reaches the model at once: there is nothing to apply, and no command for it.
+			expect(res.status).toBe(501);
+			return;
+		}
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ ok: true, text: expect.stringMatching(/^(Applied|Nothing to apply)/) });
+		// What omp held is the model's now: a second time there is nothing left.
+		const again = await send("/api/controls/refresh", { live: chat.info.liveId });
+		expect(await again.json()).toEqual({ ok: true, text: expect.stringContaining("Nothing to apply") });
+	} finally {
+		await chat.close();
+	}
+}, 120_000);
+
 test("where the folder's own settings decide, the switch is saved but says it has no effect there", async () => {
 	const project = join(s.root, "project");
 	mkdirSync(join(project, ".omp"), { recursive: true });
@@ -178,7 +200,7 @@ test("where the folder's own settings decide, the switch is saved but says it ha
 	try {
 		const res = await send("/api/controls/skill", { live: chat.info.liveId, name: "user-skill", enabled: false });
 		expect(res.status).toBe(200);
-		expect(await res.json()).toEqual({ ok: true, overridden: "project" });
+		expect(await res.json()).toEqual({ ok: true, overridden: "project", held: false });
 		// The global setting changed; this folder still reads its own, so the skill is on here.
 		expect(readFileSync(join(s.agentDir, "config.yml"), "utf8")).toContain("skill:user-skill");
 		expect(skillsOf(await loaded(`live=${chat.info.liveId}`)).find((k) => k.name === "user-skill")?.enabled).toBe(true);
@@ -188,6 +210,7 @@ test("where the folder's own settings decide, the switch is saved but says it ha
 		).toEqual({
 			ok: true,
 			overridden: null,
+			held: HELD,
 		});
 		expect(readFileSync(join(s.agentDir, "config.yml"), "utf8")).not.toContain("skill:user-skill");
 	} finally {
@@ -212,12 +235,12 @@ test.skipIf(!has.notWindowsYet)(
 			// The control: omp never lists a skill that does not exist, so turning one on waits for it, the whole of what the
 			// server is started with (`SKILL_SETTLE_MS`).
 			const waited = await timed("no-such-skill");
-			expect(waited.body).toEqual({ ok: true, overridden: null });
+			expect(waited.body).toEqual({ ok: true, overridden: null, held: HELD });
 			expect(waited.ms).toBeGreaterThanOrEqual(SKILL_SETTLE_MS);
 			// The switch runs a few of omp's `config` commands and does not wait: well under half of that, however busy the
 			// machine. One that waited would take all of it.
 			const switched = await timed("user-skill");
-			expect(switched.body).toEqual({ ok: true, overridden: "project" });
+			expect(switched.body).toEqual({ ok: true, overridden: "project", held: false });
 			expect(switched.ms).toBeLessThan(SKILL_SETTLE_MS / 2);
 			// The global list never had it: nothing to change there.
 			expect(readFileSync(join(s.agentDir, "config.yml"), "utf8")).not.toContain("skill:user-skill");
@@ -297,7 +320,7 @@ test("a plugin is switched with omp's CLI and the conversation's omp reloads it,
 			scope: null,
 		});
 		expect(off.status).toBe(200);
-		expect(await off.json()).toEqual({ ok: true, reloaded: true });
+		expect(await off.json()).toEqual({ ok: true, reloaded: true, held: HELD });
 		expect(await chat.commands()).not.toContain("skill:npm-skill");
 		expect(await chat.commands()).toContain("skill:mk-skill");
 		const data = await loaded(`live=${chat.info.liveId}`);
@@ -311,7 +334,7 @@ test("a plugin is switched with omp's CLI and the conversation's omp reloads it,
 			enabled: false,
 			scope: "user",
 		});
-		expect(await mk.json()).toEqual({ ok: true, reloaded: true });
+		expect(await mk.json()).toEqual({ ok: true, reloaded: true, held: HELD });
 		expect(await chat.commands()).not.toContain("skill:mk-skill");
 		expect(
 			pluginsOf(await loaded(`live=${chat.info.liveId}`)).find((p) => p.name === "mk-plugin@market")?.enabled,
@@ -340,7 +363,7 @@ test("a saved conversation without a process can switch a plugin (omp's CLI only
 		scope: null,
 	});
 	expect(off.status).toBe(200);
-	expect(await off.json()).toEqual({ ok: true, reloaded: false });
+	expect(await off.json()).toEqual({ ok: true, reloaded: false, held: false });
 	expect(pluginsOf(await loaded(`file=${file}`)).find((p) => p.name === "npm-plugin")?.enabled).toBe(false);
 	await send("/api/controls/plugin", { file: s.fixtures.alpha, name: "npm-plugin", enabled: true, scope: null });
 	expect(pluginsOf(await loaded(`file=${file}`)).find((p) => p.name === "npm-plugin")?.enabled).toBe(true);
@@ -360,7 +383,7 @@ test.skipIf(!capabilities.pauseResume)(
 				enabled: false,
 				scope: null,
 			});
-			expect(await res.json()).toEqual({ ok: true, reloaded: true });
+			expect(await res.json()).toEqual({ ok: true, reloaded: true, held: HELD });
 			expect((await chat.listing())?.pausedAt).toBe(pausedAt as number);
 			await chat.resume();
 			expect(await chat.commands()).not.toContain("skill:npm-skill");

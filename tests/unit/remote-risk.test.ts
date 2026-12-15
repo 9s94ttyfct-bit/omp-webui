@@ -1286,6 +1286,12 @@ describe("tool calls", () => {
 		expect(call("edit", { input: "[src/a.ts#1A2B]\nMV /Users/me/a.ts\n" })?.kinds).toEqual(["write_outside"]);
 		expect(call("edit", { input: "[~/.zshrc#1A2B]\nPUT >$:\n+x\n" })?.kinds).toEqual(["protected"]);
 		expect(call("edit", { input: "[src/a.ts#1A2B]\nREM\n" })).toBeNull();
+		expect(call("edit", { input: "@@:open /etc/hosts\n@@:find\na\n@@:rep\nb" })?.kinds).toEqual(["write_outside"]);
+		expect(call("edit", { input: "@@:open src/a.ts\n@@:after\nx\n@@:open ~/.zshrc\n@@:after\ny" })?.kinds).toEqual([
+			"protected",
+		]);
+		// A body row that names a file literally is escaped, and is no file the call writes.
+		expect(call("edit", { input: "@@:open src/a.ts\n@@:find\nx\n@@:rep\n\\@@:open /etc/hosts" })).toBeNull();
 		expect(
 			call("edit", { input: "*** Begin Patch\n*** Update File: /etc/hosts\n@@\n-a\n+b\n*** End Patch" })?.kinds,
 		).toEqual(["write_outside"]);

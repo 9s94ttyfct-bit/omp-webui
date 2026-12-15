@@ -4737,7 +4737,8 @@ function classifyPath(raw: string, ctx: RiskContext, cwd: string | null, found: 
 
 /**
  * The files an `edit` call changes: its `path` (and each entry's of `edits`), the `[PATH#TAG]` sections of a patch, `MV`
- * targets, `*** Update File:` lines, and the `*** Edit File:` lines of the sloppy mode.
+ * targets, `*** Update File:` lines, the `@@:open PATH` lines of the sloppy mode (omp's default; `*** Edit File:` before
+ * it). A body row that is such a line literally is escaped with `\`, which no pattern here takes.
  */
 function editPaths(input: Record<string, unknown>): string[] {
 	const paths: string[] = [];
@@ -4752,6 +4753,7 @@ function editPaths(input: Record<string, unknown>): string[] {
 	const patch = isString(input.input) ? input.input : isString(input.patch) ? input.patch : "";
 	for (const line of patch.split("\n")) {
 		const found =
+			/^@@:open[ \t]+(.+?)\s*$/.exec(line)?.[1] ??
 			/^\[(.+?)(?:#[0-9A-Fa-f]{4})?\]\s*$/.exec(line)?.[1] ??
 			/^MV\s+(.+?)\s*$/.exec(line)?.[1] ??
 			/^[ \t]*\*{3}[ \t]*(?:Add|Update|Delete|Edit|Create)[ \t]+File:[ \t]*(.+?)\s*$/i.exec(line)?.[1] ??

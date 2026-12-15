@@ -445,6 +445,38 @@ test("limit narrows a window, and no window holds fewer entries than the minimum
 	expect(answered.doc.view?.earlier).toBe(true);
 });
 
+test("omp 19.7's committed-head entries come without their data, and do not take a window's room from the conversation", () => {
+	const d = dir();
+	// Each prompt is followed by the request head omp saved for it: 300 KB of system prompt, the way omp writes the entry.
+	const entries: Record<string, unknown>[] = [];
+	let parent: string | null = null;
+	for (let i = 0; i < 30; i++) {
+		entries.push(user(`p${i}`, parent, 2 * i, `prompt ${i}`));
+		entries.push({
+			type: "custom",
+			customType: "committed-head",
+			data: { version: "19.7.0", modelKey: "m", systemPrompt: [`HEAD-SECRET `] },
+			id: `h${i}`,
+			parentId: `p${i}`,
+			timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, 2 * i + 1)).toISOString(),
+		});
+		parent = `h${i}`;
+	}
+	const file = writeSession(d, "heads", entries);
+	const whole = ask(new IndexCache(), file, [file], { kind: "tail" });
+	// 9 MB of heads would stop the 1 MB window after three turns; without their data the whole conversation fits.
+	expect(whole.ids.length).toBe(60);
+	const head = whole.own.entries.find((e) => e.id === "h7") as Record<string, unknown>;
+	expect(head).toEqual({
+		type: "custom",
+		customType: "committed-head",
+		id: "h7",
+		parentId: "p7",
+		timestamp: expect.any(String),
+	});
+	expect(JSON.stringify(whole.doc)).not.toContain("HEAD-SECRET");
+});
+
 test("a window that holds the root of its path says nothing is above it, including a path whose ancestor is not in the file", () => {
 	const d = dir();
 	const entries = turns(2);

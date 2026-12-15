@@ -49,6 +49,21 @@ export function useLoadedSwitches(
 	const toast = useApp((s) => s.toast);
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
 	const { liveId, file } = target;
+	/** omp holds the change for its model until its next context refresh: say so, with the button that applies it now. */
+	const held = useCallback(
+		(name: string) => {
+			if (!liveId) return;
+			toast("info", t("loaded.changeHeld", { name }), {
+				label: t("loaded.applyNow"),
+				run: () =>
+					void controls.refreshContext(liveId).then(
+						(done) => toast("success", done.text || t("loaded.applied")),
+						(e) => toast("error", t("loaded.applyFailed", { error: (e as Error).message })),
+					),
+			});
+		},
+		[liveId, toast],
+	);
 	const run = useCallback(
 		async (key: string, work: () => Promise<void>) => {
 			setBusy((cur) => new Set(cur).add(key));
@@ -72,6 +87,7 @@ export function useLoadedSwitches(
 				try {
 					const done = await controls.setSkill({ live: liveId, file }, name, enabled);
 					if (done.overridden) toast("warning", t("loaded.skillOverridden", { name, by: done.overridden }));
+					else if (done.held) held(name);
 				} catch (e) {
 					toast("error", t("loaded.skillFailed", { name, error: (e as Error).message }));
 				}
@@ -81,6 +97,7 @@ export function useLoadedSwitches(
 				try {
 					const done = await controls.setPlugin({ live: liveId, file }, plugin.name, enabled, plugin.scope);
 					if (liveId && !done.reloaded) toast("info", t("loaded.pluginNotReloaded", { name: plugin.name }));
+					else if (done.held) held(plugin.name);
 				} catch (e) {
 					toast("error", t("loaded.pluginFailed", { name: plugin.name, error: (e as Error).message }));
 				}

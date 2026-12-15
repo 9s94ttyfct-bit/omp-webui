@@ -9,7 +9,9 @@ import { SessionDefaultError, setSessionDefault } from "./session-defaults.ts";
 import { configuredSettings } from "./session-settings.ts";
 import { replaceTodos, TODO_MARKDOWN_MAX, TodoError } from "./todos.ts";
 import {
+	holdsChanges,
 	McpSwitchError,
+	refreshContext,
 	setMcpServerEnabled,
 	setPluginEnabled,
 	setSkillEnabled,
@@ -93,6 +95,8 @@ const ACTIONS: Record<string, Action> = {
 	/**
 	 * `{ live, name, enabled }`: a skill on or off, for every conversation. Only a running conversation lists skills,
 	 * so only one has the switch. `overridden`: another layer of omp's settings (`project`…) decides for this folder.
+	 * `held`: the skill's commands follow at once, but its omp gives the model the change at its next context refresh
+	 * (`holdsChanges`; `/refresh` applies it now).
 	 */
 	"/skill": async (deps, body) => {
 		const c = await conversation(deps, body);
@@ -101,14 +105,15 @@ const ACTIONS: Record<string, Action> = {
 		if (!existsSync(c.cwd)) return fail(`Folder no longer exists: ${c.cwd}`, 409);
 		const overridden = await setSkillEnabled(c.target, body.name, body.enabled);
 		// Where another layer decides, or the process is frozen, it will not change: nothing to wait for.
-		if (overridden === null && c.live.info.pausedAt === null)
-			await skillSettled(c.live, body.name, body.enabled, SKILL_SETTLE_MS);
-		return json({ ok: true, overridden });
+		const settles = overridden === null && c.live.info.pausedAt === null;
+		if (settles) await skillSettled(c.live, body.name, body.enabled, SKILL_SETTLE_MS);
+		return json({ ok: true, overridden, held: settles && (await holdsChanges(c.live)) });
 	},
 
 	/**
 	 * `{ live?, file?, name, enabled, scope? }`: a plugin on or off. `reloaded`: the conversation's running omp has
-	 * reloaded its plugins, so its skills and commands follow at once.
+	 * reloaded its plugins, so its skills and commands follow at once. `held`: its model is given them at its next
+	 * context refresh (`holdsChanges`).
 	 */
 	"/plugin": async (deps, body) => {
 		const c = await conversation(deps, body);
@@ -118,7 +123,21 @@ const ACTIONS: Record<string, Action> = {
 		const scope = body.scope ?? null;
 		if (scope !== null && scope !== "user" && scope !== "project") return fail("scope must be user or project", 400);
 		if (!existsSync(c.cwd)) return fail(`Folder no longer exists: ${c.cwd}`, 409);
-		return json({ ok: true, reloaded: await setPluginEnabled(c.target, body.name, scope, body.enabled, c.live) });
+		const reloaded = await setPluginEnabled(c.target, body.name, scope, body.enabled, c.live);
+		return json({ ok: true, reloaded, held: reloaded && c.live !== null && (await holdsChanges(c.live)) });
+	},
+
+	/**
+	 * `{ live }`: the conversation's omp applies the changes it holds for its model now (`/refresh`, omp 19.7 and later),
+	 * which breaks its prompt cache once. `text`: what omp answered.
+	 */
+	"/refresh": async (deps, body) => {
+		const live = runningLive(deps, body.live);
+		if (!live) return fail("This conversation has no running omp", 404);
+		if (live.info.pausedAt !== null) return fail(refusal("paused"), 409);
+		const text = await refreshContext(live);
+		if (text === null) return fail("This omp has no /refresh: it gives the model a change at once", 501);
+		return json({ ok: true, text });
 	},
 
 	/**

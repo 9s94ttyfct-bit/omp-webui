@@ -174,6 +174,24 @@ test("a switch that fails says why and goes back; one that the folder's settings
 	await page.route("**/api/controls/plugin", (route) => route.fulfill({ json: { ok: true, reloaded: false } }));
 	await plugin_(page).getByTestId("loaded-plugin-switch").click();
 	await expect(toast("switch-plugin was switched, but this conversation’s omp could not reload plugins")).toBeVisible();
+	await page.unroute("**/api/controls/plugin");
+
+	// omp 19.7 and later hold the change for the model until its next context refresh: said, and Apply now has omp give it.
+	await page.route("**/api/controls/plugin", (route) =>
+		route.fulfill({ json: { ok: true, reloaded: true, held: true } }),
+	);
+	const refreshed: unknown[] = [];
+	await page.route("**/api/controls/refresh", (route) => {
+		refreshed.push(route.request().postDataJSON());
+		return route.fulfill({ json: { ok: true, text: "Applied the held context changes." } });
+	});
+	await plugin_(page).getByTestId("loaded-plugin-switch").click();
+	const heldToast = toast("switch-plugin is switched. To keep the prompt cache, omp gives the model the change");
+	await expect(heldToast).toBeVisible();
+	expect(refreshed).toEqual([]);
+	await heldToast.getByTestId("toast-action").click();
+	await expect(toast("Applied the held context changes.")).toBeVisible();
+	expect(refreshed).toEqual([{ live: expect.any(String) }]);
 });
 
 test("in Light mode, where omp loads no plugins, the plugin switch is off and says why; the dialog speaks Chinese too", async ({
