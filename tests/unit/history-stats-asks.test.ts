@@ -54,7 +54,8 @@ test("after a failure the next ask goes out a second after the last, while what 
 		asks.want(wanted(i));
 		await settle();
 	}
-	jest.advanceTimersByTime(0);
+	// A zero-delay reply scheduled inside the last retry timer runs on the next tick.
+	jest.advanceTimersByTime(1);
 	await settle();
 	// The retry goes out a second after the failed ask; while the question keeps changing, one ask a second, no more.
 	expect(asked.map((at) => at - start)).toEqual([0, 1, 2, 3].map((i) => i * STATS_RETRY_MS));

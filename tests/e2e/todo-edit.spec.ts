@@ -75,7 +75,9 @@ test("a list is built and changed with the state icon, the menus and the fields,
 	await enter(panel, "New task", "Write the parser");
 	await expect(panel.getByTestId("todo-task")).toHaveCount(1);
 	await expect(taskRow(panel, "Write the parser")).toHaveAttribute("data-status", "in_progress");
-	expect(reported(tap)).toEqual([{ name: "Todos", tasks: [{ content: "Write the parser", status: "in_progress" }] }]);
+	await expect
+		.poll(() => reported(tap))
+		.toEqual([{ name: "Todos", tasks: [{ content: "Write the parser", status: "in_progress" }] }]);
 	// Once saved, focus is back on the button that opened the field.
 	await expect(panel.getByTestId("todo-add-task")).toBeFocused();
 
@@ -127,23 +129,25 @@ test("a list is built and changed with the state icon, the menus and the fields,
 		"Write the parser v2",
 	]);
 
-	expect(reported(tap)).toEqual([
-		{
-			name: "Todos",
-			tasks: [
-				{ content: "Wire the strip", status: "completed" },
-				{ content: "Write the parser v2", status: "in_progress" },
-			],
-		},
-		{
-			name: "Ship",
-			tasks: [
-				setAside
-					? { content: "Deploy", status: "abandoned" }
-					: { content: "Deploy", status: "blocked", blocker: "the credentials" },
-			],
-		},
-	]);
+	await expect
+		.poll(() => reported(tap))
+		.toEqual([
+			{
+				name: "Todos",
+				tasks: [
+					{ content: "Wire the strip", status: "completed" },
+					{ content: "Write the parser v2", status: "in_progress" },
+				],
+			},
+			{
+				name: "Ship",
+				tasks: [
+					setAside
+						? { content: "Deploy", status: "abandoned" }
+						: { content: "Deploy", status: "blocked", blocker: "the credentials" },
+				],
+			},
+		]);
 
 	// The strip above the composer offers the same edits. It is not drawn while a pane shows the Todos tab, so the pane is folded.
 	await page.getByTestId("pane-fold-top").click();
@@ -167,9 +171,9 @@ test("a list is built and changed with the state icon, the menus and the fields,
 	await phaseOf(panel, "Ship").getByTestId("todo-phase-menu").click();
 	await page.getByTestId("todo-phase-remove").click();
 	await expect(panel.getByTestId("todo-phase")).toHaveCount(1);
-	expect(reported(tap)).toEqual([
-		{ name: "Todos", tasks: [{ content: "Write the parser v2", status: "in_progress" }] },
-	]);
+	await expect
+		.poll(() => reported(tap))
+		.toEqual([{ name: "Todos", tasks: [{ content: "Write the parser v2", status: "in_progress" }] }]);
 });
 
 test("Escape closes a field without a change; an empty one is not saved", async ({ page }) => {
@@ -238,7 +242,8 @@ test("a paused conversation takes an edit and stays paused", async ({ page }) =>
 	await taskRow(panel, "Frozen task").getByTestId("todo-status-button").click();
 	await expect(taskRow(panel, "Frozen task")).toHaveAttribute("data-status", "completed");
 	await expect(page.getByTestId("paused-banner")).toBeVisible();
-	expect(reported(tap)[0].tasks).toEqual([{ content: "Frozen task", status: "completed" }]);
+	// On omp 19.8.7+ the live todo_updated frame can paint the change before the editor's get_state returns.
+	await expect.poll(() => reported(tap)[0]?.tasks).toEqual([{ content: "Frozen task", status: "completed" }]);
 	await page.getByTestId("paused-banner").getByRole("button", { name: "Resume" }).click();
 	await expect(page.getByTestId("paused-banner")).toHaveCount(0);
 });

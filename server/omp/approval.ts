@@ -385,8 +385,13 @@ export class ProcessOverlay {
 	 * was. A frozen omp reloads nothing, so a resume waits on this before anything is sent, or the first turn after it runs
 	 * under the settings from before the pause (#407).
 	 */
-	caughtUp(since: number): Promise<void> {
-		return this.writtenAt >= since ? Bun.sleep(this.reloadMs) : Promise.resolve();
+	async caughtUp(since: number): Promise<void> {
+		if (this.writtenAt < since) return;
+		// Even if the mode was already applied, other overlay settings still need their debounce.
+		const reload = Bun.sleep(this.reloadMs);
+		if (this.mode !== null)
+			await this.applied(APPROVAL_APPLIED_SUFFIX, this.mode, `the permission mode is ${this.mode}`);
+		await reload;
 	}
 
 	/**

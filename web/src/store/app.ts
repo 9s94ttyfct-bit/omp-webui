@@ -197,6 +197,7 @@ interface AppState {
  * pausing, restarting or dismissing bumps it, so the timer already scheduled does nothing when it fires.
  */
 const toastClocks = new Map<number, { left: number; since: number; run: number; paused: boolean }>();
+let toastId = 0;
 /** A toast someone read to the end of its countdown stays this long after they let go of it. */
 const TOAST_GRACE_MS = 2000;
 /** How long the page waits before asking omp for a goal again, when the read was refused because it was not running. */
@@ -320,7 +321,7 @@ export const useApp = create<AppState>((set, get) => ({
 			}));
 			return;
 		}
-		const id = Date.now() + Math.random();
+		const id = ++toastId;
 		// The stack keeps five: beyond that the oldest toast that is not an error goes (its countdown too). An error is
 		// never pushed out, as it may not have been shown yet (two are on the screen, the rest wait): it waits its turn.
 		let over = get().toasts.length + 1 - 5;

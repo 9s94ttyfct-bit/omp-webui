@@ -166,8 +166,10 @@ export class PushHub {
 		const now = factsOf(info);
 		const kinds = attentionOf(this.known.get(info.liveId), now);
 		this.known.set(info.liveId, now);
-		if (this.devices.size === 0) return;
-		for (const kind of kinds) this.queue = this.queue.then(() => this.attention(info, kind)).catch(report);
+		if (!kinds.length || !this.devices.size) return;
+		// PushDevices replaces the list on subscription changes. A later subscriber must not get an earlier event.
+		const subscribed = this.devices.all();
+		for (const kind of kinds) this.queue = this.queue.then(() => this.attention(info, kind, subscribed)).catch(report);
 	}
 
 	/**
@@ -201,7 +203,7 @@ export class PushHub {
 		return false;
 	}
 
-	private async attention(info: LiveInfo, kind: AttentionKind): Promise<void> {
+	private async attention(info: LiveInfo, kind: AttentionKind, subscribed: readonly DeviceRecord[]): Promise<void> {
 		if (!this.deps.prefs().notify || this.devices.size === 0) return;
 		const file = info.sessionFile;
 		const named = file ? await within(this.deps.named(file), this.deps.titleWaitMs ?? TITLE_WAIT_MS) : null;
@@ -209,7 +211,11 @@ export class PushHub {
 		const { notify, lang: stored } = this.deps.prefs();
 		if (!notify) return;
 		const remoteOn = this.deps.remoteOn();
-		const targets = this.devices.all().filter((d) => (!d.remote || remoteOn) && !this.looking(d.device, info));
+		const current = this.devices.all();
+		const targets = subscribed.filter(
+			(d) =>
+				(current === subscribed || current.includes(d)) && (!d.remote || remoteOn) && !this.looking(d.device, info),
+		);
 		await Promise.allSettled(
 			targets.map((device) => {
 				const lang = noticeLang(stored, device.lang);

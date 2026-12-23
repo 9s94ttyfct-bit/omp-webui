@@ -103,11 +103,13 @@ const outcomeOf = (p: Promise<unknown>) =>
 		(e: ReplyError) => ({ failed: e.code }),
 	);
 
-test("a connection that says nothing for a while is asked something, and stays while it answers", () => {
+test("a connection that says nothing for a while is asked something, and stays while it answers", async () => {
 	const { ws, status } = connected();
 	vi.advanceTimersByTime(QUIET_MS + 6000);
 	expect(ws.pings()).toHaveLength(1);
 	ws.reply(lastReq(ws), []);
+	// Bun 1.5 advances timer callbacks without running the ping promise's continuation.
+	await Promise.resolve();
 	vi.advanceTimersByTime(QUIET_MS + 6000);
 	expect(ws.pings()).toHaveLength(2);
 	ws.reply(lastReq(ws), []);
@@ -133,6 +135,7 @@ test("a connection that does not answer is given up on: what waited on it fails,
 	expect(ws.pings()).toHaveLength(1);
 	expect(status).toEqual([true]);
 	vi.advanceTimersByTime(PONG_MS + 100);
+	await Promise.resolve();
 	expect(status).toEqual([true, false]);
 	expect(ws.closed).toBe(true);
 	const error = await failure;
@@ -230,6 +233,7 @@ test("a prompt omp holds still ends when the connection is dead: the page stops 
 	ws.say({ t: "ack", req: lastReq(ws) });
 	// Nothing answers any more, and nothing is heard.
 	vi.advanceTimersByTime(QUIET_MS + 6000 + PONG_MS + 100);
+	await Promise.resolve();
 	expect(status).toEqual([true, false]);
 	// omp has the prompt (the server said so): it is no more "not sent" than it is "sent and answered".
 	expect(await outcome).toEqual({ answer: undefined });
@@ -470,6 +474,7 @@ test("parts that stop coming on a connection that says nothing else are a dead c
 	ws.sayText(parts[1] as string);
 	// Nothing more, and nothing answers the question the page asks.
 	vi.advanceTimersByTime(QUIET_MS + 6000 + PONG_MS + 100);
+	await Promise.resolve();
 	expect(status).toEqual([true, false]);
 	expect(((await outcome) as ReplyError).code).toBe("connection-lost");
 	// A new connection does not inherit half a reply: its parts are its own.
@@ -525,7 +530,7 @@ test("a request made while there is no connection fails when the connection is g
  * The page's own question to a quiet connection (a message each way every `QUIET_MS` plus the look interval) is what keeps
  * it open: the server says nothing on its own when no conversation is working.
  */
-test("a connection that nothing but the page's own question crosses stays open through a proxy that drops one idle for 100 s", () => {
+test("a connection that nothing but the page's own question crosses stays open through a proxy that drops one idle for 100 s", async () => {
 	const PROXY_IDLE_LIMIT_MS = 100_000;
 	const { ws, status } = connected();
 	let lastCrossed = Date.now();
@@ -541,6 +546,7 @@ test("a connection that nothing but the page's own question crosses stays open t
 			if (ping.req && !answered.has(ping.req)) {
 				answered.add(ping.req);
 				ws.reply(ping.req, []);
+				await Promise.resolve();
 				lastCrossed = Date.now();
 			}
 		}

@@ -401,6 +401,19 @@ describe("when a device is pushed to", () => {
 		expect(sent.map((s) => s.url).sort()).toEqual([`${origin}/${viaTunnel.device}`, `${origin}/${here.device}`].sort());
 	});
 
+	test("a device that subscribed while a title was pending receives only subsequent turns", async () => {
+		const pending = Promise.withResolvers<null>();
+		const hub = await open({ named: () => pending.promise, titleWaitMs: 10_000 });
+		const first = await subscribe(hub);
+		const finished = finish(hub);
+		const later = await subscribe(hub, { preview: true });
+		pending.resolve(null);
+		await finished;
+		expect(sent.map((s) => s.url)).toEqual([`${origin}/${first.device}`]);
+		await finish(hub, "c2");
+		expect(sent.filter((s) => s.url.endsWith(later.device))).toHaveLength(1);
+	});
+
 	test("a revoked device is sent nothing", async () => {
 		const hub = await open();
 		const a = await subscribe(hub);

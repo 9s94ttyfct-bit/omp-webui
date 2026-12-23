@@ -220,7 +220,8 @@ for await (const chunk of Bun.stdin.stream()) {
   }
 }
 if (options.slowClose) await Bun.sleep(options.slowClose);
-if (options.ignoreClose) await Promise.withResolvers().promise;
+// A pending promise alone does not keep Bun's event loop alive after EOF.
+if (options.ignoreClose) await Bun.sleep(600_000);
 tool?.kill();
 `;
 	const bin = writeBunProgram(dir, "omp", script);

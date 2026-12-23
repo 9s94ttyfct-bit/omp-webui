@@ -101,10 +101,16 @@ test.describe("at 1400 px", () => {
 			const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId as string });
 			return listeners.filter((l) => l.type === "pointercancel").length;
 		};
-		// Each page once first: what the pages themselves listen to is there before counting.
-		await page.getByTestId("nav-usage").click();
+		// Hold the first press until the lazy drag controller installs its one persistent listener.
+		// A quick click may end before the chunk loads, leaving that installation until a later click.
+		const initial = await cancels();
+		await page.getByTestId("nav-usage").hover();
+		await page.mouse.down();
+		await expect.poll(cancels).toBe(initial + 2);
+		await page.mouse.up();
 		await page.getByTestId("nav-plugins").click();
 		const before = await cancels();
+		expect(before).toBe(initial + 1);
 		for (let i = 0; i < 5; i++) {
 			await page.getByTestId("nav-usage").click();
 			await page.getByTestId("nav-plugins").click();

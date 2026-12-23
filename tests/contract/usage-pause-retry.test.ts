@@ -27,7 +27,7 @@ test("a user's action on a paused conversation whose retry wait is over does not
 	await api("/api/usage-reset-wait", { enabled: true });
 	const chat = await conversation();
 	try {
-		fixture.backend.limitUntil = Date.now() + 4000;
+		fixture.backend.refuseNextTurn(4000);
 		const started = chat.next("auto_retry_start");
 		await chat.prompt("pause me, then ask");
 		await started;
@@ -73,15 +73,21 @@ test("closing a paused conversation whose retry wait is over does not start the 
 	const closed = await conversation();
 	const ended = await conversation();
 	try {
-		fixture.backend.limitUntil = Date.now() + 4000;
-		const waits = [closed.next("auto_retry_start"), ended.next("auto_retry_start")];
-		await Promise.all([closed.prompt("close me while paused"), ended.prompt("end me while paused")]);
-		await Promise.all(waits);
-		const pids = [(await closed.listing())?.pid as number, (await ended.listing())?.pid as number];
-		await request(closed.ws, { t: "pause", liveId: closed.liveId });
-		await request(ended.ws, { t: "pause", liveId: ended.liveId });
+		const pids: number[] = [];
+		let due = 0;
+		for (const chat of [closed, ended]) {
+			fixture.backend.refuseNextTurn(4000);
+			const started = chat.next("auto_retry_start");
+			await chat.prompt("stop me while paused");
+			await started;
+			await request(chat.ws, { t: "pause", liveId: chat.liveId });
+			const info = await chat.listing();
+			if (!info?.pid || !info.retry) throw new Error("Expected a paused retry");
+			pids.push(info.pid);
+			due = Math.max(due, info.retry.startedAt + info.retry.delayMs);
+		}
 		expect(pids.every(stopped)).toBe(true);
-		await pollUntil(() => Date.now() > fixture.backend.limitUntil + 500, "the wait to be over");
+		await pollUntil(() => Date.now() > due + 500, "the wait to be over");
 		const requestsBefore = turnChats(fixture.backend).length + turnRefusals(fixture.backend);
 
 		await request(closed.ws, { t: "close", liveId: closed.liveId });

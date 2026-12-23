@@ -6,6 +6,7 @@ import type { LiveAttached, SessionEntry } from "../../shared/protocol.ts";
 import { socket } from "../../web/src/lib/ws.ts";
 import { openLive, useApp } from "../../web/src/store/app.ts";
 import type { RpcState } from "../../web/src/store/live.ts";
+import { has } from "../support/needs.ts";
 import { mountedCall, ompAtLeast, runsToolCommands, savesPlanModeContext } from "../support/omp-version.ts";
 import { type PageStore, pageStore, viewLive } from "../support/page-store.ts";
 import { pollUntil } from "../support/poll.ts";
@@ -146,9 +147,11 @@ test.skipIf(!ompAtLeast("19.8.4"))(
 			await pollUntil(() => planMode() === false, "the page to show that plan mode is off", 5_000);
 			expect(await reportedPlanMode()).toBe(false);
 
-			await request(ws, { t: "pause", liveId });
-			const attached = await request<LiveAttached>(other, { t: "attach", liveId });
-			expect(attached.state?.planModeEnabled).toBe(false);
+			if (has.pauseResume) {
+				await request(ws, { t: "pause", liveId });
+				const attached = await request<LiveAttached>(other, { t: "attach", liveId });
+				expect(attached.state?.planModeEnabled).toBe(false);
+			}
 			expect(modelRequests).toBe(0);
 		} finally {
 			other.close();
