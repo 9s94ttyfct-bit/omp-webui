@@ -1,8 +1,9 @@
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { expect, test } from "./fixtures.ts";
 
-/** A server restart kills its omp processes; chats must recover on the next send (real omp + Claude Haiku 5.5). */
+/** A server restart kills its omp processes; chats must recover on the next send (real omp). */
 
 let s: TestServer;
 test.beforeAll(async () => {
@@ -27,9 +28,9 @@ test("after a server restart a new chat starts a fresh omp and sends (no model c
 });
 
 test("after a server restart the open chat resumes on the next send", async ({ page }) => {
-	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 	await page.goto(newChatIn(s.work, `${s.url}/?token=${s.accessToken}`));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 
 	const composer = page.getByTestId("composer");
 	await composer.fill("Reply with exactly the word ALPHA and nothing else.");

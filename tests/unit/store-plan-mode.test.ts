@@ -2,15 +2,13 @@ import "./browser-globals.ts";
 import { afterAll, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { LiveInfo, SessionEntry } from "../../shared/protocol.ts";
 import { socket } from "../../web/src/lib/ws.ts";
-import { noteSavedEntries, refreshEntries, useApp } from "../../web/src/store/app.ts";
-import { initialLive, leaveSession } from "../../web/src/store/live.ts";
+import { noteSavedEntries, refreshEntries, refreshState, useApp } from "../../web/src/store/app.ts";
+import { initialLive, leaveSession, type RpcState } from "../../web/src/store/live.ts";
 import { installGlobals, restoreGlobals } from "./browser-globals.ts";
 
 /**
- * Read-only plan mode as the page knows it. omp 18.12 tells RPC clients nothing of it: `get_state` has no field for it and
- * there is no command to enter or leave it. A process started with `--plan-yolo` is in it from the start, and leaves it
- * when the model's plan is approved, which omp records as a hidden `plan-yolo-handoff` entry (see the contract test
- * tests/contract/plan-mode.test.ts, which pins that against the installed omp).
+ * Newer omp reports plan mode. Otherwise a process started with `--plan-yolo` is in it from the start and leaves it
+ * when omp records approval as a hidden `plan-yolo-handoff` entry (see the real-omp contract tests).
  */
 
 beforeAll(installGlobals);
@@ -49,13 +47,23 @@ const user = (id: string, parentId: string | null): SessionEntry => ({
 });
 
 let omp: SessionEntry[];
+let state: RpcState;
 let rpc: Mock<typeof socket.rpc>;
 
 beforeEach(() => {
 	rpc?.mockRestore();
 	omp = [];
-	// omp's side of `get_entries`: what it holds, from `since` on.
+	state = {
+		isStreaming: false,
+		isCompacting: false,
+		steeringMode: "all",
+		followUpMode: "all",
+		interruptMode: "immediate",
+		messageCount: 0,
+		queuedMessageCount: 0,
+	};
 	rpc = spyOn(socket, "rpc").mockImplementation((async (_liveId: string, command: Record<string, unknown>) => {
+		if (command.type === "get_state") return state;
 		const from = command.since ? omp.findIndex((e) => e.id === command.since) + 1 : 0;
 		return { entries: omp.slice(from), leafId: omp.at(-1)?.id ?? null };
 	}) as typeof socket.rpc);
@@ -72,6 +80,19 @@ test("a process started with --plan-yolo is in plan mode from the start, before 
 test("a process started without --plan-yolo is not, whatever else it was started with", () => {
 	start(["--model=anthropic/claude-haiku-5-5", "--thinking=high"]);
 	expect(planMode()).toBe(false);
+});
+
+test("an authoritative off overrides the startup flag, and re-entering plan mode takes precedence over an old handoff", async () => {
+	start(["--plan-yolo"]);
+	state.planModeEnabled = false;
+	await refreshState("L1");
+	expect(planMode()).toBe(false);
+
+	omp = [custom("a", null, "plan-yolo-handoff")];
+	state = { ...state, planModeEnabled: true };
+	await refreshState("L1");
+	await refreshEntries("L1", true);
+	expect(planMode()).toBe(true);
 });
 
 test("it lasts through the turns of the plan, and ends with the hidden handoff entry", async () => {

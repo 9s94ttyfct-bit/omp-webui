@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { FIXTURE_BUCKET, FIXTURE_CWD, writeSimpleSession } from "../support/fixtures.ts";
+import { liveModel } from "../support/live-model.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
@@ -100,7 +101,7 @@ test("Edit on a chat opened from the sidebar switches to the branch and sends th
 test("editing a prompt of a chat opened from the sidebar switches to the branch and shows the edit and its reply", async ({
 	page,
 }) => {
-	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 	const source = writeSimpleSession(agentDir, 0x64, "Edit source");
 	created.push(source, writeSimpleSession(agentDir, 0x65, "Edit elsewhere"));
 	await openWithRunningProcess(page, "Edit source", "Edit elsewhere");
@@ -159,9 +160,9 @@ function imageSession(n: number, text: string): string {
 			message: {
 				role: "assistant",
 				content: [{ type: "text", text: "A single dot." }],
-				api: "anthropic-messages",
-				provider: "anthropic",
-				model: "claude-haiku-5-5",
+				api: liveModel.api,
+				provider: liveModel.provider,
+				model: liveModel.id,
 				usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { total: 0 } },
 				stopReason: "stop",
 				timestamp: Date.parse(at(2)) + 500,

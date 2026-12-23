@@ -13,6 +13,7 @@ import {
 	parseTools,
 	withDisabled,
 } from "../../server/omp/loaded.ts";
+import { contextRefreshCommand, reloadPlugins } from "../../server/omp/toggles.ts";
 import { isFailure, type LoadedMcpServer, type LoadedTools } from "../../shared/loaded.ts";
 
 /**
@@ -195,6 +196,36 @@ test("a command the catalog lacks is never sent: omp would hand the line to the 
 		["bash", "active"],
 	]);
 	expect((data.tools as LoadedTools).servers).toEqual([]);
+});
+
+test("plugin reload uses the advertised cache-preserving form", async () => {
+	const { proc, asked } = fakeProcess({
+		catalog: [{ name: "reload", source: "builtin", aliases: ["refresh"], subcommands: [{ name: "keep" }] }],
+		printed: { "/reload keep": "Reloaded; the model will see changes at its next context refresh." },
+	});
+	expect(await reloadPlugins(proc, true, false)).toBe("held");
+	expect(asked).toEqual(["/reload keep"]);
+});
+
+test("plugin reload does not break the prompt cache when only bare /reload is available", async () => {
+	const { proc, asked } = fakeProcess({
+		catalog: [{ name: "reload", source: "builtin", aliases: ["refresh"], subcommands: [{ name: "tree" }] }],
+	});
+	expect(await reloadPlugins(proc, true, true)).toBe("restart");
+	expect(asked).toEqual([]);
+});
+
+test("a file prompt or extension command cannot stand in for an omp refresh or plugin reload", async () => {
+	const { proc, asked } = fakeProcess({
+		catalog: [
+			{ name: "reload", source: "extension", subcommands: [{ name: "keep" }] },
+			{ name: "notes", source: "file", aliases: ["refresh"] },
+			{ name: "reload-plugins", source: "file" },
+		],
+	});
+	expect(await contextRefreshCommand(proc)).toBeNull();
+	expect(await reloadPlugins(proc, true, false)).toBe("restart");
+	expect(asked).toEqual([]);
 });
 
 test("a command omp answered as a prompt, or could not run, leaves the other sections whole", async () => {

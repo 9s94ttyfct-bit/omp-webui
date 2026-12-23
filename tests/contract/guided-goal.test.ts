@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { goalObjective, hostResult, proposeGoalTool } from "../../shared/guided-goal.ts";
 import type { LiveInfo } from "../../shared/protocol.ts";
 import { type Frame, messageWhere, watchFrames } from "../support/frames.ts";
+import { modelRef } from "../support/live-model.ts";
 import { canCallModel } from "../support/omp-env.ts";
 import { rejectionOf } from "../support/rejection.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
@@ -24,7 +25,7 @@ afterAll(async () => {
 type RpcState = { dumpTools?: { name: string; description?: string; parameters?: unknown }[]; goal?: unknown };
 
 /** The one model any test of this file calls (the two with a model below); the others never send a prompt. */
-const MODEL = "anthropic/claude-haiku-5-5";
+const MODEL = modelRef;
 
 async function openLive(ws: WebSocket, approvalMode: "yolo" | "always-ask" = "yolo"): Promise<LiveInfo> {
 	return request<LiveInfo>(ws, {
@@ -105,7 +106,7 @@ test("a confirmed proposal becomes a goal: the objective with its criteria, a bu
 	ws.close();
 }, 60_000);
 
-// ------------------------------------------------------------------ with a model (Claude Haiku 5.5)
+// ------------------------------------------------------------------ with a model
 
 /** The model proposes at once instead of interviewing, so the test spends one short turn. */
 const FORCED =

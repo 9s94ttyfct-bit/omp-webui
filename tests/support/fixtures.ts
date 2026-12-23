@@ -1,5 +1,6 @@
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { liveModel, modelRef } from "./live-model.ts";
 
 /**
  * Deterministic session files in omp's documented JSONL format (omp docs:
@@ -82,9 +83,9 @@ const assistant = (id: string, parentId: string, min: number | string, content: 
 	message: {
 		role: "assistant",
 		content,
-		api: "anthropic-messages",
-		provider: "anthropic",
-		model: "claude-haiku-5-5",
+		api: liveModel.api,
+		provider: liveModel.provider,
+		model: liveModel.id,
 		usage: usage(u),
 		stopReason: "stop",
 		timestamp: Date.parse(ts(min)) + 500,
@@ -160,7 +161,7 @@ export function seedFixtures(agentDir: string): SeededFixtures {
 	const gamma = join(bucket, FIXTURE_FILES.gamma);
 
 	const prefix = [
-		{ type: "model_change", id: "f0000001", parentId: null, timestamp: ts(0), model: "anthropic/claude-haiku-5-5" },
+		{ type: "model_change", id: "f0000001", parentId: null, timestamp: ts(0), model: modelRef },
 		user("f0000002", "f0000001", 1, "Explain the zebra protocol"),
 		assistant("f0000003", "f0000002", 2, [{ type: "text", text: FIXTURE.alphaReply }], USAGE_A1),
 	];

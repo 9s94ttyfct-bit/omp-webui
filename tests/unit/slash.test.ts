@@ -51,6 +51,12 @@ test("text that only starts with a slash is not a command", () => {
 	}
 });
 
+test("/plan is only held back if omp has not advertised it", () => {
+	expect(unknownSlash("/plan off", [])).toBe("plan");
+	expect(unknownSlash("/plan off", catalog)).toBe("plan");
+	expect(unknownSlash("/plan off", [...catalog, cmd("plan")])).toBeNull();
+});
+
 test("without a catalog only the names that are terminal-only are held back", () => {
 	expect(unknownSlash("/clear", [])).toBe("clear");
 	expect(unknownSlash("/new", [])).toBe("new");

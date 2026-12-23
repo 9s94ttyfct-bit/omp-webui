@@ -13,7 +13,7 @@ import { startTestServer, type TestServer } from "../support/server.ts";
 import { connect, request } from "../support/ws.ts";
 
 /**
- * The AI help for remote access with the real omp and a real model (Claude Haiku 5.5, a few short turns): the agent of a
+ * The AI help for remote access with the real omp and a real model (a few short turns): the agent of a
  * conversation started with "Set up with AI" finds the tools, reads the status without being asked to allow it, is asked
  * before it saves anything, and the conversation's own file (the transcript, which pages show and the migration exports)
  * never holds the access token of the app, however the call went.

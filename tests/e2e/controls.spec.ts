@@ -1,17 +1,18 @@
 import { unfoldAdvanced } from "../support/controls.ts";
 import { appReady } from "../support/live.ts";
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { panelTab } from "../support/panel.ts";
 import { expect, test } from "./fixtures.ts";
 
-/** Per-session runtime controls and /btw side questions (real omp + Claude Haiku 5.5). */
+/** Per-session runtime controls and /btw side questions (real omp). */
 
 test.describe.configure({ mode: "serial" });
-test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 test("session settings apply to omp and compaction reports omp's outcome", async ({ page }) => {
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 	await page.getByTestId("composer").fill("Name three primary colors, comma separated.");
 	await page.getByTestId("send").click();
 	await expect(page.getByTestId("msg-assistant").last()).toContainText(/red/i, { timeout: 90_000 });

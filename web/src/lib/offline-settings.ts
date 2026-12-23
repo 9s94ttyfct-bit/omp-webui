@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { inShell } from "./shell-notify.ts";
+import { inRemoteShell, inShell } from "./shell-notify.ts";
 
 /**
  * Whether this device keeps conversations for offline reading (Settings › Offline cache): the sidebar's list and the ends of
@@ -48,7 +48,7 @@ export function isStandalone(): boolean {
 
 /** Whether this device keeps conversations for offline reading: the person's choice, else the window's default. */
 export function offlineCacheEnabled(): boolean {
-	if (inShell()) return false;
+	if (inShell() || inRemoteShell()) return false;
 	const raw = pageStorage()?.getItem(OFFLINE_CACHE_KEY);
 	if (raw === "on") return true;
 	if (raw === "off") return false;
@@ -57,7 +57,7 @@ export function offlineCacheEnabled(): boolean {
 
 /** The installed app's default, written down at its start: a tab that shares its storage then says what is kept. */
 export function settleOfflineCacheDefault(): void {
-	if (inShell() || !isStandalone()) return;
+	if (inShell() || inRemoteShell() || !isStandalone()) return;
 	const store = pageStorage();
 	try {
 		if (store && store.getItem(OFFLINE_CACHE_KEY) === null) store.setItem(OFFLINE_CACHE_KEY, "on");
@@ -71,7 +71,7 @@ export function settleOfflineCacheDefault(): void {
  * worker to keep nothing more; on tells it to keep the app's page and code from now on.
  */
 export function setOfflineCacheEnabled(on: boolean): void {
-	if (inShell()) return;
+	if (inShell() || inRemoteShell()) return;
 	try {
 		pageStorage()?.setItem(OFFLINE_CACHE_KEY, on ? "on" : "off");
 	} catch {

@@ -184,6 +184,13 @@ function readCatalog(data: unknown): Catalog {
 	return catalog;
 }
 
+/** Whether a catalog entry can be invoked with this name, including its aliases. */
+export function commandHasName(command: unknown, name: string): command is Record<string, unknown> {
+	return (
+		isRecord(command) && (command.name === name || (Array.isArray(command.aliases) && command.aliases.includes(name)))
+	);
+}
+
 /** Whether omp lists `name` (and, with `sub`, that subcommand of it): only then is the line a command and not a prompt. */
 export function hasCommand(commands: unknown, name: string, sub?: string): boolean {
 	if (!Array.isArray(commands)) return false;

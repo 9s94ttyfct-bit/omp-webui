@@ -34,6 +34,8 @@ export function reloadOnce({
 	reload = () => location.reload(),
 	flush = flushDrafts,
 }: ReloadDeps = {}): boolean {
+	// A missing connection is not a missing build. Reloading now loses the in-memory conversations.
+	if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
 	try {
 		const last = storage.getItem(STORAGE_KEY);
 		if (last !== null && now - Number(last) < RELOAD_WINDOW_MS) return false;

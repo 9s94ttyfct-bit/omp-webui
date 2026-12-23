@@ -1,9 +1,10 @@
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, test } from "./fixtures.ts";
 
-/** Word-prediction ghost text from omp's `predict_word` (real omp; session model Claude Haiku 5.5). */
+/** Word-prediction ghost text from omp's `predict_word` (real omp). */
 
-test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 test("ghost text from predict_word: Tab accepts, typing elsewhere rejects, feedback both ways", async ({ page }) => {
 	const feedback: { suggestion: string; accepted: boolean }[] = [];
@@ -16,7 +17,7 @@ test("ghost text from predict_word: Tab accepts, typing elsewhere rejects, feedb
 		}),
 	);
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 
 	const composer = page.getByTestId("composer");
 	const ghost = page.getByTestId("ghost");

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import type { LiveInfo } from "../../shared/protocol.ts";
 import { messageWhere, watchFrames } from "../support/frames.ts";
+import { modelRef } from "../support/live-model.ts";
 import { canCallModel } from "../support/omp-env.ts";
 import { rejectionOf } from "../support/rejection.ts";
 import { proxiedClient } from "../support/remote-client.ts";
@@ -22,7 +23,7 @@ afterAll(async () => {
 	await s?.stop();
 });
 
-const MODEL = "anthropic/claude-haiku-5-5";
+const MODEL = modelRef;
 
 const api = (path: string, init: RequestInit = {}) =>
 	fetch(`${s.url}${path}`, {
@@ -173,7 +174,7 @@ test("a page that holds only the token may read the default, not change it (#228
 	expect(await (await api("/api/approval")).json()).toEqual({ mode: null, omp: "yolo" });
 });
 
-// ------------------------------------------------------------------ with a model (Claude Haiku 5.5)
+// ------------------------------------------------------------------ with a model
 
 test.if(canCallModel())(
 	"a running omp applies the changed mode to its next tool call, and asks again when switched back",

@@ -10,10 +10,12 @@ import { PREF } from "@shared/prefs.ts";
 import { ArrowUpCircle, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { type MessageKey, useT } from "../../i18n/index.ts";
+import { ownerPage } from "../../lib/api.ts";
 import { fmtRelative, fmtTime, shortPath } from "../../lib/format.ts";
 import type { JobRequest } from "../../lib/plugins-api.ts";
 import { pluginsApi } from "../../lib/plugins-api.ts";
 import { onPrefsChanged, setPref } from "../../lib/prefs.ts";
+import { useApp } from "../../store/app.ts";
 import { Switch } from "../Switch.tsx";
 import { Badge, Button, cx, Spinner, WithCode } from "../ui.tsx";
 import { Confirm, SCOPE_KEY, Section } from "./parts.tsx";
@@ -176,6 +178,7 @@ export function UpdatesSection({
 }) {
 	const t = useT();
 	const ids = useId();
+	const autoEditable = useApp((s) => ownerPage(s.meta));
 	const [auto, setAuto] = useState(() => localStorage.getItem(PREF.extensionsAutoUpdate) === "on");
 	useEffect(
 		() =>
@@ -259,6 +262,8 @@ export function UpdatesSection({
 				<Switch
 					checked={auto}
 					label={t("plugins.updatesAuto")}
+					disabled={!autoEditable}
+					title={autoEditable ? undefined : t("plugins.updatesAutoOwner")}
 					onCheckedChange={(on) => {
 						setAuto(on);
 						setPref(PREF.extensionsAutoUpdate, on ? "on" : "off");

@@ -42,7 +42,7 @@ The page has six tabs (Overview, Plugins, Skills, Marketplaces, Discover, MCP se
 
 **Progress**: an install, upgrade, uninstall, Fix, every marketplace change and every skill install or uninstall run as a job on the server; the page shows the command, what omp prints as it goes, and omp's own error text when it fails. A switch, features, settings and adding an MCP server answer at once. One change runs at a time (also in turn with the Loaded dialog's switches); while one runs the page's controls wait, and a page opened meanwhile follows it.
 
-**Open conversations**: after a change a conversation loads (anything but a marketplace's catalog), every running Full conversation is told to `/reload-plugins`, and the page lists which reloaded, which need a restart (their omp has no `/reload-plugins`, or it did not answer in 20 s: Restart in the conversation's panel) and which are paused (they see it after Resume and a restart). Light conversations load no plugins and are left alone.
+**Open conversations**: after a change a conversation loads (anything but a marketplace's catalog), every running Full conversation is asked to run `/reload keep` (formerly `/reload-plugins`), and the page lists which reloaded, which need a restart (reload is unavailable, or it did not answer in 20 s: Restart in the conversation's panel) and which are paused (they see it after Resume and a restart). Light conversations load no plugins and are left alone.
 
 ## Where it is
 

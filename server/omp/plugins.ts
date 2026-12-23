@@ -57,7 +57,7 @@ import {
 	type SkillSwitchDeps,
 	switchSkills,
 } from "./skill-switches.ts";
-import { holdsChanges, reloadPlugins, serialized, validPlugin, validSkill } from "./toggles.ts";
+import { reloadPlugins, serialized, validPlugin, validSkill } from "./toggles.ts";
 
 /**
  * The Plugins page (`#/plugins`): omp's plugins, listed and changed with omp's own CLI (`omp plugin …`), never by editing
@@ -71,8 +71,8 @@ import { holdsChanges, reloadPlugins, serialized, validPlugin, validSkill } from
  *
  * A change that takes long (an install, an upgrade, a marketplace's catalog fetched with git) is a job: the request starts
  * it and answers at once, and the page reads what omp prints as it goes (`GET /api/plugins/jobs/<id>`). One change at a time,
- * in turn with the Loaded dialog's switches (`serialized`). After a change a running conversation loads, every running Full
- * conversation is told to `/reload-plugins`; which ones did, and which need a restart, is part of the answer.
+ * in turn with the Loaded dialog's switches (`serialized`). After a change, running Full conversations can reload their
+ * plugins without breaking the prompt cache; which did and which need a restart is part of the answer.
  */
 
 /** A listing or a quick change: omp answers in well under a second. */
@@ -385,6 +385,8 @@ export interface PluginsDeps {
 	/** A folder with no `.omp` of its own (this app's data folder): omp's global settings are read and written there. */
 	neutral: string;
 	pool: LivePool;
+	/** Owner pages and automatic updates may use the newer `/reload keep`; token-only pages may not. */
+	allowReload: boolean;
 	/** Why nothing may be changed now (an import writes the files omp runs on), or null. */
 	held: () => Error | null;
 	updates: UpdatesDeps;
@@ -548,10 +550,10 @@ export async function readPlugins(bin: string, cwd: string, home: string, agentD
 // ------------------------------------------------------------------ after a change
 
 /**
- * Every running Full conversation is told to reload its plugins (a Light one loads none). A paused one is frozen and is
- * left so: it sees the change once it is resumed and restarted, as one whose omp has no `/reload-plugins` does.
+ * Every running Full conversation that can reload its plugins is told to do so (a Light one loads none). A paused one
+ * is left frozen: it sees the change once it is resumed and restarted.
  */
-export async function reloadConversations(pool: LivePool): Promise<PluginReload[]> {
+async function reloadConversations(pool: LivePool, allowReload: boolean): Promise<PluginReload[]> {
 	const lives = pool
 		.list()
 		.filter((info) => !info.exited && info.mode !== "light")
@@ -561,14 +563,10 @@ export async function reloadConversations(pool: LivePool): Promise<PluginReload[
 		lives.map(async (live): Promise<PluginReload> => {
 			const base = { liveId: live.info.liveId, sessionFile: live.info.sessionFile ?? null };
 			if (live.info.pausedAt !== null) return { ...base, state: "paused" };
-			try {
-				const done = await withTimeout(reloadPlugins(live, false), RELOAD_MS, "reload-plugins");
-				if (!done) return { ...base, state: "restart" };
-			} catch {
-				return { ...base, state: "restart" };
-			}
-			const held = await withTimeout(holdsChanges(live), RELOAD_MS, "commands").catch(() => false);
-			return { ...base, state: held ? "held" : "reloaded" };
+			const state = await withTimeout(reloadPlugins(live, allowReload, false), RELOAD_MS, "reload plugins").catch(
+				() => "restart" as const,
+			);
+			return { ...base, state };
 		}),
 	);
 }
@@ -749,7 +747,8 @@ function startJob(
 			error = e instanceof Error ? e.message : String(e);
 		}
 		// Even after a step failed, what the others changed is loaded; the job ends once that is done.
-		if (plan.reload && failed.size < steps.length) job.reloads = await reloadConversations(deps.pool).catch(() => []);
+		if (plan.reload && failed.size < steps.length)
+			job.reloads = await reloadConversations(deps.pool, deps.allowReload).catch(() => []);
 		job.error = error;
 		if (error !== null && action === "skill-install" && asksToConfirmScripts(error)) job.confirm = "scripts";
 		job.endedAt = Date.now();
@@ -953,7 +952,7 @@ export function autoUpdates(deps: PluginsDeps): void {
 async function change(deps: PluginsDeps, args: string[], cwd: string): Promise<PluginReload[]> {
 	mayChange(deps);
 	await serialized(() => cli(deps.bin, args, cwd));
-	return reloadConversations(deps.pool);
+	return reloadConversations(deps.pool, deps.allowReload);
 }
 
 /**
@@ -1047,7 +1046,7 @@ async function route(req: Request, url: URL, deps: PluginsDeps): Promise<Respons
 			// automatic update on, what it finds is installed as an automatic check's would be.
 			void check(deps)
 				.then(() => {
-					if (!deps.updates.autoOn() || (lastCheck?.updates.length ?? 0) === 0) return;
+					if (!deps.allowReload || !deps.updates.autoOn() || (lastCheck?.updates.length ?? 0) === 0) return;
 					autoDeps ??= deps;
 					pendingInstall = true;
 					tryAutoInstall();

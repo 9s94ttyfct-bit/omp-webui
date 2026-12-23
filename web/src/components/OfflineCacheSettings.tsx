@@ -8,7 +8,7 @@ import {
 } from "../lib/offline-cache.ts";
 import { isStandalone, setOfflineCacheEnabled, useOfflineCacheEnabled } from "../lib/offline-settings.ts";
 import { useOfflineStrings } from "../lib/offline-strings.ts";
-import { inShell } from "../lib/shell-notify.ts";
+import { inRemoteShell, inShell } from "../lib/shell-notify.ts";
 import { clearSwCaches } from "../lib/sw-register.ts";
 import { Switch } from "./Switch.tsx";
 import { Button, CardHeader } from "./ui.tsx";
@@ -36,7 +36,7 @@ export function OfflineCacheSettings() {
 		};
 	}, [enabled]);
 
-	if (inShell() || !ready) return null;
+	if (inShell() || inRemoteShell() || !ready) return null;
 
 	const standalone = isStandalone();
 	const onToggle = (next: boolean) => {

@@ -1,4 +1,5 @@
 import { chromium } from "@playwright/test";
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { expect, type Page, test } from "./fixtures.ts";
@@ -12,7 +13,7 @@ import { expect, type Page, test } from "./fixtures.ts";
 let server: TestServer;
 
 test.describe("with a model", () => {
-	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 	test.beforeAll(async () => {
 		// The browser Playwright installed stands in for an installed Chrome for Testing.
@@ -44,7 +45,7 @@ test.describe("with a model", () => {
 
 	test("the agent's page is its conversation's, and no other conversation's", async ({ page }) => {
 		await page.goto(newChatIn(server.work, `${server.url}/?token=${server.accessToken}`));
-		await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+		await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 		await page
 			.getByTestId("composer")
 			.fill(

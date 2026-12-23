@@ -41,7 +41,10 @@ function run(source: string, env: Record<string, string> = {}) {
 	const file = join(dir, "case.ts");
 	writeFileSync(file, `import * as login from ${JSON.stringify(ENV_MODULE)};\n${source}`);
 	const clean = Object.fromEntries(
-		Object.entries(process.env).filter(([k]) => !["ANTHROPIC_OAUTH_TOKEN", "OMPW_E2E_OFFLINE"].includes(k)),
+		Object.entries(process.env).filter(
+			([k]) =>
+				!["ANTHROPIC_OAUTH_TOKEN", "OPENAI_CODEX_OAUTH_TOKEN", "OMPW_E2E_OFFLINE", "OMPW_LIVE_MODEL"].includes(k),
+		),
 	);
 	const r = Bun.spawnSync([process.execPath, file], {
 		env: { ...clean, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, ...env },
@@ -66,6 +69,19 @@ test("omp is asked once however many servers' environments and checks follow", (
 	fakeOmp(`echo tok-1`);
 	const r = run(PROBE, { CASE_ROOT: dir });
 	expect(JSON.parse(r.out)).toEqual({ token: "tok-1", placeholder: null, can: true });
+	expect(calls()).toBe(1);
+});
+
+test("Luna uses the Codex login only, and a login-free server cannot inherit it", () => {
+	fakeOmp(`test "$2" = openai-codex && echo codex-test-login`);
+	const r = run(
+		`const env = await login.isolatedEnv(process.env.CASE_ROOT);
+		login.exportModelLogin();
+		const none = await login.isolatedEnv(process.env.CASE_ROOT, { login: false });
+		console.log(JSON.stringify([env.OPENAI_CODEX_OAUTH_TOKEN, env.ANTHROPIC_OAUTH_TOKEN, none.OPENAI_CODEX_OAUTH_TOKEN]));`,
+		{ CASE_ROOT: dir, OMPW_LIVE_MODEL: "openai-codex/gpt-6-luna", ANTHROPIC_OAUTH_TOKEN: "other" },
+	);
+	expect(JSON.parse(r.out)).toEqual(["codex-test-login", "", ""]);
 	expect(calls()).toBe(1);
 });
 

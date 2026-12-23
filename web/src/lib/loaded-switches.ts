@@ -49,10 +49,14 @@ export function useLoadedSwitches(
 	const toast = useApp((s) => s.toast);
 	const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
 	const { liveId, file } = target;
-	/** omp holds the change for its model until its next context refresh: say so, with the button that applies it now. */
+	/** omp holds the change for its model until its next context refresh; offer Apply now where the page can use it. */
 	const held = useCallback(
-		(name: string) => {
+		(name: string, canApply = true) => {
 			if (!liveId) return;
+			if (!canApply) {
+				toast("info", t("loaded.changeHeldOnly", { name }));
+				return;
+			}
 			toast("info", t("loaded.changeHeld", { name }), {
 				label: t("loaded.applyNow"),
 				run: () =>
@@ -87,7 +91,7 @@ export function useLoadedSwitches(
 				try {
 					const done = await controls.setSkill({ live: liveId, file }, name, enabled);
 					if (done.overridden) toast("warning", t("loaded.skillOverridden", { name, by: done.overridden }));
-					else if (done.held) held(name);
+					else if (done.held) held(name, done.canApply);
 				} catch (e) {
 					toast("error", t("loaded.skillFailed", { name, error: (e as Error).message }));
 				}

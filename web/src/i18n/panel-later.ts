@@ -177,6 +177,8 @@ export const en = {
 	controlsImmediately: "Immediately",
 	controlsWait: "Wait",
 	controlsFastMode: "Fast mode",
+	controlsFastAlways: "This model always runs in Fast mode, regardless of the setting.",
+	controlsFastUnavailable: "Fast mode cannot be enabled for this model.",
 	controlsCacheWarming: "Prompt-cache warming",
 	controlsStreaming: "Streaming",
 	controlsIdle: "Idle",

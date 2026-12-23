@@ -301,6 +301,7 @@ describe("the automatic update", () => {
 			agentDir: join(home, ".omp", "agent"),
 			neutral: root,
 			pool: { list: () => [], get: () => undefined } as unknown as import("../../server/live.ts").LivePool,
+			allowReload: true,
 			held: () => importing,
 			updates: {
 				autoOn: () => on,

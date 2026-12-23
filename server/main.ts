@@ -108,11 +108,12 @@ import { liveGuidanceOf } from "./omp/guidance/hooks.ts";
 import { GuidanceService } from "./omp/guidance/service.ts";
 import { GuidanceStoreError } from "./omp/guidance/store.ts";
 import { OmpLifecycle } from "./omp/lifecycle.ts";
-import { collectLoaded } from "./omp/loaded.ts";
+import { collectLoaded, commandHasName } from "./omp/loaded.ts";
 import { importLoginEnv } from "./omp/login-env.ts";
 import { handleModelConfig } from "./omp/model-config.ts";
 import { availableModels } from "./omp/models.ts";
 import { autoResumeIn, writeOverlay } from "./omp/overlay.ts";
+import type { PluginsDeps } from "./omp/plugins.ts";
 import { QuotaFloorService } from "./omp/quota-floor/service.ts";
 import { FloorError } from "./omp/quota-floor/store.ts";
 import { RestartCoordinator } from "./omp/restart/coordinator.ts";
@@ -286,6 +287,7 @@ const TOKEN_PAGE_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | null> = new
 	["unpin", null],
 	["force", null],
 	["forget-approvals", null],
+	// Legacy canonical commands only. Aliases of the newer `/reload` are owner-only.
 	["reload-plugins", null],
 	["refresh", null],
 	["mcp", new Set(["list", "resources", "prompts", "notifications", "help"])],
@@ -301,12 +303,13 @@ function slashLine(text: string): { name: string; sub: string } | null {
 }
 
 const EXPORT_REFUSED = "Only a page on this computer, or one signed in through Cloudflare Access, may export this way";
+const RELOAD_REFUSED = "Only a page on this computer, or one signed in through Cloudflare Access, may use /reload";
 
 /**
  * Why a message of a page that is not the person's own may not go to the conversation's omp, or null when it may: the
- * slash commands omp runs itself. `/export` writes wherever it is told, as `export_html` does, and is refused to such a page
- * always; the rest only while shells are off for it (`TOKEN_PAGE_COMMANDS`). What a name is comes from omp's own list
- * (aliases too); a line whose name omp does not list goes to the model as a message, and is let through.
+ * slash commands omp runs itself. `/export` can write anywhere, and the newer `/reload` can change context sources,
+ * including in subagents. Both are owner-only, aliases included, even with shells on. Other commands follow
+ * `TOKEN_PAGE_COMMANDS` while shells are off. A name absent from omp's list is a message for the model instead.
  */
 async function tokenPageCommandRefusal(
 	live: Live,
@@ -315,19 +318,26 @@ async function tokenPageCommandRefusal(
 	if (typeof command.message !== "string") return null;
 	const line = slashLine(command.message);
 	if (!line) return null;
-	if (line.name === "export") return EXPORT_REFUSED;
-	if (remoteAuth.remoteShell()) return null;
+	const name = line.name.toLowerCase();
+	if (name === "export") return EXPORT_REFUSED;
+	if (name === "reload") return RELOAD_REFUSED;
+	const shell = remoteAuth.remoteShell();
 	const refused = `${REMOTE_SHELL_OFF}: /${line.name}`;
 	const catalog = await live.rpc({ type: "get_available_commands" }, { user: true }).catch(() => null);
 	const list = catalog?.success && isRecord(catalog.data) ? catalog.data.commands : null;
-	if (!Array.isArray(list)) return refused;
-	const entry = list.find(
-		(c) => isRecord(c) && (c.name === line.name || (Array.isArray(c.aliases) && c.aliases.includes(line.name))),
-	);
-	if (!isRecord(entry)) return null;
-	if (entry.source === "skill" || entry.source === "file") return null;
+	if (!Array.isArray(list)) return shell ? `Could not verify /${line.name} in omp's command list` : refused;
+	let entry: Record<string, unknown> | undefined;
+	for (const c of list) {
+		const matches = commandHasName(c, line.name);
+		if (!matches && (name === line.name || !commandHasName(c, name))) continue;
+		if (c.source === "builtin") {
+			if (c.name === "reload") return RELOAD_REFUSED;
+			if (c.name === "export") return EXPORT_REFUSED;
+		}
+		if (matches) entry ??= c;
+	}
+	if (shell || !entry || entry.source === "skill" || entry.source === "file") return null;
 	if (entry.source !== "builtin" || typeof entry.name !== "string") return refused;
-	if (entry.name === "export") return EXPORT_REFUSED;
 	if (!TOKEN_PAGE_COMMANDS.has(entry.name)) return refused;
 	const subs = TOKEN_PAGE_COMMANDS.get(entry.name);
 	return !subs || line.sub === "" || subs.has(line.sub) ? null : `${refused} ${line.sub}`;
@@ -1035,7 +1045,7 @@ function appUpdater(): Promise<AppUpdater> {
 }
 
 /** What the Plugins page and the automatic update of plugins and skills read from the rest of the server. */
-async function pluginsDeps(): Promise<import("./omp/plugins.ts").PluginsDeps> {
+async function pluginsDeps(allowReload: boolean): Promise<PluginsDeps> {
 	const { registryLatest } = await import("./omp/plugin-updates.ts");
 	const home = homedir();
 	return {
@@ -1044,6 +1054,7 @@ async function pluginsDeps(): Promise<import("./omp/plugins.ts").PluginsDeps> {
 		agentDir: cfg.agentDir,
 		neutral: cfg.dataDir,
 		pool,
+		allowReload,
 		held: () => (importWriting ? heldByImport() : null),
 		updates: {
 			autoOn: () => uiPrefs.snapshot().values[PREF.extensionsAutoUpdate] === "on",
@@ -1070,7 +1081,7 @@ async function startExtensionUpdates(): Promise<void> {
 	extensionUpdatesLoaded = true;
 	try {
 		const { autoUpdates } = await import("./omp/plugins.ts");
-		autoUpdates(await pluginsDeps());
+		autoUpdates(await pluginsDeps(true));
 	} catch (e) {
 		console.warn(`omp-webui: plugin updates: ${(e as Error).message}`);
 	}
@@ -2255,6 +2266,9 @@ async function api(req: Request, url: URL, peer: string | undefined): Promise<Re
 					!fromOwner(req)
 				)
 					return fail(UPDATE_NOT_HERE, 403);
+				// Automatic extension updates can reload running conversations, which a token-only page cannot trigger.
+				if (isRecord(body?.changes) && Object.hasOwn(body.changes, PREF.extensionsAutoUpdate) && !fromOwner(req))
+					return fail("Automatic extension updates are changed from your own page", 403);
 				// How the app looks and is laid out belongs to the device (`DEVICE_PREF_KEYS`, while `perDevice`): what a page that
 				// is not on this computer says of it stays on that page, and is dropped here rather than refused, so that the rest
 				// of its change still goes through.
@@ -3040,17 +3054,19 @@ async function api(req: Request, url: URL, peer: string | undefined): Promise<Re
 		// installs code omp runs (a plugin's extensions, a skill, a marketplace, an MCP server's command in the user's
 		// `mcp.json`): a page that is not the person's own is refused it while it may open no shell, as a terminal is (#209).
 		// Nothing changes while an import writes.
-		if (req.method !== "GET" && !fromOwner(req) && !remoteAuth.remoteShell()) return fail(REMOTE_SHELL_OFF, 403);
+		const owner = fromOwner(req);
+		if (req.method !== "GET" && !owner && !remoteAuth.remoteShell()) return fail(REMOTE_SHELL_OFF, 403);
 		const { handlePlugins } = await import("./omp/plugins.ts");
-		return handlePlugins(req, url, await pluginsDeps());
+		return handlePlugins(req, url, await pluginsDeps(owner));
 	}
 	if (p.startsWith("/api/controls/")) {
 		// A plugin or an MCP server turned on in a conversation runs its code there: refused as the Plugins page's writes are.
-		if ((p === "/api/controls/plugin" || p === "/api/controls/mcp") && !fromOwner(req) && !remoteAuth.remoteShell())
+		const owner = fromOwner(req);
+		if ((p === "/api/controls/plugin" || p === "/api/controls/mcp") && !owner && !remoteAuth.remoteShell())
 			return fail(REMOTE_SHELL_OFF, 403);
 		// Loaded on the first request: the toggles, the todo list and the session defaults are read when a panel opens (#585).
 		const { handleControls } = await import("./omp/controls.ts");
-		return handleControls(req, url, { cfg, pool, store });
+		return handleControls(req, url, { cfg, pool, store, reloadRefusal: owner ? null : RELOAD_REFUSED });
 	}
 	if (p.startsWith("/api/blob/")) {
 		const hash = p.slice("/api/blob/".length);

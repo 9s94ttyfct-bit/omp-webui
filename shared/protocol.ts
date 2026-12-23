@@ -336,9 +336,9 @@ export interface LiveInfo {
  * frozen: the page cannot ask, and a page that was not there when the conversation was paused has no frame to know them
  * by (see `Live.subagents`). Absent for one that runs, which the page asks itself.
  *
- * `state`: only for a paused conversation, what omp reported of the settings the session panel shows (`PanelState`) when
- * it was frozen, kept true to what a user's action changed meanwhile: a page that attaches cannot ask, and would show the
- * panel with no row chosen (see `Live.attached`). Absent for one that runs, which the page asks itself.
+ * `state`: only for a paused conversation, what omp reported of the session panel's settings and the header's plan mode
+ * (`PanelState`) when it was frozen, kept true to what a user's action changed meanwhile. Absent for a running process,
+ * which the page asks itself (see `Live.attached`).
  */
 export type LiveAttached = LiveInfo & { goal?: Goal; subagents?: unknown[]; state?: PanelState };
 

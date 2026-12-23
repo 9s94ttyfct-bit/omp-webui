@@ -27,6 +27,8 @@ const PERSIST_MS = 30_000;
 let pending: SessionsSnapshot | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistedAt = 0;
+/** Never start a download to cancel a prefetch, especially on the offline event. */
+let cancelPrefetch: (() => void) | undefined;
 /** The server refused this page (401): nothing more is kept for the rest of its life, whatever is still in the store. */
 let refused = false;
 
@@ -66,7 +68,10 @@ function persistSessions(snap: SessionsSnapshot): void {
 	pending = snap;
 	if (persistTimer === null)
 		persistTimer = setTimeout(writeSessions, Math.max(0, persistedAt + PERSIST_MS - Date.now()));
-	void import("./offline-prefetch.ts").then((m) => m.scheduleOfflinePrefetch(snap.sessions, snap.archived));
+	void import("./offline-prefetch.ts").then((m) => {
+		cancelPrefetch = m.cancelOfflinePrefetch;
+		if (!refused) m.scheduleOfflinePrefetch(snap.sessions, snap.archived);
+	});
 }
 
 /**
@@ -77,7 +82,7 @@ export function pwaClearAll(): void {
 	pending = null;
 	clearTimeout(persistTimer ?? undefined);
 	persistTimer = null;
-	void import("./offline-prefetch.ts").then((m) => m.cancelOfflinePrefetch());
+	cancelPrefetch?.();
 	void import("./offline-cache.ts").then((m) => m.clearOfflineCache());
 	void import("./sw-register.ts").then((m) => m.tellWorkerOfflineCache(false));
 }
@@ -102,7 +107,7 @@ function pwaBoot(getCursor: () => string | null): void {
 		window.addEventListener("online", () => useApp.setState({ online: true }));
 		window.addEventListener("offline", () => {
 			useApp.setState({ online: false });
-			void import("./offline-prefetch.ts").then((m) => m.cancelOfflinePrefetch());
+			cancelPrefetch?.();
 		});
 		window.addEventListener("ompw-unauthorized", refuse);
 		// A page that is put away may never come back (iOS ends it): what is waiting is written now.

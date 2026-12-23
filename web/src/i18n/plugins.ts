@@ -101,7 +101,7 @@ export const en = {
 	jobDismiss: "Dismiss",
 	jobOutput: "What omp printed",
 	reloaded: "Reloaded its plugins: {names}",
-	held: "Reloaded its plugins; its model is given them at its next context refresh (/refresh in the conversation does it now): {names}",
+	held: "Reloaded its plugins; its model is given them at its next context refresh: {names}",
 	restart: "Needs a restart to see it (Restart in its panel): {names}",
 	paused: "Paused, sees it after a resume and a restart: {names}",
 	conversation: "a new conversation",
@@ -148,6 +148,7 @@ export const en = {
 		"installed from git, a URL or a folder: its newer version is known only by reinstalling it (Upgrade in the Plugins tab).",
 	updatesErrors: "Could not be checked",
 	updatesAuto: "Update automatically",
+	updatesAutoOwner: "Only this computer or a page signed in through Cloudflare Access can change automatic updates.",
 	updatesAutoHint:
 		"Checks a minute after omp-webui starts and every 6 hours, and installs everything newer once no conversation is working, asking, paused or waiting.",
 	updatesAutoNext: "Next check {when}.",

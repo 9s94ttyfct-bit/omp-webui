@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
 import { type ChatTurn, writeChatSession } from "../support/chat-session.ts";
 import { appReady, ownSession, sessionRow } from "../support/live.ts";
 import { expect, type Page, test } from "./fixtures.ts";
@@ -16,6 +16,21 @@ const turns: ChatTurn[] = Array.from({ length: 80 }, (_, i) => ({
 }));
 
 const prompts = (page: Page) => page.getByTestId("msg-user");
+
+/** The native window onto another Mac has the viewing bridge, not the local app's notification bridge. */
+async function remoteWindow(page: Page) {
+	await page.addInitScript(() => {
+		Object.assign(window, { webkit: { messageHandlers: { ompwView: { postMessage: () => {} } } } });
+		// Even a browser profile that opted into offline storage must not turn this into a persistent cache.
+		localStorage.setItem("ompw.offlineCache", "on");
+	});
+}
+
+function tailOf(file: string) {
+	const canonical = realpathSync(file);
+	return (u: URL) =>
+		u.pathname === "/api/family" && u.searchParams.get("file") === canonical && u.searchParams.get("view") === "tail";
+}
 
 /** How far below the top of the transcript's view a message starts (negative: above it). */
 const offsetOf = (page: Page, entry: string): Promise<number> =>
@@ -72,6 +87,113 @@ test("Back reopens a conversation with the messages that were shown and the plac
 		rmSync(file, { force: true });
 	}
 });
+
+test("a remote Mac returns to the earlier page before the network answers, without prefetching or persisting it", async ({
+	page,
+}) => {
+	await remoteWindow(page);
+	const title = "Remote long history";
+	const file = writeChatSession(process.env.OMPW_E2E_AGENT_DIR as string, {
+		n: 0xd1,
+		title,
+		turns: Array.from({ length: 640 }, (_, i) => ({ prompt: `Page ${i}`, reply: `Answer ${i}` })),
+	});
+	ownSession(0xd2, "Remote elsewhere");
+	const tails = new Set<string>();
+	page.on("request", (r) => {
+		const u = new URL(r.url());
+		if (u.pathname === "/api/family" && u.searchParams.get("view") === "tail")
+			tails.add(u.searchParams.get("file") ?? "");
+	});
+	await page.goto("/");
+	await appReady(page);
+	await sessionRow(page, title).click();
+	await expect(page.locator('[data-entry-id="t639r"]')).toBeInViewport();
+	await page.getByTestId("show-first").click();
+	const first = page.locator('[data-entry-id="t0p"]');
+	await expect(first).toBeInViewport();
+	await expect(page.getByTestId("transcript")).toHaveAttribute("data-following", "false");
+	expect([...tails]).toEqual([realpathSync(file)]);
+	const top = await offsetOf(page, "t0p");
+	await sessionRow(page, "Remote elsewhere").click();
+	await expect(page.getByText("Remote elsewhere.", { exact: true })).toBeVisible();
+	const release = Promise.withResolvers<void>();
+	const matches = tailOf(file);
+	await page.route(matches, async (route) => {
+		await release.promise;
+		await route.continue();
+	});
+	const sync = page.waitForResponse((r) => matches(new URL(r.url())));
+	try {
+		await sessionRow(page, title).click();
+		await expect(first).toBeInViewport();
+		await expect(page.getByTestId("chat-loading")).toHaveCount(0);
+		await expect.poll(async () => Math.abs((await offsetOf(page, "t0p")) - top)).toBeLessThan(5);
+	} finally {
+		release.resolve();
+	}
+	await sync;
+	await expect(first).toBeInViewport();
+	expect(await page.evaluate(async () => (await indexedDB.databases()).map((db) => db.name))).not.toContain(
+		"ompw-offline-v1",
+	);
+});
+
+test("a remote Mac follows new messages at the end and recovers automatically from network loss", async ({ page }) => {
+	await remoteWindow(page);
+	const options = { n: 0xd3, title: "Remote tail" };
+	const dir = process.env.OMPW_E2E_AGENT_DIR as string;
+	const file = writeChatSession(dir, { ...options, turns: turns.slice(0, 40) });
+	ownSession(0xd4, "Remote other tail");
+	await page.goto(`/#/s/${encodeURIComponent(file)}`);
+	await expect(page.locator('[data-entry-id="t39r"]')).toBeInViewport();
+	await sessionRow(page, "Remote other tail").click();
+	await expect(page.getByText("Remote other tail.", { exact: true })).toBeVisible();
+	const matches = tailOf(file);
+	await page.route(matches, (r) => r.abort("internetdisconnected"));
+	await sessionRow(page, options.title).click();
+	await expect(page.getByTestId("history-unsynced")).toContainText("Read only");
+	await expect(page.locator('[data-entry-id="t39r"]')).toBeInViewport();
+	await expect(page.locator("[data-chat-bottom][inert]")).toBeVisible();
+	await expect(page.getByTestId("send")).toBeDisabled();
+	writeChatSession(dir, { ...options, turns: turns.slice(0, 42) });
+	await page.unroute(matches);
+	await expect(page.locator('[data-entry-id="t41r"]')).toBeInViewport();
+	await expect(page.getByTestId("history-unsynced")).toHaveCount(0);
+	await expect(page.getByTestId("transcript")).toHaveAttribute("data-following", "true");
+	await page.context().setOffline(true);
+	await expect(page.getByTestId("history-unsynced")).toBeVisible();
+	await sessionRow(page, "Remote other tail").click();
+	await expect(page.getByText("Remote other tail.", { exact: true })).toBeVisible();
+	await page.context().setOffline(false);
+	await expect(page.getByTestId("history-unsynced")).toHaveCount(0);
+});
+
+for (const status of [401, 403, 404]) {
+	test(`a remote Mac drops the saved messages after HTTP ${status}`, async ({ page }) => {
+		await remoteWindow(page);
+		const title = `Remote private ${status}`;
+		const n = 0xa0 + 2 * (status - 400);
+		const file = writeChatSession(process.env.OMPW_E2E_AGENT_DIR as string, { n, title, turns: turns.slice(0, 2) });
+		ownSession(n + 1, `Remote public ${status}`);
+		await page.goto(`/#/s/${encodeURIComponent(file)}`);
+		const reply = page.locator('[data-entry-id="t1r"]');
+		await expect(reply).toBeVisible();
+		await sessionRow(page, `Remote public ${status}`).click();
+		await expect(page.getByText(`Remote public ${status}.`, { exact: true })).toBeVisible();
+		await page.route(tailOf(file), (r) => r.fulfill({ status, json: { error: "Refused" } }));
+		await sessionRow(page, title).click();
+		await expect(page.getByTestId(status === 401 ? "unlock" : "load-error")).toBeVisible();
+		await expect(reply).toHaveCount(0);
+		if (status === 401) return;
+		await sessionRow(page, `Remote public ${status}`).click();
+		await expect(page.getByText(`Remote public ${status}.`, { exact: true })).toBeVisible();
+		await page.route(tailOf(file), (r) => r.abort());
+		await sessionRow(page, title).click();
+		await expect(page.getByTestId("load-error")).toBeVisible();
+		await expect(reply).toHaveCount(0);
+	});
+}
 
 test("Back to a conversation left at its end opens it at its end, following new messages", async ({ page }) => {
 	const file = writeChatSession(process.env.OMPW_E2E_AGENT_DIR as string, {

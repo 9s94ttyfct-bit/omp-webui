@@ -1,6 +1,7 @@
 import { isRecord } from "../../shared/guards.ts";
 import { mcpSwitchable } from "../../shared/loaded.ts";
-import { extensionsOff, hasCommand, mcpConfigs, parseMcpList, runJson } from "./loaded.ts";
+import type { PluginReload } from "../../shared/plugins.ts";
+import { commandHasName, extensionsOff, hasCommand, mcpConfigs, parseMcpList, runJson } from "./loaded.ts";
 
 /**
  * The switches of the Loaded dialog, which the terminal has in `/extensions` and `omp plugin`: each is carried out by
@@ -8,9 +9,9 @@ import { extensionsOff, hasCommand, mcpConfigs, parseMcpList, runJson } from "./
  *
  * A skill is turned off by `skill:<name>` in the global `disabledExtensions` setting, which is what the terminal's
  * Extension Control Center writes; omp's processes watch their `config.yml` and rediscover skills when it changes,
- * so no restart is needed. A plugin is switched by `omp plugin enable|disable`; a running omp is then told to
- * `/reload-plugins`, which refreshes its skills and commands at once. From omp 19.7 what the model is given (its skills,
- * tools) follows at its next context refresh, to keep the prompt cache (`holdsChanges`); `/refresh` gives it now.
+ * so no restart is needed. A plugin is switched by `omp plugin enable|disable`; a running omp can then reload its
+ * skills and commands. From omp 19.7 what the model is given follows at its next context refresh, to keep the prompt
+ * cache. Apply now refreshes that context without waiting.
  *
  * An MCP server is switched by the conversation's own omp with `/mcp enable|disable <name>` (omp has no CLI for it),
  * which writes `enabled` where the server is configured, the project's `.omp/mcp.json` or the user's `mcp.json`.
@@ -139,11 +140,11 @@ export interface PluginProcess {
 	command(message: string, options?: { user?: boolean }): Promise<string | null>;
 }
 
+type ReloadState = Exclude<PluginReload["state"], "paused">;
+
 /**
  * Enable or disable one plugin with omp's CLI, run where the conversation runs; the scope matters for a marketplace
- * plugin that is installed in both. With the conversation's process, then reload its plugins (it asks to be answered
- * even when paused). Returns whether that process reloaded: an omp without `/reload-plugins` picks the change up on its
- * next start.
+ * plugin that is installed in both. With the conversation's process, then reload its plugins (even when paused).
  */
 export async function setPluginEnabled(
 	t: ToggleTarget,
@@ -151,41 +152,54 @@ export async function setPluginEnabled(
 	scope: "user" | "project" | null,
 	enabled: boolean,
 	omp: PluginProcess | null,
-): Promise<boolean> {
+	allowReload: boolean,
+): Promise<ReloadState> {
 	const args = ["plugin", enabled ? "enable" : "disable", ...(scope ? ["--scope", scope] : []), name, "--json"];
 	await serialized(() => runJson(t.bin, args, t.cwd, t.env));
-	return omp ? reloadPlugins(omp) : false;
+	return omp ? reloadPlugins(omp, allowReload, true) : "restart";
 }
 
-/**
- * Whether `omp` holds a change to what its model is given (skills, tools, settings) until its next context refresh: omp
- * 19.7 and later keep the prompt cache warm so, and apply such a change at once only with `/refresh` (which it lists).
- * Its commands follow at once either way.
- */
-export async function holdsChanges(omp: PluginProcess): Promise<boolean> {
-	const catalog = await omp.rpc({ type: "get_available_commands" }, { user: true });
-	return catalog.success && isRecord(catalog.data) && hasCommand(catalog.data.commands, "refresh");
-}
-
-/**
- * Have `omp` apply the changes it holds now (`/refresh`, one break of the prompt cache). omp's own answer ("Nothing to
- * apply…" or "Applied…"); null when it has no such command.
- */
-export async function refreshContext(omp: PluginProcess): Promise<string | null> {
-	if (!(await holdsChanges(omp))) return null;
-	return (await omp.command("/refresh", { user: true })) ?? "";
-}
-
-/**
- * Tell a running omp to `/reload-plugins`. Returns whether it reloaded: an omp without the command picks a change up on its
- * next start. `user`: the person asked this of the conversation, so a paused one answers it (`Live.rpc`).
- */
-export async function reloadPlugins(omp: PluginProcess, user = true): Promise<boolean> {
-	// A line omp does not know goes to the model as a prompt: look for the command first.
+async function commandsOf(omp: PluginProcess, user: boolean): Promise<unknown[]> {
 	const catalog = await omp.rpc({ type: "get_available_commands" }, { user });
 	const commands = catalog.success && isRecord(catalog.data) ? catalog.data.commands : undefined;
-	if (!hasCommand(commands, "reload-plugins")) return false;
-	return (await omp.command("/reload-plugins", { user })) !== null;
+	return Array.isArray(commands) ? commands : [];
+}
+
+/** Only the intended builtin, not a custom command or prompt that happens to use the same name. */
+function builtin(commands: unknown[], name: string): Record<string, unknown> | undefined {
+	const entry = commands.find((c) => commandHasName(c, name));
+	return entry?.source === "builtin" && entry.name === name ? entry : undefined;
+}
+
+function refreshCommand(commands: unknown[]): "/reload" | "/refresh" | null {
+	if (builtin(commands, "reload")) return "/reload";
+	return builtin(commands, "refresh") ? "/refresh" : null;
+}
+
+/**
+ * The builtin that applies held context changes now, breaking the prompt cache once. Older omps apply changes at once;
+ * then there is no command to send. Newer omps make `/refresh` an alias of `/reload`, instead of a separate builtin.
+ */
+export async function contextRefreshCommand(omp: PluginProcess): Promise<"/reload" | "/refresh" | null> {
+	return refreshCommand(await commandsOf(omp, true));
+}
+
+/**
+ * Reload plugins without breaking the prompt cache. `/reload keep` replaces `/reload-plugins`, but only the owner may
+ * trigger it. An unknown command would go to the model as a prompt, so verify the builtin and its `keep` option first.
+ * `user`: the person asked this of the conversation, so a paused one answers it (`Live.rpc`).
+ */
+export async function reloadPlugins(omp: PluginProcess, allowReload: boolean, user: boolean): Promise<ReloadState> {
+	const commands = await commandsOf(omp, user);
+	const keep = allowReload && builtin(commands, "reload")?.subcommands;
+	const command =
+		Array.isArray(keep) && keep.some((s) => isRecord(s) && s.name === "keep")
+			? "/reload keep"
+			: builtin(commands, "reload-plugins")
+				? "/reload-plugins"
+				: null;
+	if (!command || (await omp.command(command, { user })) === null) return "restart";
+	return refreshCommand(commands) ? "held" : "reloaded";
 }
 
 /** An error with the HTTP status the page should get: omp's own words where it gave any. */

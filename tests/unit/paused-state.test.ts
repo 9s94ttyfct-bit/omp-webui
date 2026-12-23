@@ -79,6 +79,12 @@ test("the settings a paused conversation had when it was frozen are what a page 
 	expect(held().info).not.toHaveProperty("state");
 });
 
+test("a paused conversation's reported plan mode overrides its launch flag even when omp cannot answer", async () => {
+	attaching(attached({ args: ["--plan-yolo"], state: { planModeEnabled: false } }));
+	expect(await attachLive("L9")).toBe(true);
+	expect(held().planMode).toBe(false);
+});
+
 test("opening a paused conversation holds them too, and a page that held an older state takes the server's over it", async () => {
 	attaching(attached());
 	await attachLive("L9");

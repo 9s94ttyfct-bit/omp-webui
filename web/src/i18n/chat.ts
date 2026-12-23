@@ -52,7 +52,7 @@ export const en = {
 	slashWebPause: "Use the Pause button next to Stop while omp is working.",
 	slashWebGoal: "Use Set a goal in the header of the conversation.",
 	slashWebPlan:
-		"omp cannot switch plan mode on or off from here. To begin in read-only plan mode, start a new chat with the --plan-yolo option (Options on the new-chat page); the header shows Plan mode until the plan is approved.",
+		"/plan is not available in this conversation. To start in read-only plan mode, choose --plan-yolo under New chat › Options.",
 
 	// Chat view
 	toastCommandExited: "Command exited with {code}",

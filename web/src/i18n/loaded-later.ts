@@ -98,7 +98,7 @@ export const en = {
 		"Saved, but the {by} settings of this folder decide which extensions are off, so {name} is unchanged here.",
 	skillFailed: "Couldn’t change the skill {name}: {error}",
 	pluginsNote:
-		"Switching a plugin reloads this conversation’s skills and commands at once. Other open conversations pick it up when their plugins reload.",
+		"Switching a plugin reloads this conversation’s skills and commands if possible, or takes effect at the next restart. Other open conversations pick it up when their plugins reload.",
 	pluginSwitch: "Use the plugin {name}",
 	pluginSwitchLight: "omp loads no plugins in Light mode",
 	pluginNotReloaded:
@@ -106,6 +106,8 @@ export const en = {
 	pluginFailed: "Couldn’t change the plugin {name}: {error}",
 	changeHeld:
 		"{name} is switched. To keep the prompt cache, omp gives the model the change at its next context refresh; Apply now breaks the cache once.",
+	changeHeldOnly:
+		"{name} is switched. To keep the prompt cache, omp gives the model the change at its next context refresh.",
 	applyNow: "Apply now",
 	applied: "omp gave the model the change.",
 	applyFailed: "Couldn’t apply the change now: {error}",

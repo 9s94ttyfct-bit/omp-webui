@@ -5,7 +5,8 @@ import type { SlashCommand } from "../store/live.ts";
  * omp sends a `/name` it does not know to the model as an ordinary message, which costs a turn. Many of the
  * terminal's commands (`/new`, `/tree`, `/resume`…) are not available over RPC at all, so the composer holds such a
  * message back and says what to use in the web UI instead. What counts as unknown is decided by the live process's
- * own command catalog; until that has loaded, only the names known to be terminal-only are held back.
+ * own command catalog; until that has loaded, only names with web UI fallbacks (including `/plan` on older omps)
+ * are held back.
  */
 
 /** Where a terminal-only command lives in the web UI. */
@@ -24,7 +25,7 @@ const SETTINGS: WebEquivalent = {
 };
 const BRANCH: WebEquivalent = { hint: "chat.slashWebBranch", action: { label: "chat.slashOpenPanel", to: "panel" } };
 
-/** The terminal-only commands that have a counterpart in the web UI, by name. */
+/** Where to go in the web UI when omp's catalog does not have one of these commands. */
 export const WEB_EQUIVALENTS: Record<string, WebEquivalent> = {
 	new: NEW,
 	clear: CLEAR,

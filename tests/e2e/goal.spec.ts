@@ -1,14 +1,15 @@
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
-/** omp goal mode from the web UI (real omp + Claude Haiku 5.5). Each test uses its own new session. */
+/** omp goal mode from the web UI (real omp). Each test uses its own new session. */
 
 test.describe.configure({ mode: "serial" });
-test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 async function newChatPage(page: Page) {
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 }
 
 test("a goal started from the new-chat page, with the interview skipped, runs to completion", async ({ page }) => {

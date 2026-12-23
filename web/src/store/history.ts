@@ -21,7 +21,10 @@ import {
 	withStats,
 } from "../lib/history.ts";
 import { offlineCacheEnabled } from "../lib/offline-settings.ts";
-import { noteSavedEntries } from "./app.ts";
+import type { Reading } from "../lib/reading.ts";
+import { inRemoteShell } from "../lib/shell-notify.ts";
+import { noteSavedEntries, useApp } from "./app.ts";
+import { forgetVisits, lastVisit } from "./remote-history.ts";
 
 /**
  * What a conversation's page holds of its history, and how it gets more. A conversation opens on the end of its path (the
@@ -55,6 +58,10 @@ export interface HistoryOptions {
 }
 
 export interface History {
+	/** A remote window's previous place in the held stretch, unless navigation specified another target. */
+	reading?: Reading;
+	/** The remote host cannot be reached. The held messages are available for reading only. */
+	unsynced: boolean;
 	/** The files of the family, the one shown with the stretch held; null until the first window arrived, empty when there is no file. */
 	members: SessionFileData[] | null;
 	/** What the tree holds besides the files' entries: the other versions of the entries, and where they lead. */
@@ -114,13 +121,35 @@ export function endFailure(
 
 export function useHistory(opts: HistoryOptions): History {
 	const { file, leaf, unwritten, missingOk, refetchKey, attempt } = opts;
-	const [held, setHeld] = useState<Held | null>(null);
+	const remote = inRemoteShell();
+	const disconnected = useApp((s) => remote && (!s.connected || !s.online));
+	// Synchronous, before the first render: even one layout without members shows the loading screen.
+	const visit = remote && file && !unwritten && !opts.at ? lastVisit(file, leaf) : undefined;
+	const [held, setHeld] = useState<Held | null>(() =>
+		visit && (!opts.resume || visit.held.entries.some((e) => e.id === opts.resume)) ? visit.held : null,
+	);
+	const [misses, setMisses] = useState(0);
+	const [retry, setRetry] = useState(0);
+	const wasDisconnected = useRef(disconnected);
+	useEffect(() => {
+		const reconnect = wasDisconnected.current && !disconnected;
+		wasDisconnected.current = disconnected;
+		if (!remote || disconnected || !file) return;
+		if (reconnect) {
+			setRetry((n) => n + 1);
+			return;
+		}
+		// The history request can lose the network without the socket noticing.
+		if (!misses) return;
+		const timer = setTimeout(() => setRetry((n) => n + 1), Math.min(30_000, 1000 * 2 ** (misses - 1)));
+		return () => clearTimeout(timer);
+	}, [disconnected, remote, file, misses]);
 	const [empty, setEmpty] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [gone, setGone] = useState(false);
 	const [adopted, setAdopted] = useState<string | null>(null);
 	const [loading, setLoading] = useState({ earlier: false, later: false, first: false });
-	const heldRef = useRef<Held | null>(null);
+	const heldRef = useRef<Held | null>(held);
 	/** What the held stretch was asked for: when this is still the page's file and leaf, a new window need not be asked for. */
 	const askedFor = useRef<{ file: string; leaf: string | null } | null>(null);
 	/** Bumped when the conversation or the branch on screen changes, or a stretch is replaced: answers to older questions are dropped. */
@@ -141,7 +170,7 @@ export function useHistory(opts: HistoryOptions): History {
 	/** `focus`, for the effect that asks for the end first and the window around `resume` when the end does not have it. */
 	const focusRef = useRef<(id: string) => Promise<unknown>>(async () => null);
 	/** The triggers of the last asking: a branch the page was moved to by a window it holds is not a reason to ask again. */
-	const triggers = useRef({ refetchKey, attempt });
+	const triggers = useRef({ refetchKey, attempt, retry });
 	/**
 	 * The newest question for the end: an answer is used only while it is still the newest one. A question that is already on
 	 * its way is the answer to a trigger that repeats (the session list arriving while the end is being fetched changes
@@ -156,6 +185,25 @@ export function useHistory(opts: HistoryOptions): History {
 		heldRef.current = next;
 		setHeld(next);
 	}, []);
+
+	// A refusal applies to the file, not just to the requested page. Invalidate even after navigation.
+	const refused = useCallback(
+		(path: string, e: unknown) => {
+			if (!remote || !(e instanceof ApiError) || e.code === "unknown_entry" || ![401, 403, 404].includes(e.status))
+				return false;
+			forgetVisits(path);
+			if (heldRef.current?.file === path) {
+				epoch.current++;
+				lastAnswer.current = null;
+				commit(null);
+				setMisses(0);
+				setError(messageOf(e));
+				setGone(e.status === 404);
+			}
+			return true;
+		},
+		[remote, commit],
+	);
 
 	// The end of the path (or the window around `at` the first time): when the conversation, the branch or the family changes.
 	useEffect(() => {
@@ -177,8 +225,9 @@ export function useHistory(opts: HistoryOptions): History {
 		const same = askedFor.current?.file === file && askedFor.current.leaf === leaf;
 		const asked =
 			(triggers.current.refetchKey !== null && triggers.current.refetchKey !== refetchKey) ||
-			triggers.current.attempt !== attempt;
-		triggers.current = { refetchKey, attempt };
+			triggers.current.attempt !== attempt ||
+			triggers.current.retry !== retry;
+		triggers.current = { refetchKey, attempt, retry };
 		// The branch was reached through a window the page holds (a search hit on another branch): it is what is shown.
 		// And the end that is on its way for this file and branch is the answer to this trigger too.
 		if (same && !asked && (heldRef.current || (pending.current && askedMissing.current === missingOk))) return;
@@ -230,6 +279,8 @@ export function useHistory(opts: HistoryOptions): History {
 				if (token !== newest.current || mine !== epoch.current) return;
 				// The same answer again (a 304 or IDB-hydrated 304): nothing changed, nothing is drawn again.
 				const current = heldRef.current;
+				setMisses(0);
+				setError(null);
 				if ((same || answer === hydratedAnswer) && answer === lastAnswer.current && current?.file === file) return;
 				lastAnswer.current = answer;
 				// The window around an entry on another branch than the file's last: that branch is what the page shows.
@@ -243,14 +294,25 @@ export function useHistory(opts: HistoryOptions): History {
 					setAdopted(answer.view.leaf);
 				}
 				commit(next);
-				setError(null);
 				// Back to a place above the end: the window around it comes in place of the end.
 				const back = resume.current;
 				resume.current = null;
 				if (back && !next.entries.some((e) => e.id === back)) void focusRef.current(back);
 			})
 			.catch((e) => {
+				if (remote && e instanceof ApiError && (e.status === 403 || e.status === 404) && e.code !== "unknown_entry")
+					forgetVisits(file);
 				if (token !== newest.current || mine !== epoch.current) return;
+				if (remote) {
+					if (e instanceof TypeError && heldRef.current?.file === file && heldRef.current.asked === leaf) {
+						setMisses((n) => n + 1);
+						return;
+					}
+					// A server refusal (or an invalid reply) is not a network outage.
+					setMisses(0);
+					lastAnswer.current = null;
+					commit(null);
+				}
 				const hydrated = hydratedAnswer !== null && heldRef.current?.file === file;
 				switch (endFailure(e, { missingOk, hydrated })) {
 					case "empty":
@@ -275,7 +337,7 @@ export function useHistory(opts: HistoryOptions): History {
 			.finally(() => {
 				if (token === newest.current) pending.current = false;
 			});
-	}, [file, leaf, refetchKey, unwritten, missingOk, attempt, commit]);
+	}, [file, leaf, refetchKey, unwritten, missingOk, attempt, retry, remote, commit]);
 
 	// The entries the figures of the file are added to: a process's when the page has any (it holds what the file has beyond
 	// the stretch), else the stretch's. The header's chip adds them up the same way (`figuresOf`), and uses what is here.
@@ -303,7 +365,11 @@ export function useHistory(opts: HistoryOptions): History {
 	const [asks] = useState(
 		() =>
 			new StatsAsks(
-				(file) => api.historyStats(file),
+				(file) =>
+					api.historyStats(file).catch((e) => {
+						refused(file, e);
+						throw e;
+					}),
 				(file, stats) => {
 					const now = heldRef.current;
 					if (!now || now.file !== file) return false;
@@ -366,8 +432,9 @@ export function useHistory(opts: HistoryOptions): History {
 					}
 					return false;
 				} catch (e) {
-					if (mine === epoch.current) {
-						setError(messageOf(e));
+					if (!refused(current.file, e) && mine === epoch.current) {
+						if (remote && e instanceof TypeError) setMisses((n) => n + 1);
+						else setError(messageOf(e));
 						setGone(false);
 					}
 					return false;
@@ -380,7 +447,7 @@ export function useHistory(opts: HistoryOptions): History {
 			flight.current[which] = run;
 			return run;
 		},
-		[commit],
+		[commit, refused, remote],
 	);
 	const loadEarlier = useCallback(() => page("earlier"), [page]);
 	const loadLater = useCallback(() => page("later"), [page]);
@@ -428,15 +495,16 @@ export function useHistory(opts: HistoryOptions): History {
 				setError(null);
 				return next;
 			} catch (e) {
-				if (mine !== epoch.current) return null;
+				if (refused(current.file, e) || mine !== epoch.current) return null;
 				if (!(e instanceof ApiError && e.code === "unknown_entry")) {
-					setError(messageOf(e));
+					if (remote && e instanceof TypeError) setMisses((n) => n + 1);
+					else setError(messageOf(e));
 					setGone(false);
 				}
 				return null;
 			}
 		},
-		[commit],
+		[commit, refused, remote],
 	);
 	const showLatest = useCallback(async (): Promise<void> => {
 		const current = heldRef.current;
@@ -459,6 +527,8 @@ export function useHistory(opts: HistoryOptions): History {
 	);
 	const last = held?.entries.at(-1)?.id ?? null;
 	return {
+		reading: visit?.reading,
+		unsynced: remote && held !== null && (disconnected || misses > 0),
 		members,
 		extras,
 		held,

@@ -1,11 +1,10 @@
 import { isRecord } from "./guards.ts";
 
 /**
- * What the session panel reads of omp's `get_state` (the rows that omp reports, the model whose provider says which tier
- * fast mode is, and the status line's model), as far as a frozen omp can no longer be asked for it. The server keeps it
- * for a paused conversation: asked of omp just before it is frozen, kept true to every change made while it is
- * (`Live.noteSettingChange`; asked by `Live.askState`), written into the record of the paused conversation (`ParkedRecord.state`) and told to a page that
- * attaches (`LiveAttached.state`), so that the panel shows what omp had when it was paused (#619).
+ * What the session panel and the chat header read of omp's `get_state`, as far as a frozen omp can no longer be asked for
+ * it. The server asks just before freezing it, keeps up with changes made while paused (`Live.noteSettingChange`,
+ * `Live.askState`), and saves the snapshot for the next server (`ParkedRecord.state`) and for pages that attach
+ * (`LiveAttached.state`).
  */
 export interface PanelState {
 	model?: PanelModel;
@@ -13,8 +12,11 @@ export interface PanelState {
 	followUpMode?: string;
 	interruptMode?: string;
 	autoCompactionEnabled?: boolean;
+	/** Whether omp is in plan mode. Absent on older omps, which do not report it. */
+	planModeEnabled?: boolean;
 	fastModeEnabled?: boolean;
 	fastModeActive?: boolean;
+	fastModeSupported?: boolean;
 	slowModeSupported?: boolean;
 	slowModeEnabled?: boolean;
 	slowModeScope?: "global" | "session";
@@ -81,8 +83,10 @@ export function panelStateOf(value: unknown): PanelState | undefined {
 	}
 	for (const key of [
 		"autoCompactionEnabled",
+		"planModeEnabled",
 		"fastModeEnabled",
 		"fastModeActive",
+		"fastModeSupported",
 		"slowModeSupported",
 		"slowModeEnabled",
 	] as const) {

@@ -117,7 +117,7 @@ test("a skill's switch turns it off in every conversation and omp stops offering
 test("a plugin's switch runs omp's own enable and disable, and the dialog shows the result", async ({ page }) => {
 	await openDialog(page, 0x7e, "plugin");
 	await unfold(page, "plugins");
-	await expect(section(page, "plugins")).toContainText("reloads this conversation’s skills and commands at once");
+	await expect(section(page, "plugins")).toContainText("or takes effect at the next restart");
 	const row = plugin_(page);
 	const toggle = row.getByTestId("loaded-plugin-switch");
 	await expect(row).toHaveAttribute("data-enabled", "true");
@@ -161,6 +161,15 @@ test("a switch that fails says why and goes back; one that the folder's settings
 		),
 	).toBeVisible();
 	await expect(skill(page)).toHaveAttribute("data-enabled", "true");
+
+	await page.unroute("**/api/controls/skill");
+	await page.route("**/api/controls/skill", (route) =>
+		route.fulfill({ json: { ok: true, overridden: null, held: true, canApply: false } }),
+	);
+	await skill(page).getByTestId("loaded-skill-switch").click();
+	const heldSkill = toast("switch-skill is switched. To keep the prompt cache");
+	await expect(heldSkill).toBeVisible();
+	await expect(heldSkill.getByTestId("toast-action")).toHaveCount(0);
 
 	await page.route("**/api/controls/plugin", (route) =>
 		route.fulfill({ status: 500, json: { error: "✘ Failed to disable switch-plugin: nope" } }),
@@ -233,7 +242,7 @@ test("in Light mode, where omp loads no plugins, the plugin switch is off and sa
 	await expect(toggle).toBeDisabled();
 	await expect(toggle).toHaveAttribute("title", "轻量模式下 omp 不加载插件");
 	await expect(toggle).toHaveAccessibleName("使用插件 switch-plugin");
-	await expect(section(page, "plugins")).toContainText("切换插件后，这个对话的技能和命令会立刻重新加载");
+	await expect(section(page, "plugins")).toContainText("否则会在下次重启时生效");
 });
 
 test("a plugin in both scopes is two rows with a switch each: one click busies and switches its own scope only", async ({

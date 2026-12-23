@@ -82,13 +82,15 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	skillSwitch: "使用技能 {name}",
 	skillOverridden: "已保存，但这个文件夹自己的{by}设置决定哪些扩展被关闭，所以 {name} 在这里没有变化。",
 	skillFailed: "无法更改技能 {name}：{error}",
-	pluginsNote: "切换插件后，这个对话的技能和命令会立刻重新加载。其他已打开的对话会在重新加载插件时生效。",
+	pluginsNote:
+		"切换插件后，会尽可能立即重新加载此对话的技能和命令，否则会在下次重启时生效。其他已打开的对话会在重新加载插件时生效。",
 	pluginSwitch: "使用插件 {name}",
 	pluginSwitchLight: "轻量模式下 omp 不加载插件",
 	pluginNotReloaded: "已切换 {name}，但这个对话的 omp 无法重新加载插件，将在 omp 下次启动时生效。",
 	pluginFailed: "无法更改插件 {name}：{error}",
 	changeHeld:
 		"已切换 {name}。为了保留提示缓存，omp 会在下次刷新上下文时才把这个变化交给模型；点“立即应用”会让缓存失效一次。",
+	changeHeldOnly: "已切换 {name}。为了保留提示缓存，omp 会在下次刷新上下文时才把这个变化交给模型。",
 	applyNow: "立即应用",
 	applied: "omp 已把这个变化交给模型。",
 	applyFailed: "无法立即应用：{error}",

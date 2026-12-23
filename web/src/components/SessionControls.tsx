@@ -58,7 +58,7 @@ const SessionRemote = lazy(() => import("./SessionRemote.tsx"));
 // Force restart: ends the conversation's omp with everything it started and goes on in a fresh one (`restart_session`'s path).
 const SessionRestart = lazy(() => import("./SessionRestart.tsx"));
 
-type Choice = { value: string; label: string };
+type Choice = { value: string; label: string; disabled?: boolean };
 
 /** The providers' own names, which omp's service tiers are named after. */
 const FAMILY_NAMES: Record<ServiceTierFamily, string> = { anthropic: "Anthropic", openai: "OpenAI", google: "Google" };
@@ -322,7 +322,8 @@ function Segmented({
 						<label
 							key={c.value}
 							className={cx(
-								"cursor-pointer rounded-md px-2 py-0.5 text-xs has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent",
+								"rounded-md px-2 py-0.5 text-xs has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent",
+								c.disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer",
 								value === c.value ? "bg-accent-soft text-accent" : "text-muted hover:text-fg",
 							)}
 						>
@@ -332,6 +333,7 @@ function Segmented({
 								name={testid}
 								value={c.value}
 								checked={value === c.value}
+								disabled={c.disabled}
 								onChange={() => onChange(c.value)}
 							/>
 							{c.label}
@@ -676,6 +678,8 @@ export function SessionControls({
 			shown: used(setting),
 		});
 	const fastValue = st?.fastModeEnabled === undefined ? undefined : st.fastModeEnabled ? "on" : "off";
+	// omp can refuse to enable Fast for this model but still let the user clear a previous selection.
+	const fastFixed = st?.fastModeSupported === false;
 	const fastDefault = {
 		...(family
 			? { name: t("panel.controlsFastFamily", { provider: FAMILY_NAMES[family] }) }
@@ -851,7 +855,12 @@ export function SessionControls({
 							helpId="fastMode"
 							{...asDefault("fastMode", fastDefault)}
 							value={fastValue}
-							choices={onOff}
+							choices={fastFixed ? onOff.map((c) => ({ ...c, disabled: c.value === "on" })) : onOff}
+							note={
+								fastFixed
+									? t(st.fastModeActive ? "panel.controlsFastAlways" : "panel.controlsFastUnavailable")
+									: undefined
+							}
 							onChange={(v) => void send({ type: "set_fast_mode", enabled: v === "on" }, t("panel.controlsFastMode"))}
 						/>
 						{st?.slowModeSupported ? (

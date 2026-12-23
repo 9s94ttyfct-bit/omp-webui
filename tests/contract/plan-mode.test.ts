@@ -2,26 +2,22 @@ import "../unit/browser-globals.ts";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionEntry } from "../../shared/protocol.ts";
+import type { LiveAttached, SessionEntry } from "../../shared/protocol.ts";
 import { socket } from "../../web/src/lib/ws.ts";
 import { openLive, useApp } from "../../web/src/store/app.ts";
 import type { RpcState } from "../../web/src/store/live.ts";
-import { mountedCall, runsToolCommands, savesPlanModeContext } from "../support/omp-version.ts";
+import { mountedCall, ompAtLeast, runsToolCommands, savesPlanModeContext } from "../support/omp-version.ts";
 import { type PageStore, pageStore, viewLive } from "../support/page-store.ts";
 import { pollUntil } from "../support/poll.ts";
-import { rejectionOf } from "../support/rejection.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { type ScriptedTurn, type StubScripted, startScriptedStub } from "../support/stub-scripted.ts";
 import { connect, request } from "../support/ws.ts";
 import { installGlobals, restoreGlobals } from "../unit/browser-globals.ts";
 
 /**
- * Read-only plan mode (`--plan-yolo`) against the real omp and the page's own store. omp (18.12 to 19.2 at least) tells an
- * RPC client nothing of plan mode: `get_state` has no field for it, no command enters or leaves it, and `/plan` is not in
- * its catalog. The page infers it (`LiveState.planMode`): on from the start for a process started with the flag, off once
- * omp writes its hidden `plan-yolo-handoff` entry because the plan was approved. These tests pin what that inference rests
- * on; when one fails after an omp update, omp has started to say it itself and the page should read that instead. No model
- * call: a scripted provider plays the model (it writes the plan and proposes it).
+ * Plan mode against the real omp and the page's own store. Newer omp reports it in `get_state` and can toggle it with
+ * `/plan`. With older omp the page infers it from `--plan-yolo` and the handoff entry that records plan approval.
+ * No real model call: a scripted provider writes the plan and proposes it.
  *
  * What omp itself is told of plan mode is its context ("Plan mode active") in each request. Before omp 19.2.0 a hidden
  * `plan-mode-context` entry of the session file carried it; from it omp builds it for each request and saves none
@@ -33,7 +29,7 @@ let backend: StubScripted;
 let ws: WebSocket;
 let page: PageStore;
 
-let plan: (n: number) => ScriptedTurn = () => ({ text: "Done." });
+let plan: (n: number) => ScriptedTurn | Promise<ScriptedTurn> = () => ({ text: "Done." });
 let modelRequests = 0;
 /** What the page held of plan mode when each model request of the run came in. */
 let planAtRequest: (boolean | undefined)[] = [];
@@ -123,29 +119,66 @@ afterEach(async () => {
 	liveId = "";
 });
 
-test("a --plan-yolo conversation is in plan mode until omp's handoff entry, which comes once the plan is approved", async () => {
-	plan = planAndPropose;
+const reportedPlanMode = async () => (await rpc<RpcState>({ type: "get_state" })).planModeEnabled;
+const turnEnded = (requests: number) => () =>
+	modelRequests >= requests && useApp.getState().lives[liveId]?.streaming === false;
+
+test.skipIf(!ompAtLeast("19.8.4"))(
+	"/plan updates the page without a model turn",
+	async () => {
+		await start([]);
+		expect(useApp.getState().lives[liveId]?.commands.find((c) => c.name === "plan")?.source).toBe("builtin");
+		expect(planMode()).toBe(false);
+
+		const other = await connect(server);
+		try {
+			// A tab that did not send the command still sees what omp reports after its command output.
+			const reply = await request<{ agentInvoked?: boolean }>(other, {
+				t: "rpc",
+				liveId,
+				command: { type: "prompt", message: "/plan", streamingBehavior: "followUp" },
+			});
+			expect(reply.agentInvoked).toBe(false);
+			await pollUntil(() => planMode() === true, "the page to show the active plan mode", 5_000);
+			expect(await reportedPlanMode()).toBe(true);
+
+			await socket.rpc(liveId, { type: "prompt", message: "/plan off", streamingBehavior: "followUp" });
+			await pollUntil(() => planMode() === false, "the page to show that plan mode is off", 5_000);
+			expect(await reportedPlanMode()).toBe(false);
+
+			await request(ws, { t: "pause", liveId });
+			const attached = await request<LiveAttached>(other, { t: "attach", liveId });
+			expect(attached.state?.planModeEnabled).toBe(false);
+			expect(modelRequests).toBe(0);
+		} finally {
+			other.close();
+		}
+	},
+	30_000,
+);
+
+test("a --plan-yolo conversation shows plan mode until the plan is approved and handed off", async () => {
+	const firstAnswer = Promise.withResolvers<void>();
+	plan = (n) => (n === 1 ? firstAnswer.promise.then(() => planAndPropose(n)) : planAndPropose(n));
 	await start(["--plan-yolo"]);
 
-	// Before any message: the page knows from the flag, omp says nothing, and no command could change it.
-	expect(planMode()).toBe(true);
-	const state = await rpc<RpcState & Record<string, unknown>>({ type: "get_state" });
-	expect(Object.keys(state).filter((k) => /plan/i.test(k))).toEqual([]);
-	const { commands } = await rpc<{ commands: { name: string; aliases?: string[] }[] }>({
-		type: "get_available_commands",
-	});
-	expect(commands.flatMap((c) => [c.name, ...(c.aliases ?? [])])).not.toContain("plan");
-	expect(await rejectionOf(rpc({ type: "set_plan_mode", enabled: false }))).toThrow(/Unknown command/);
+	const reported = await reportedPlanMode();
+	if (ompAtLeast("19.8.4")) expect(typeof reported).toBe("boolean");
+	// New omp reports false before the first prompt starts plan-yolo; old omp says nothing.
+	expect(planMode()).toBe(reported ?? true);
+	try {
+		await socket.rpc(liveId, { type: "prompt", message: "Plan a greeting" });
+		await pollUntil(() => modelRequests >= 1 && planMode() === true, "the page to show plan mode mid-turn", 5_000);
+	} finally {
+		firstAnswer.resolve();
+	}
+	await pollUntil(() => planMode() === false && turnEnded(3)(), "the plan to be approved and implemented", 30_000);
 
-	await socket.rpc(liveId, { type: "prompt", message: "Plan a greeting" });
-	await pollUntil(() => planMode() === false, "the page to see the plan approved", 30_000);
-
-	// The two model requests that come before the approval were made in plan mode, as far as the page knew, and as omp told
-	// the model.
-	expect(planAtRequest.slice(0, 2)).toEqual([true, true]);
+	// While the plan is being written and proposed, both omp and the page know plan mode is active.
+	expect(planAtRequest[1]).toBe(true);
 	expect(ompPlanAtRequest.slice(0, 2)).toEqual([true, true]);
-	// What it read it from: the hidden entry that ends it, nothing else. Before omp 19.2.0 a hidden entry also carried the
-	// plan mode in, ahead of the first message; from it omp saves no such entry.
+	// The handoff entry is how an older omp tells the page the plan is approved. Before omp 19.2.0 a hidden entry also
+	// carried the plan mode in, ahead of the first message; from it omp saves no such entry.
 	const saved = records();
 	const entered = saved.findIndex(hidden("plan-mode-context"));
 	const handoff = saved.findIndex(hidden("plan-yolo-handoff"));
@@ -158,9 +191,7 @@ test("a --plan-yolo conversation is in plan mode until omp's handoff entry, whic
 	expect(saved.filter((e) => e.type === "mode_change")).toEqual([]);
 	// omp's own words for it, which the page shows as a toast.
 	expect(notices.some((n) => n.startsWith("plan-yolo: Plan-yolo: plan approved"))).toBe(true);
-	// The work that follows is not plan mode again.
-	await pollUntil(() => modelRequests >= 3, "the implementation turn", 30_000);
-	expect(planMode()).toBe(false);
+	if (reported !== undefined) expect(await reportedPlanMode()).toBe(false);
 }, 90_000);
 
 test("a conversation resumed from a plan-mode transcript is not in plan mode: omp does not restore it over RPC", async () => {
@@ -207,9 +238,6 @@ async function newSession(): Promise<void> {
 		30_000,
 	);
 }
-
-const turnEnded = (requests: number) => () =>
-	modelRequests >= requests && useApp.getState().lives[liveId]?.streaming === false;
 
 test("/new before the plan is approved: omp is still in plan mode in the new session, and the page keeps showing it", async () => {
 	plan = (n) => (n === 1 ? planAndPropose(1) : { text: "Still thinking about it." });

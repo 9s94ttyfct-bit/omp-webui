@@ -2,6 +2,7 @@ import type { ApprovalMode } from "@shared/approval.ts";
 import type { ChatProject } from "@shared/chat-projects.ts";
 import type { ExitInfo, ExitReport } from "@shared/exit.ts";
 import type { Goal } from "@shared/goal.ts";
+import { isRecord } from "@shared/guards.ts";
 import { hostResult, PROPOSE_GOAL_TOOL, readProposal } from "@shared/guided-goal.ts";
 import { bashRunOf, EMPTY_HOLD } from "@shared/held-state.ts";
 import type { PanelState } from "@shared/panel-state.ts";
@@ -700,10 +701,11 @@ async function pullEntries(liveId: string, full: boolean): Promise<void> {
 		// Made by appending, so what the page derived from `base` goes on from there (see lib/lineage.ts).
 		const entries = !last ? res.entries : appended(base, res.entries);
 		const overlay = settleOverlay(s, endedBefore);
-		// omp says nothing of plan mode itself: the hidden entry it writes when plan-yolo approves the plan ends it. Looked for
-		// in everything the page holds, not only what omp just sent: the entries it held may be the ones that have it.
+		// When omp does not report plan mode, its hidden handoff entry ends it. That entry can be in the history the
+		// page already held, not only in what omp just sent. A reported state takes precedence over history.
 		const planMode =
-			s.planMode && !entries.some((e) => e.type === "custom_message" && e.customType === "plan-yolo-handoff");
+			s.state?.planModeEnabled ??
+			(s.planMode && !entries.some((e) => e.type === "custom_message" && e.customType === "plan-yolo-handoff"));
 		// A conversation read whole (or never read) is current as of the revision it was read at; one that was read before
 		// goes on from the revision its frames keep.
 		const current = !last || s.revision === null ? revision : s.revision;
@@ -780,6 +782,7 @@ async function readState(liveId: string, user: boolean): Promise<RpcState | null
 			return {
 				...s,
 				state,
+				planMode: state.planModeEnabled ?? s.planMode,
 				queue: state.queuedMessages ?? s.queue,
 				streaming: current ? state.isStreaming || s.streaming : s.streaming,
 				// omp's own word that nothing will wake the session (same predicate as its `session_settled` frame). Only ever
@@ -825,6 +828,13 @@ function readGoal(liveId: string, tries = GOAL_TRIES): Promise<void> {
 			// It is running again, and the read was refused because it was not: ask again, a moment later.
 			setTimeout(() => void readGoal(liveId, tries - 1), GOAL_RETRY_MS);
 		});
+}
+
+function readCommands(liveId: string): Promise<void> {
+	return socket
+		.rpc<{ commands: SlashCommand[] }>(liveId, { type: "get_available_commands" })
+		.then((r) => patchLive(liveId, (s) => ({ ...s, commands: r.commands })))
+		.catch(() => {});
 }
 
 /** The reads of omp's registry of subagents under way, by process: a resume and a Retry now that come together read it once. */
@@ -890,10 +900,14 @@ async function hydrate(
 	// of the subagents that were running, which a page that was not there when it was paused has no other way to know
 	// (the transcripts on disk say all of them are over).
 	if (subagents) patchLive(id, (s) => ({ ...s, subagents: mergeSnapshot(s.subagents, subagents) }));
-	// Nor does it answer `get_state`: what the server kept of the settings the session panel shows is what omp had when it
-	// was frozen (and what a user's action changed since), which is newer than anything this page may hold. Without it the
-	// panel of a paused conversation has no row chosen. A read that omp does answer (it runs again) replaces it below.
-	if (panel) patchLive(id, (s) => ({ ...s, state: { ...s.state, ...panel } }));
+	// Nor does it answer `get_state`: what the server kept of its settings and plan mode is newer than what the page
+	// may hold. A read that omp does answer (it runs again) replaces it below.
+	if (panel)
+		patchLive(id, (s) => ({
+			...s,
+			state: { ...s.state, ...panel },
+			planMode: panel.planModeEnabled ?? s.planMode,
+		}));
 	await Promise.all([
 		refreshEntries(id, everything),
 		// A tab (re)attaching mid-stream may have missed agent_start/agent_end: get_state is authoritative here, and also
@@ -905,10 +919,7 @@ async function hydrate(
 			if (state) patchLive(id, (s) => (s.turnMarks === marks ? { ...s, streaming: Boolean(state.isStreaming) } : s));
 		})(),
 		readGoal(id),
-		socket
-			.rpc<{ commands: SlashCommand[] }>(id, { type: "get_available_commands" })
-			.then((r) => patchLive(id, (s) => ({ ...s, commands: r.commands })))
-			.catch(() => {}),
+		readCommands(id),
 		syncSubagents(id),
 	]);
 	// A turn that began before the page listened has no clock of its own: the server says when it began (`LiveInfo.turnStartedAt`).
@@ -1448,7 +1459,7 @@ const STATE_REFRESH_EVENTS: Record<string, true> = {
 	config_update: true,
 	auto_compaction_end: true,
 	manual_compaction_end: true,
-	// omp reports the usage-limit stage and the fast mode with its state only: a slash command (`/fast`, `/slow`) changes them.
+	// Slash commands such as `/fast`, `/slow` and `/plan` can change state without a dedicated frame.
 	command_output: true,
 	// The todo list is cleared when it is finished: the state no longer has it.
 	todo_auto_clear: true,
@@ -1572,7 +1583,16 @@ export function onServer(msg: ServerMessage): void {
 			// An answer nobody here is waiting for: a command (a `!command`) a former server sent, finishing in a
 			// conversation it left paused (see server/omp/parked.ts). Its output is in the transcript now.
 			if (frame.type === "response") void refreshEntries(liveId);
-			if (STATE_REFRESH_EVENTS[frame.type]) void refreshState(liveId);
+			// Plan-yolo may enter on the first prompt, not at process start. Its injected context and approval notice
+			// are reasons to read omp's state without waiting for the turn to end.
+			const planChanged =
+				before.state?.planModeEnabled !== undefined &&
+				((frame.type === "notice" && frame.source === "plan-yolo") ||
+					(!before.planMode &&
+						frame.type === "message_start" &&
+						isRecord(frame.message) &&
+						frame.message.customType === "plan-mode-context"));
+			if (STATE_REFRESH_EVENTS[frame.type] || planChanged) void refreshState(liveId);
 			// The todo tool changed the list; nothing else says so until the turn ends.
 			if (frame.type === "tool_execution_end" && frame.toolName === "todo") void refreshState(liveId);
 			// omp is done: the process is let go of when nobody looks at it (see `maybeDetach`).
@@ -1614,7 +1634,11 @@ export function onServer(msg: ServerMessage): void {
 				}
 				// Another tab (or the server) resumed it: omp retries what came due while it was frozen at once, and what this
 				// page holds of its subagents' waits is brought up to omp's registry, as for its own Resume (see `setPaused`).
-				if (cur.info.pausedAt && !msg.info.pausedAt && !msg.info.exited && !listed) void syncSubagents(msg.info.liveId);
+				if (cur.info.pausedAt && !msg.info.pausedAt && !msg.info.exited && !listed) {
+					void syncSubagents(msg.info.liveId);
+					// A page that first attached while omp was frozen may not have its command catalog.
+					if (!cur.commands.length) void readCommands(msg.info.liveId);
+				}
 				// The process has ended, and this page is told how it ended: the `live_exit` frame reaches only the
 				// subscribers, and the idle reaper closes the processes nobody watches, so a page that let go of one
 				// learns of its end here (#515). A `live` frame without an end says only that the process is gone.

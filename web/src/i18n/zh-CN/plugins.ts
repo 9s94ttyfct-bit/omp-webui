@@ -92,7 +92,7 @@ export const zh: Record<keyof typeof en, string> = {
 	jobDismiss: "关闭",
 	jobOutput: "omp 的输出",
 	reloaded: "已重新加载插件：{names}",
-	held: "已重新加载插件，模型会在下次刷新上下文时看到（在对话里输入 /refresh 可立即应用）：{names}",
+	held: "已重新加载插件，模型会在下次刷新上下文时看到：{names}",
 	restart: "需要重启才能看到（在其面板中点“重启”）：{names}",
 	paused: "已暂停，恢复并重启后才能看到：{names}",
 	conversation: "新对话",
@@ -138,6 +138,7 @@ export const zh: Record<keyof typeof en, string> = {
 	updatesNotCheckedGit: "从 git、URL 或文件夹安装：只有重新安装才能知道是否有新版本（在“插件”标签页点“升级”）。",
 	updatesErrors: "无法检查",
 	updatesAuto: "自动更新",
+	updatesAutoOwner: "只有这台电脑或通过 Cloudflare Access 登录的页面才能更改自动更新设置。",
 	updatesAutoHint:
 		"omp-webui 启动一分钟后检查一次，之后每 6 小时一次；没有对话在工作、提问、暂停或等待时，自动安装所有新版本。",
 	updatesAutoNext: "下次检查：{when}。",

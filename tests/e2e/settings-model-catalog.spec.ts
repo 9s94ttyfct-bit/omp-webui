@@ -1,3 +1,4 @@
+import { liveModel } from "../support/live-model.ts";
 import { type StubOmlx, startStubOmlx } from "../support/stub-omlx.ts";
 import { expect, test } from "./fixtures.ts";
 
@@ -40,6 +41,6 @@ test("the role's model chooser lists omp's models while Light on a local server 
 	await expect(page.getByTestId("presets-local-note")).toBeVisible();
 	await page.getByTestId("role-model").first().click();
 	const options = page.locator("[cmdk-list]").getByRole("option");
-	await expect(options.filter({ hasText: "Claude Haiku 5.5" })).toBeVisible();
+	await expect(options.filter({ hasText: liveModel.name })).toBeVisible();
 	await expect(options.filter({ hasText: "stub-ollama-model" })).toHaveCount(0);
 });

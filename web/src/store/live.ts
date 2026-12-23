@@ -2,6 +2,7 @@ import type { ExitInfo } from "@shared/exit.ts";
 import type { Goal } from "@shared/goal.ts";
 import { type GoalProposal, PROPOSE_GOAL_TOOL, readProposal } from "@shared/guided-goal.ts";
 import { type AttachedHold, EMPTY_HOLD, statusOf, widgetOf } from "@shared/held-state.ts";
+import type { PanelState } from "@shared/panel-state.ts";
 import type { LiveInfo, OmpFrame, SessionEntry } from "@shared/protocol.ts";
 import { parseRiskTitle } from "@shared/risk-confirm.ts";
 import { commandText } from "../lib/command-notes.ts";
@@ -49,7 +50,7 @@ export interface TodoTask {
 	blocker?: string;
 }
 
-export interface RpcState {
+export interface RpcState extends Pick<PanelState, "planModeEnabled"> {
 	model?: ModelInfo;
 	thinkingLevel?: string;
 	isStreaming: boolean;
@@ -62,6 +63,7 @@ export interface RpcState {
 	sessionName?: string;
 	fastModeEnabled?: boolean;
 	fastModeActive?: boolean;
+	fastModeSupported?: boolean;
 	slowModeSupported?: boolean;
 	slowModeEnabled?: boolean;
 	/**
@@ -315,12 +317,8 @@ export interface LiveState {
 	 */
 	continuing: boolean;
 	/**
-	 * omp is in the read-only plan mode `--plan-yolo` starts it in. omp (18.12 to 19.2) tells RPC clients nothing of plan
-	 * mode (no `get_state` field, no command to enter or leave it), so this is inferred: true from the start for a process
-	 * started with that flag, false once the page has read the hidden `plan-yolo-handoff` entry omp writes when the plan is
-	 * approved (see `pullEntries`). It is the process's, not the session's: omp (18.12 to 19.2) is still in plan mode after
-	 * `/new` or a fork until the plan is approved (the new session's first request again carries "Plan mode active"), so
-	 * `leaveSession` leaves it alone.
+	 * The plan mode omp last reported. Until omp reports it (and on older omps), infer it from `--plan-yolo`
+	 * and the hidden `plan-yolo-handoff` entry that ends it. Changing the session file does not reset that inference.
 	 */
 	planMode: boolean;
 	/**
@@ -848,6 +846,9 @@ export function applyFrame(s: LiveState, f: OmpFrame): LiveState {
 				compacting: null,
 				todoReminder: null,
 			};
+		case "todo_updated":
+			// Changes outside the main agent's todo tool (including subagents) arrive directly since omp 19.8.7.
+			return s.state && Array.isArray(f.phases) ? { ...s, state: { ...s.state, todoPhases: f.phases } } : s;
 		case "todo_reminder":
 			return {
 				...s,

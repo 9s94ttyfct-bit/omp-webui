@@ -1,4 +1,5 @@
 import { ownSession, sessionRow, startLive } from "../support/live.ts";
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn, openFolderBrowser } from "../support/new-chat.ts";
 import { type Msg, type SocketTap, tapSocket } from "../support/socket-tap.ts";
 import { expect, type Page, test } from "./fixtures.ts";
@@ -381,16 +382,16 @@ test("on a phone the switcher stays on the screen and keeps its name for assisti
 	await expect(picker(page)).toHaveAccessibleName(/Permission mode: Ask for commands/);
 });
 
-// ------------------------------------------------------------------ with a model (Claude Haiku 5.5)
+// ------------------------------------------------------------------ with a model
 
 test.describe("with a model", () => {
-	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 	test("Ask every time asks before a command, and Auto-approve switched on mid-conversation stops the asking", async ({
 		page,
 	}) => {
 		await page.goto(newChatIn(WORK()));
-		await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+		await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 		await choose(page, "always-ask");
 
 		await page.getByTestId("composer").fill("Run `echo first-run` with bash, then reply with the single word DONE.");

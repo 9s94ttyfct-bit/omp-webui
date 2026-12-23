@@ -1,11 +1,12 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, test } from "./fixtures.ts";
 
-/** `@file` mention completion in the composer, expanded by omp (real omp + Claude Haiku 5.5). */
+/** `@file` mention completion in the composer, expanded by omp (real omp). */
 
-test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 test("@ completes paths in the working directory and omp reads the mentioned file", async ({ page }) => {
 	const work = process.env.OMPW_E2E_WORK as string;
@@ -15,7 +16,7 @@ test("@ completes paths in the working directory and omp reads the mentioned fil
 	writeFileSync(join(work, "node_modules", "pkg", "mention-notes.txt"), "ignored\n");
 
 	await page.goto(newChatIn(work));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 
 	const composer = page.getByTestId("composer");
 	await composer.fill("What is the secret word in @mention-no");

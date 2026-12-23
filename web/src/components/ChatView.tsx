@@ -67,6 +67,7 @@ import { interruptedTail, retryableTail } from "../lib/retry.ts";
 import { useSavedApproval } from "../lib/saved-approval.ts";
 import { savedGoal } from "../lib/saved-goal.ts";
 import { savedSettings } from "../lib/session-settings.ts";
+import { inRemoteShell } from "../lib/shell-notify.ts";
 import { matches, typingInField } from "../lib/shortcuts.ts";
 import { isCommand } from "../lib/slash.ts";
 import type { StartLive } from "../lib/start-live.ts";
@@ -98,6 +99,7 @@ import { conversationOf, useGuard } from "../store/guard.ts";
 import { useHistory } from "../store/history.ts";
 import { isApproval, type LiveState, type OverlayMessage, type SlashCommand } from "../store/live.ts";
 import { useMdEditor } from "../store/md-editor.ts";
+import { rememberVisit } from "../store/remote-history.ts";
 import { clearGoal, conversationKey, showGoal } from "../store/shown-goal.ts";
 import { ApprovalPicker } from "./ApprovalPicker.tsx";
 import { ArchivedMark } from "./ArchivedMark.tsx";
@@ -176,6 +178,7 @@ const SETTLE_MS = 1000;
 
 /** No streaming messages. A constant, not a new `[]` per render: the scroll effect lists it, and a new one runs it. */
 const NO_OVERLAY: OverlayMessage[] = [];
+const READ_ONLY_ACTIONS: MessageActions = {};
 /** No family loaded yet, no entries yet: one array each, so that what is derived from them is not derived again for a new `[]`. */
 const NO_FAMILY: SessionFileData[] = [];
 const NO_ENTRIES: SessionEntry[] = [];
@@ -718,6 +721,8 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 		attempt,
 		process: live?.entries,
 	});
+	const restore = reading ?? hist.reading;
+	const readOnly = hist.unsynced;
 	const family = hist.members;
 	const loadError = hist.error;
 	// A window opened around an entry on another branch than the file's last: that branch is the one on screen.
@@ -1185,7 +1190,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 		if (inPrompt) composer.current?.focus();
 	}, [pressStop]);
 	useEffect(() => {
-		if (!running) return;
+		if (!running || readOnly) return;
 		const onKey = (e: KeyboardEvent) => {
 			if (!matches("stop", e) || e.defaultPrevented || e.repeat) return;
 			if (typingInField(e.target)) return;
@@ -1203,7 +1208,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [running, escapeStop]);
+	}, [running, escapeStop, readOnly]);
 
 	const navigateTo = useCallback(
 		(dest: { file: string; leaf: string }) => {
@@ -1382,7 +1387,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 
 	const scrolledFor = useRef<string | null | undefined>(undefined);
 	/** Where Back puts the reader, until the transcript has been drawn once. */
-	const resuming = useRef(reading?.anchor ?? null);
+	const resuming = useRef(restore?.anchor ?? null);
 	/** A place put back stays put while what is above it settles (a picture decodes), until the reader moves it. */
 	const settling = useRef<{ segment: string; top: number; until: number } | null>(null);
 	// Stick to the bottom while new content streams in, and jump to the end when a conversation opens: the place the
@@ -1413,17 +1418,19 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	useLayoutEffect(() => {
 		if (scroller.current) settle(scroller.current);
 	});
-	// Where the reader is, for when they leave: Back reopens the conversation there (see `lib/reading.ts`).
-	useEffect(
+	// Capture the reading and the stretch in the same layout, before navigation replaces either.
+	useLayoutEffect(
 		() =>
 			registerReader(() => {
 				const el = scroller.current;
 				const shown = transcript.current;
 				if (!el || !shown || !el.firstElementChild?.childElementCount) return null;
 				const atEnd = following.current && shown.endShown();
-				return { window: shown.window(), anchor: atEnd ? null : readAnchor(el) };
+				const place = { window: shown.window(), anchor: atEnd ? null : readAnchor(el) };
+				if (inRemoteShell() && held && held.file === currentFile && held.asked === viewLeaf) rememberVisit(held, place);
+				return place;
 			}),
-		[following],
+		[following, held, currentFile, viewLeaf],
 	);
 
 	// Reveal a focused entry (from search): show its branch, then scroll to it and flash it.
@@ -1558,7 +1565,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 							type="button"
 							className="flex min-w-0 items-center gap-1.5 rounded-sm hover:text-fg disabled:hover:text-inherit pointer-coarse:min-h-6"
 							title={t("shell.changeFolderStatus", { folder: cwd })}
-							disabled={streaming}
+							disabled={streaming || readOnly}
 							onClick={() => askChangeFolder({ file: currentFile, liveId, cwd })}
 							data-testid="chat-cwd-change"
 						>
@@ -1673,31 +1680,43 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 				{/* The large view covers this column, not the panel: the file it shows is opened from the panel, which stays usable. */}
 				<div className="relative flex min-w-0 flex-1">
 					<div className={cx("flex h-full min-w-0 flex-1 flex-col", big && "invisible")}>
-						<ChatHeader
-							title={titleBlock}
-							quota={quota}
-							quotaForms={{ short: ownQuota || quotaProviders.length > 1, terse: quotaProviders.length > 1 }}
-							usage={usage}
-							onRename={currentFile ? () => setRenaming(title) : undefined}
-							onExport={currentFile ? exportHtml : undefined}
-							controls={canAct ? { live, start: startLive } : undefined}
-							guard={guardToggle}
-							isolation={
-								canAct && live && !live.info.exited && meta?.capabilities?.isolatedEnvironment ? live : undefined
-							}
-							goal={{ held: goalOpenNow, expanded: goalExpanded, toggle: toggleGoal, open: () => openGoal() }}
-							onLoaded={openLoaded}
-							panelToggle={panelToggle}
-							status={<StatusMenuRows live={live} entries={fileEntries} stats={figures} folds={statusFolds} />}
-							statusInMenu={statusFolds.includes("time") || statusFolds.includes("goal")}
-							holds={JSON.stringify([
-								title,
-								repoInHeader ? repoName : cwd,
-								isArchived,
-								live?.planMode,
-								live?.info.mode,
-							])}
-						/>
+						{readOnly ? (
+							<header className="flex h-13 shrink-0 items-center gap-3 border-b border-border px-4">
+								{titleBlock(false)}
+								<span className="text-xs text-warning" role="status" data-testid="history-unsynced">
+									{t("chat.remoteUnsynced")}
+								</span>
+								<button type="button" className="text-xs underline" onClick={retryLoad}>
+									{t("common.retry")}
+								</button>
+							</header>
+						) : (
+							<ChatHeader
+								title={titleBlock}
+								quota={quota}
+								quotaForms={{ short: ownQuota || quotaProviders.length > 1, terse: quotaProviders.length > 1 }}
+								usage={usage}
+								onRename={currentFile ? () => setRenaming(title) : undefined}
+								onExport={currentFile ? exportHtml : undefined}
+								controls={canAct ? { live, start: startLive } : undefined}
+								guard={guardToggle}
+								isolation={
+									canAct && live && !live.info.exited && meta?.capabilities?.isolatedEnvironment ? live : undefined
+								}
+								goal={{ held: goalOpenNow, expanded: goalExpanded, toggle: toggleGoal, open: () => openGoal() }}
+								onLoaded={openLoaded}
+								panelToggle={panelToggle}
+								status={<StatusMenuRows live={live} entries={fileEntries} stats={figures} folds={statusFolds} />}
+								statusInMenu={statusFolds.includes("time") || statusFolds.includes("goal")}
+								holds={JSON.stringify([
+									title,
+									repoInHeader ? repoName : cwd,
+									isArchived,
+									live?.planMode,
+									live?.info.mode,
+								])}
+							/>
+						)}
 						{guardUnavailable ? (
 							<Suspense fallback={null}>
 								<GuardNotice homes={guardHomes} />
@@ -1736,12 +1755,12 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 										toolResults={toolResults}
 										live={live}
 										streaming={streaming || maybeRunning}
-										actions={actions}
+										actions={readOnly ? READ_ONLY_ACTIONS : actions}
 										focusId={focusId}
 										hasFile={Boolean(currentFile)}
 										commandNotes={commandNotes}
-										onReopen={currentFile ? reopen : null}
-										restore={reading?.window}
+										onReopen={currentFile && !readOnly ? reopen : null}
+										restore={restore?.window}
 										history={hist}
 										before={
 											<>
@@ -1798,6 +1817,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 						 */}
 						<div
 							ref={chatBottom}
+							inert={readOnly}
 							className="flex max-h-[var(--vvh,none)] min-h-0 flex-col px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 [&[data-keyboard]]:pb-2 [&[data-short]:not([data-keyboard])]:overflow-y-auto [&[data-short]:not([data-keyboard])]:overscroll-contain"
 							data-chat-bottom
 							data-asking={asking || undefined}
@@ -1922,7 +1942,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 														)
 												: undefined
 										}
-										disabled={busy}
+										disabled={busy || readOnly}
 										queue={queue}
 										onSend={send}
 										draft={draft}
@@ -2063,7 +2083,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 						</ErrorBoundary>
 					) : null}
 				</div>
-				{panelOpen || swipeMount === "panel" ? (
+				{!readOnly && (panelOpen || swipeMount === "panel") ? (
 					<RightPanel
 						live={live}
 						file={currentFile}

@@ -169,6 +169,7 @@ export const en = {
 	retryRecovered: "Recovered after {n} retries",
 	retryNow: "Retry now",
 	retryNowFailed: "Couldn't retry: {error}",
+	remoteUnsynced: "Not synced · Read only",
 	retryOverdueTitle: "omp hasn't retried yet",
 	retryOverdue: "It should have retried {late} ago. Retry now, or cancel to leave the failed turn as it is.",
 	retryPausedNote: "Paused: omp retries once you resume.",
@@ -179,10 +180,9 @@ export const en = {
 	usageLimitResumes: "Retries by itself in {time} (about {at})",
 	usageLimitReset: "The limit has reset · retrying…",
 
-	// Plan mode (omp's `--plan-yolo`)
+	// Plan mode
 	planBadge: "Plan mode",
-	planBadgeTitle:
-		"Read-only plan mode (started with --plan-yolo): omp researches and writes a plan, and moves on to implement it once the plan is approved. omp cannot switch plan mode on or off from the web UI; to work without it, start a new chat without that option.",
+	planBadgeTitle: "omp researches and writes a plan before implementing it.",
 
 	// A project folder's isolated environment (`shared/isolated-env.ts`)
 	isolatedBadge: "Isolated",

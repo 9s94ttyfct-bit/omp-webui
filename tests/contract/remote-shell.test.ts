@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PREF } from "../../shared/prefs.ts";
 import { REMOTE_LOCKS_OUT, REMOTE_SHELL_OFF } from "../../shared/remote.ts";
 import { type AccessKey, EMAIL, type Jwks, makeKey, startJwks } from "../support/access-jwt.ts";
 import { pollUntil } from "../support/poll.ts";
@@ -231,6 +232,59 @@ test("a page that is not the person's own runs no slash command omp runs itself 
 	} finally {
 		remote.close();
 		await setRemoteShell(true);
+	}
+}, 60_000);
+
+test("token-only pages cannot use the newer reload or its refresh alias, even with shells on", async () => {
+	const local = await connect(s);
+	const chat = await request<{ liveId: string }>(local, { t: "open", target: { kind: "new", cwd: root } });
+	const command = { method: "POST", headers: { "x-omp-webui": "1", "content-type": "application/json" } };
+	const body = JSON.stringify({ live: chat.liveId });
+	const refresh = (client: Pick<RemoteClient, "fetch">) => client.fetch("/api/controls/refresh", command, body);
+	try {
+		const { commands } = await request<{ commands: { name: string; source: string }[] }>(local, {
+			t: "rpc",
+			liveId: chat.liveId,
+			command: { type: "get_available_commands" },
+		});
+		if (!commands.some((c) => c.name === "reload" && c.source === "builtin")) {
+			// The old `/refresh` did not reload context sources and is still available where omp offers it.
+			const legacy = commands.some((c) => c.name === "refresh" && c.source === "builtin");
+			expect((await refresh(phone)).status).toBe(legacy ? 200 : 501);
+			return;
+		}
+
+		for (const shells of [true, false]) {
+			await setRemoteShell(shells);
+			const remote = await phone.socket();
+			if (!remote) throw new Error("the tunnel refused the page");
+			try {
+				for (const message of ["/reload", "  /reload tree keep", "/refresh", "/REFRESH keep"]) {
+					const sent = request(remote, {
+						t: "rpc",
+						liveId: chat.liveId,
+						command: { type: "prompt", message },
+					});
+					expect(await rejectionOf(sent), message).toThrow("may use /reload");
+				}
+				expect((await refresh(phone)).status).toBe(403);
+			} finally {
+				remote.close();
+			}
+		}
+		const auto = await phone.fetch(
+			"/api/prefs",
+			command,
+			JSON.stringify({ changes: { [PREF.extensionsAutoUpdate]: "on" } }),
+		);
+		expect(auto.status).toBe(403);
+		const owner = await refresh(signedIn);
+		expect(owner.status).toBe(200);
+		expect(await owner.json()).toMatchObject({ text: expect.stringMatching(/^(Applied|Nothing to apply)/) });
+	} finally {
+		await setRemoteShell(true);
+		await request(local, { t: "close", liveId: chat.liveId });
+		local.close();
 	}
 }, 60_000);
 

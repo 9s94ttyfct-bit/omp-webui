@@ -196,6 +196,7 @@ export class Socket {
 		try {
 			const answer = await fetch("/api/meta", { redirect: "manual", cache: "no-store" });
 			if (answer.type === "opaqueredirect") location.reload();
+			else if (answer.status === 401 || answer.status === 403) window.dispatchEvent(new Event("ompw-unauthorized"));
 		} catch {
 			// The network is out: the next try finds out when it is back.
 		} finally {

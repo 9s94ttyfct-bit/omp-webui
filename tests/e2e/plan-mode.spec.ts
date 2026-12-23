@@ -1,12 +1,11 @@
 import { newChatIn } from "../support/new-chat.ts";
+import { ompAtLeast } from "../support/omp-version.ts";
 import { type Msg, type SocketTap, tapSocket } from "../support/socket-tap.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
- * Read-only plan mode (`--plan-yolo`) in the chat header. omp tells the page nothing of it and has no command to enter or
- * leave it, so the header shows it for a conversation whose omp was started with the flag until omp's hidden
- * `plan-yolo-handoff` entry says the plan was approved, and `/plan` points at New chat. No model is called: the chat
- * is opened with a `!command`, and the handoff is the entries answer the page gets.
+ * The header follows the real builtin `/plan` where supported. The legacy tests give the page an older omp's state
+ * and catalog: it falls back to the `--plan-yolo` flag and the hidden handoff entry, and `/plan` points at New chat.
  */
 
 const HANDOFF = {
@@ -33,9 +32,23 @@ async function sendProbe(page: Page, probe: string): Promise<void> {
 	await expect(page.getByText(probe, { exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
-/** A new chat started with the `--plan-yolo` option checked, opened on a `!command` (it needs the process, not a model). */
+/** A legacy plan-yolo chat, opened on a `!command` so it needs the process but not a model. */
 async function planChat(page: Page, probe: string): Promise<{ tap: SocketTap; liveId: string }> {
 	const tap = await tapSocket(page);
+	tap.rewrite((msg, request) => {
+		if (request?.command?.type === "get_state" && msg.ok === true) {
+			const { planModeEnabled: _ignored, ...data } = msg.data as Record<string, unknown>;
+			return { ...msg, data };
+		}
+		if (request?.command?.type === "get_available_commands" && msg.ok === true) {
+			const data = msg.data as { commands: { name: string }[] };
+			return { ...msg, data: { ...data, commands: data.commands.filter((c) => c.name !== "plan") } };
+		}
+		const frame = msg.frame as { type?: string; commands: { name: string }[] } | undefined;
+		return msg.t === "frame" && frame?.type === "available_commands_update"
+			? { ...msg, frame: { ...frame, commands: frame.commands.filter((c) => c.name !== "plan") } }
+			: msg;
+	});
 	await page.addInitScript(() => localStorage.setItem("ompw.autoTitle", "off"));
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
 	await page.getByRole("button", { name: /^(Options|选项)/ }).click();
@@ -53,8 +66,7 @@ test("a --plan-yolo chat shows Plan mode in its header until omp's handoff entry
 	const badge = page.getByTestId("plan-badge");
 	await expect(badge).toBeVisible();
 	await expect(badge).toContainText("Plan mode");
-	await expect(badge).toHaveAttribute("title", /--plan-yolo/);
-	await expect(badge).toHaveAttribute("title", /cannot switch plan mode on or off/);
+	await expect(badge).toHaveAttribute("title", /writes a plan before implementing it/);
 
 	// Other hidden entries do not end it.
 	tap.answer("get_entries", () => ({
@@ -84,6 +96,22 @@ test("a chat started without --plan-yolo shows no Plan mode", async ({ page }) =
 	await expect(page.getByTestId("plan-badge")).toHaveCount(0);
 });
 
+test("a catalogued /plan toggles the header badge without calling a model", async ({ page }) => {
+	test.skip(!ompAtLeast("19.8.4"), "omp does not expose /plan in its RPC catalog");
+	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
+	await sendProbe(page, "builtin-plan-probe");
+	const composer = page.getByTestId("composer");
+	const badge = page.getByTestId("plan-badge");
+	await expect(badge).toHaveCount(0);
+	await composer.fill("/plan");
+	await composer.press("Enter");
+	await expect(badge).toBeVisible();
+	await composer.fill("/plan off");
+	await composer.press("Enter");
+	await expect(badge).toHaveCount(0);
+	await expect(page.getByTestId("slash-unknown")).toHaveCount(0);
+});
+
 test("/plan is held back with where plan mode lives, and New chat takes you there", async ({ page }) => {
 	await planChat(page, "plan-slash-probe");
 	const composer = page.getByTestId("composer");
@@ -102,9 +130,9 @@ test("the badge and the /plan hint are in Chinese with the interface in Chinese"
 	await planChat(page, "plan-zh-probe");
 	const badge = page.getByTestId("plan-badge");
 	await expect(badge).toContainText("计划模式");
-	await expect(badge).toHaveAttribute("title", /--plan-yolo/);
+	await expect(badge).toHaveAttribute("title", /先调研并写出计划/);
 	const composer = page.getByTestId("composer");
 	await composer.fill("/plan");
 	await composer.press("Enter");
-	await expect(page.getByTestId("slash-unknown")).toContainText("无法开启或退出计划模式");
+	await expect(page.getByTestId("slash-unknown")).toContainText("此对话不支持 /plan");
 });

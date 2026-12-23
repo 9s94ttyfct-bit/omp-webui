@@ -7,6 +7,7 @@ import { post } from "../lib/api.ts";
 import { forgetDraft } from "../lib/drafts.ts";
 import { shortPath } from "../lib/format.ts";
 import { useApp } from "../store/app.ts";
+import { forgetVisits } from "../store/remote-history.ts";
 import { Options, offered } from "./CleanupOptions.tsx";
 import { sessionLabel } from "./SessionItem.tsx";
 import { Button, Modal, Spinner } from "./ui.tsx";
@@ -121,6 +122,7 @@ export function DeleteDialog({
 				}),
 			);
 		if (activeFile && deleted.includes(activeFile)) setView({ kind: "new" });
+		for (const file of deleted) forgetVisits(file);
 		await loadSessions();
 		// omp can report a failure for a delete that did remove the file: whatever the list no longer has is gone.
 		const left = new Set(useApp.getState().sessions.map((s) => s.file));

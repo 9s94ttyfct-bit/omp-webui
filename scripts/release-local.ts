@@ -9,7 +9,7 @@
  * on, is still running on, or failed on is refused with the run's link.
  * Then it does what only this Mac can: the unit and contract tests that only macOS runs (`test:mac`, scripts/mac-tests.ts:
  * the app's Swift shell, signing, the disk image and the updater's install steps, which CI's Linux skips), the tests that
- * call a real model (`test:live`: they need this machine's Anthropic login, which CI never has, and refuse to run without
+ * call a real model (`test:live`: they need this machine's selected provider login, which CI never has, and refuse to run without
  * it), the app signed with the identity in its keychain (scripts/signing-identity.ts) and the dmg. It works from a clean
  * checkout of the commit it releases in a temporary worktree, so nothing uncommitted here goes in. Any failure stops it
  * before anything is tagged or published.

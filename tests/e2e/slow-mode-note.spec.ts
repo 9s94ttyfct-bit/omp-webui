@@ -121,6 +121,23 @@ async function panelWith(page: Page, n: number, title: string, state: Record<str
 	return { ...only, answer };
 }
 
+test("Fast can be cleared but not enabled on a model that forces it, and follows a model change", async ({ page }) => {
+	const p = await panelWith(page, 0xe9, "Fixed fast mode", {
+		fastModeSupported: false,
+		fastModeEnabled: true,
+		fastModeActive: true,
+	});
+	const row = panel(p.page).getByTestId("fast-mode");
+	await expect(row.getByRole("radio", { name: "On" })).toBeDisabled();
+	await expect(row.getByRole("radio", { name: "Off" })).toBeEnabled();
+	await expect(note(p.page, "fast-mode")).toContainText("always runs");
+	const liveId = p.tap.sent.findLast((m) => m.t === "rpc")?.liveId as string;
+	p.answer({ model: OPENAI, fastModeSupported: true });
+	p.tap.push({ t: "frame", liveId, frame: { type: "model_changed" } });
+	await expect(row.getByRole("radio", { name: "On" })).toBeEnabled();
+	await expect(note(p.page, "fast-mode")).toHaveCount(0);
+});
+
 const aboutSlow = async (page: Page, label: string, lang = "en") => {
 	const button = panel(page).getByTestId("slow-mode-info");
 	await expect(button).toHaveAccessibleName(lang === "en" ? `About “${label}”` : `关于“${label}”`);

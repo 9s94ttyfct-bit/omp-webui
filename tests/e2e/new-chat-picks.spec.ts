@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { liveModel, modelRef } from "../support/live-model.ts";
 import { newChatIn, openFolderBrowser } from "../support/new-chat.ts";
 import { choose, readOptions } from "../support/select.ts";
 import { type SocketTap, tapSocket } from "../support/socket-tap.ts";
@@ -84,7 +85,7 @@ test("a model chosen before the folder changes is on the process started for the
 	const tap = await newChat(page);
 	await pickOtherModel(page, tap);
 	const picked = tap.commands("set_model")[0];
-	await expect(page.getByTestId("model-picker")).not.toContainText("Haiku 5.5");
+	await expect(page.getByTestId("model-picker")).not.toContainText(liveModel.name);
 	const label = await page.getByTestId("model-picker").innerText();
 
 	const started = opens(tap).length;
@@ -111,12 +112,12 @@ test("a choice the new process refuses is dropped with a warning, and the proces
 	let sets = 0;
 	tap.answer("set_model", () => (sets++ === 0 ? undefined : { ok: false, error: "Model not found: gone" }));
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText("Haiku 5.5", { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 	await pickOtherModel(page, tap);
 
 	await restartThroughOptions(page, tap, "dropped");
 	await expect(page.getByTestId("toast").filter({ hasText: "Model not found: gone" })).toBeVisible({ timeout: 60_000 });
-	await expect(page.getByTestId("model-picker")).toContainText("Haiku 5.5");
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name);
 
 	// It is not tried again on the next process.
 	await restartThroughOptions(page, tap, "dropped again");
@@ -153,7 +154,7 @@ test.describe("per mode", () => {
 		const tap = await newChat(page);
 		await pickOtherModel(page, tap);
 		const picked = tap.commands("set_model")[0];
-		await expect(page.getByTestId("model-picker")).not.toContainText("Haiku 5.5");
+		await expect(page.getByTestId("model-picker")).not.toContainText(liveModel.name);
 		const label = await page.getByTestId("model-picker").innerText();
 
 		await chip(page, "light");
@@ -174,7 +175,7 @@ test.describe("per mode", () => {
 		await pickOtherModel(page, tap);
 		const picked = tap.commands("set_model")[0];
 		// The model picker shows the pick once omp has answered; its label is read then.
-		await expect(page.getByTestId("model-picker")).not.toContainText("Haiku 5.5");
+		await expect(page.getByTestId("model-picker")).not.toContainText(liveModel.name);
 		const label = await page.getByTestId("model-picker").innerText();
 
 		await chip(page, "light");
@@ -200,23 +201,23 @@ test.describe("presets", () => {
 		request,
 	}) => {
 		const csrf = { "x-omp-webui": "1" };
-		const haiku = "anthropic/claude-haiku-5-5";
+		const other = liveModel.other;
 		await request.post("/api/model-config/preset/save", { headers: csrf, data: { name: "fast" } });
 		await request.post("/api/model-config/preset/save", {
 			headers: csrf,
 			data: {
 				name: "deep",
-				roles: { default: "anthropic/claude-sonnet-5-5:high", smol: haiku, slow: haiku, tiny: haiku, commit: haiku },
+				roles: { default: `${other.model}:high`, smol: modelRef, slow: modelRef, tiny: modelRef, commit: modelRef },
 				defaultThinkingLevel: "high",
 			},
 		});
 		const tap = await newChat(page);
 		await page.getByTestId("preset-picker").click();
 		await page.getByTestId("preset-menu").locator('[data-preset="deep"]').click();
-		await expect(page.getByTestId("model-picker")).toContainText("Sonnet 5.5", { timeout: 30_000 });
+		await expect(page.getByTestId("model-picker")).toContainText(other.name, { timeout: 30_000 });
 
 		await restartThroughOptions(page, tap, "kept");
-		await expect(page.getByTestId("model-picker")).toContainText("Sonnet 5.5", { timeout: 60_000 });
+		await expect(page.getByTestId("model-picker")).toContainText(other.name, { timeout: 60_000 });
 		await expect(page.getByTestId("preset-picker")).toContainText("deep");
 		expect(tap.sent.filter((m) => m.t === "model_preset").map((m) => m.name)).toEqual(["deep", "deep"]);
 	});

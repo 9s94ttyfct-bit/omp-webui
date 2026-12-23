@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
@@ -81,10 +82,10 @@ test("Pause freezes a running command and every process under omp; Resume contin
 	await expect(page.getByText("pause-23")).toBeVisible({ timeout: 15_000 });
 });
 
-test("Pause works on a model turn and Resume finishes it (Claude Haiku 5.5)", async ({ page }) => {
-	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test("Pause works on a model turn and Resume finishes it", async ({ page }) => {
+	test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 	const composer = page.getByTestId("composer");
 	await composer.fill("Use the bash tool to run `sleep 2`, then reply with exactly: RESUMED-OK");
 	await composer.press("Enter");

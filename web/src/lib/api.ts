@@ -41,7 +41,10 @@ export class ApiError extends Error {
 }
 
 async function fail(res: Response): Promise<never> {
-	if (res.status === 401 && typeof window !== "undefined") {
+	if (
+		typeof window !== "undefined" &&
+		(res.status === 401 || (res.status === 403 && /\/api\/(sessions|meta)$/.test(res.url)))
+	) {
 		window.dispatchEvent(new Event("ompw-unauthorized"));
 	}
 	const body = await res.json().catch(() => ({ error: httpText(res) }));
@@ -114,6 +117,12 @@ declare global {
 /** An early request nobody asked for in this long is forgotten (the page went elsewhere); a response is not kept for a later visit. */
 const EARLY_MS = 30_000;
 let early: Early | undefined;
+
+/** Discard validators with their bodies: a removed file or a lost login must not reuse a previous answer. */
+export function forgetHistory(file?: string): void {
+	for (const [k, { answer }] of tails) if (!file || answer.file === file) tails.delete(k);
+	if (!file || early?.url === `/api/family?${historyQuery(file, { kind: "tail" })}`) early = undefined;
+}
 
 function historyQuery(file: string, req: HistoryRequest): URLSearchParams {
 	const q = new URLSearchParams({ file, view: req.kind });
@@ -512,13 +521,18 @@ export const controls = {
 	/**
 	 * A skill on or off for every conversation; `overridden` names the settings layer that decides for this folder. `held`:
 	 * the conversation's omp (19.7 and later) gives its model the change at its next context refresh (`refreshContext`).
+	 * `canApply`: false if this page cannot apply that change immediately.
 	 */
 	setSkill: (target: ControlTarget, name: string, enabled: boolean) =>
-		post<{ ok: true; overridden: string | null; held: boolean }>("/api/controls/skill", { ...target, name, enabled }),
+		post<{ ok: true; overridden: string | null; held: boolean; canApply?: false }>("/api/controls/skill", {
+			...target,
+			name,
+			enabled,
+		}),
 	/** A plugin on or off; `reloaded`: the conversation's running omp has reloaded its plugins. `held`: as `setSkill`'s. */
 	setPlugin: (target: ControlTarget, name: string, enabled: boolean, scope: string | null) =>
 		post<{ ok: true; reloaded: boolean; held: boolean }>("/api/controls/plugin", { ...target, name, enabled, scope }),
-	/** The conversation's omp gives its model the changes it holds now (`/refresh`: one prompt-cache break); omp's answer. */
+	/** The conversation's omp gives its model the changes it holds now (one prompt-cache break); omp's answer. */
 	refreshContext: (live: string) => post<{ ok: true; text: string }>("/api/controls/refresh", { live }),
 	/**
 	 * An MCP server of a running conversation on or off in the config it is defined in (`scope`: `user`, `project`).

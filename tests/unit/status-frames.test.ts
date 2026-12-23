@@ -75,7 +75,11 @@ test("a list omp cleared is gone from the page at once, with its reminder", () =
 		todoPhases: [{ name: "Build", tasks: [{ content: "a", status: "completed" }] }],
 	} satisfies RpcState;
 	const before: LiveState = { ...fold([reminder]), state };
-	const s = fold([{ type: "todo_auto_clear" }], before);
+	const phases = [{ name: "Ship", tasks: [{ content: "Check package", status: "in_progress" }] }];
+	const updated = fold([{ type: "todo_updated", phases }], before);
+	expect(updated.state?.todoPhases).toEqual(phases);
+	expect(updated.state?.steeringMode).toBe("all");
+	const s = fold([{ type: "todo_auto_clear" }], updated);
 	expect(s.state?.todoPhases).toEqual([]);
 	expect(s.todoReminder).toBeNull();
 	// Before any state has arrived there is nothing to clear, and nothing breaks.

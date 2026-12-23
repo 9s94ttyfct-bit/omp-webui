@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { hostResult, proposeGoalTool } from "../../shared/guided-goal.ts";
 import type { LiveInfo } from "../../shared/protocol.ts";
 import { type Frame, watchFrames } from "../support/frames.ts";
+import { modelRef } from "../support/live-model.ts";
 import { canCallModel } from "../support/omp-env.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { connect, request } from "../support/ws.ts";
@@ -20,7 +21,7 @@ afterAll(async () => {
 	await s?.stop();
 });
 
-const MODEL = "anthropic/claude-haiku-5-5";
+const MODEL = modelRef;
 
 const rpc = <T>(ws: WebSocket, liveId: string, command: Record<string, unknown>) =>
 	request<T>(ws, { t: "rpc", liveId, command });

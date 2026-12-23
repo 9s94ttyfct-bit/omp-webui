@@ -1,19 +1,20 @@
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, test } from "./fixtures.ts";
 
 /**
- * One real run (omp + Claude Haiku 5.5, in the isolated agent dir): the chat lists a subagent as a job while it
+ * One real run (omp, in the isolated agent dir): the chat lists a subagent as a job while it
  * works, its live view shows what it does, and the conversation's total counts what it cost.
  */
 
-test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 test("a real subagent is listed while it runs, can be watched, and is counted in the total once done", async ({
 	page,
 }) => {
 	test.setTimeout(300_000);
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 	await page
 		.getByTestId("composer")
 		.fill(

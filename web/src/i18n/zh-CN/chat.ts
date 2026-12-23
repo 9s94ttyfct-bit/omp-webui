@@ -120,6 +120,7 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	composerAttach: "添加文件",
 	composerMore: "更多控制",
 	composerOffline: "重新连接后才能发送",
+	remoteUnsynced: "未同步 · 只读",
 	imageTooLarge: "“{name}”太大（{size}），单张图片最大 {limit}。",
 	imagesTooLarge: "未添加“{name}”：加上它后这条消息的图片共 {total}，超过 {limit} 的上限。",
 	composerSteer: "引导",
@@ -192,12 +193,10 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	slashWebHotkeys: "所有快捷键都列在“设置 › 键盘快捷键”里：按 ? 即可打开，也可以直接打开设置。",
 	slashWebPause: "omp 工作时，用“停止”旁边的“暂停”按钮。",
 	slashWebGoal: "用对话顶部的“设置目标”。",
-	slashWebPlan:
-		"网页版无法开启或退出计划模式。要从只读的计划模式开始，请在新对话页的“选项”里勾选 --plan-yolo 再开一个新对话；计划获批之前，对话顶部会一直显示“计划模式”。",
+	slashWebPlan: "此对话不支持 /plan。要从只读的计划模式开始，请在“新对话 › 选项”中勾选 --plan-yolo。",
 
 	planBadge: "计划模式",
-	planBadgeTitle:
-		"只读的计划模式（以 --plan-yolo 启动）：omp 先调研并写出计划，计划获批后自动转入实施。网页版无法开启或退出计划模式；想不受它约束，请开一个不带该选项的新对话。",
+	planBadgeTitle: "omp 会先调研并写出计划，再开始实施。",
 
 	isolatedBadge: "独立环境",
 	isolatedBadgeTitle:

@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import type { LiveInfo, SessionSummary } from "../../shared/protocol.ts";
 import { writeSimpleSession } from "../support/fixtures.ts";
 import { messageWhere, watchFrames } from "../support/frames.ts";
+import { liveModel } from "../support/live-model.ts";
 import { apply, call, exportTo, uploadAndVerify } from "../support/migrate-http.ts";
 import { canCallModel } from "../support/omp-env.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
@@ -13,7 +14,7 @@ import { connect, request } from "../support/ws.ts";
 /**
  * The smoke of #572 with a real model: a conversation made on one Mac, under its home folder, is moved to another Mac with
  * another home folder, opened and resumed there by a real omp, and the model answers from the moved transcript. One short
- * turn, on Claude Haiku 5.5 (the model the conversation recorded and the only one the test servers are set to use). Skipped
+ * turn, on the model the conversation recorded and the only one the test servers are set to use. Skipped
  * where no model can be called.
  */
 
@@ -82,8 +83,8 @@ test.if(canCallModel())(
 			.map((f) => JSON.stringify(f.message))
 			.join("\n");
 		expect(answer).toContain(WORD);
-		// Only Haiku answered.
-		expect(answer).not.toMatch(/"model":"(?!claude-haiku-5-5)[^"]+"/);
+		const models = new Set([...answer.matchAll(/"model":"([^"]+)"/g)].map((m) => m[1]));
+		expect(models).toEqual(new Set([liveModel.id]));
 		await request(ws, { t: "close", liveId: live.liveId });
 		ws.close();
 	},

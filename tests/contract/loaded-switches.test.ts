@@ -7,6 +7,7 @@ import type { LiveInfo } from "../../shared/protocol.ts";
 import { has } from "../support/needs.ts";
 import { holdsContextChanges } from "../support/omp-version.ts";
 import { pollUntil } from "../support/poll.ts";
+import { proxiedClient } from "../support/remote-client.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { type StubOmlx, startStubOmlx } from "../support/stub-omlx.ts";
 import { connect, request } from "../support/ws.ts";
@@ -150,8 +151,14 @@ test("a skill is turned off for every conversation, and omp stops offering it; t
 		expect(config).toContain("skill:demo-skill");
 		expect(config).toContain("rule:keep-me");
 
-		const on = await send("/api/controls/skill", { live: chat.info.liveId, name: "demo-skill", enabled: true });
+		const newer = (await chat.commands()).includes("reload");
+		const on = await proxiedClient(s).fetch(
+			"/api/controls/skill",
+			{ method: "POST", headers: { "x-omp-webui": "1", "content-type": "application/json" } },
+			JSON.stringify({ live: chat.info.liveId, name: "demo-skill", enabled: true }),
+		);
 		expect(on.status).toBe(200);
+		expect(await on.json()).toEqual({ ok: true, overridden: null, held: HELD, ...(newer ? { canApply: false } : {}) });
 		await pollUntil(async () => (await chat.commands()).includes("skill:demo-skill"), "omp to offer the skill again");
 		const back = skillsOf(await loaded(`live=${chat.info.liveId}`));
 		expect(back.find((k) => k.name === "demo-skill")).toMatchObject({
@@ -166,7 +173,7 @@ test("a skill is turned off for every conversation, and omp stops offering it; t
 	}
 }, 120_000);
 
-test("Apply now has omp give its model the changes it holds (/refresh), and says what omp answered", async () => {
+test("Apply now has omp give its model the changes it holds, and says what omp answered", async () => {
 	const chat = await open({ kind: "new", cwd: s.work });
 	try {
 		const res = await send("/api/controls/refresh", { live: chat.info.liveId });
@@ -349,6 +356,46 @@ test("a plugin is switched with omp's CLI and the conversation's omp reloads it,
 		}
 		expect(await chat.commands()).toEqual(expect.arrayContaining(["skill:npm-skill", "skill:mk-skill"]));
 		expect(pluginsOf(await loaded(`live=${chat.info.liveId}`)).every((p) => p.enabled)).toBe(true);
+	} finally {
+		await chat.close();
+	}
+}, 120_000);
+
+test("token-only plugin switches save changes but cannot trigger the newer reload in a conversation", async () => {
+	const chat = await open({ kind: "new", cwd: s.work });
+	try {
+		const newer = (await chat.commands()).includes("reload");
+		const state = newer ? "restart" : HELD ? "held" : "reloaded";
+		const phone = proxiedClient(s);
+		for (const [path, body, answer] of [
+			[
+				"/api/controls/plugin",
+				{ live: chat.info.liveId, name: "npm-plugin", enabled: false },
+				{ ok: true, reloaded: !newer, held: !newer && HELD },
+			],
+			[
+				"/api/plugins/enable",
+				{ id: "npm-plugin", cwd: s.work, enabled: false },
+				{ reloads: expect.arrayContaining([expect.objectContaining({ liveId: chat.info.liveId, state })]) },
+			],
+		] as const) {
+			try {
+				expect(await chat.commands()).toContain("skill:npm-skill");
+				const off = await phone.fetch(
+					path,
+					{ method: "POST", headers: { "x-omp-webui": "1", "content-type": "application/json" } },
+					JSON.stringify(body),
+				);
+				expect(off.status).toBe(200);
+				expect(await off.json()).toEqual(answer);
+				const data = await loaded(`live=${chat.info.liveId}`);
+				expect(pluginsOf(data).find((p) => p.name === "npm-plugin")?.enabled).toBe(false);
+				expect((await chat.commands()).includes("skill:npm-skill")).toBe(newer);
+			} finally {
+				const on = await send("/api/controls/plugin", { live: chat.info.liveId, name: "npm-plugin", enabled: true });
+				expect(on.status).toBe(200);
+			}
+		}
 	} finally {
 		await chat.close();
 	}

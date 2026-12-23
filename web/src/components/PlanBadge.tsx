@@ -3,7 +3,7 @@ import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { Badge } from "./ui.tsx";
 
-/** Marks a conversation whose omp is in the read-only plan mode `--plan-yolo` started it in (see `LiveState.planMode`). */
+/** Marks a conversation whose omp is in plan mode. */
 export function PlanBadge() {
 	const t = useT();
 	return (

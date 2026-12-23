@@ -1,13 +1,14 @@
+import { liveModel } from "../support/live-model.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, test } from "./fixtures.ts";
 
-/** Messages queued while the agent works (real omp + Claude Haiku 5.5). */
+/** Messages queued while the agent works (real omp). */
 
-test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs an Anthropic token (omp token anthropic)");
+test.skip(!process.env.OMPW_E2E_HAS_TOKEN, "needs a model login");
 
 test("Stop withdraws queued messages back into the composer", async ({ page }) => {
 	await page.goto(newChatIn(process.env.OMPW_E2E_WORK as string));
-	await expect(page.getByTestId("model-picker")).toContainText(/haiku/i, { timeout: 60_000 });
+	await expect(page.getByTestId("model-picker")).toContainText(liveModel.name, { timeout: 60_000 });
 	const composer = page.getByTestId("composer");
 	await composer.fill("Run `sleep 20` with the bash tool, then reply FINISHED.");
 	await page.getByTestId("send").click();

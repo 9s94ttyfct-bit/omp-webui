@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { platformId } from "../../server/platform/capabilities.ts";
 import { FIXTURE_CWD, type SeededFixtures, seedFixtures } from "./fixtures.ts";
+import { liveModel, modelRef } from "./live-model.ts";
 import { hostEnv, isolatedEnv } from "./omp-env.ts";
 import { removeRelayDir } from "./relay-dirs.ts";
 import { removeScratch } from "./scratch.ts";
@@ -63,7 +64,7 @@ export interface TestServer {
  * fixture sessions; models default to Claude Haiku 5.5. Runs under Node and Bun.
  * `serverEnv` sets server settings for this test (e.g. `OMP_WEBUI_DIST`); the
  * shell's own `OMP_WEBUI_*` are never passed on (see `hostEnv`). `opts.login: false` starts it without the
- * Anthropic login (none is read from the machine or handed to omp): for runs that call no model.
+ * model login (none is read from the machine or handed to omp): for runs that call no model.
  */
 export async function startTestServer(
 	port = 0,
@@ -129,17 +130,17 @@ async function boot(
 ): Promise<TestServer> {
 	const env = await isolatedEnv(root, { ...opts, ...(process.env.OMPW_E2E_OFFLINE ? { login: false } : {}) });
 	const agentDir = env.PI_CODING_AGENT_DIR;
-	// Every role omp may use (titles use tiny/commit) points at Haiku, so nothing falls back to a local model.
+	// Every role omp may use (titles use tiny/commit) points at the selected model.
 	// Word completion is pinned to the n-gram predictor: `auto` would also download and run SmolLM locally.
 	writeFileSync(
 		join(agentDir, "config.yml"),
 		[
 			"modelRoles:",
-			"  default: anthropic/claude-haiku-5-5:low",
-			"  smol: anthropic/claude-haiku-5-5",
-			"  slow: anthropic/claude-haiku-5-5",
-			"  tiny: anthropic/claude-haiku-5-5:low",
-			"  commit: anthropic/claude-haiku-5-5",
+			`  default: ${modelRef}:low`,
+			`  smol: ${modelRef}`,
+			`  slow: ${modelRef}`,
+			`  tiny: ${modelRef}:low`,
+			`  commit: ${modelRef}`,
 			"spelling:",
 			"  autocomplete: ngram",
 			"",
@@ -369,7 +370,7 @@ async function boot(
 		agentDir,
 		work,
 		tmpDir,
-		hasToken: Boolean(env.ANTHROPIC_OAUTH_TOKEN),
+		hasToken: Boolean(env[liveModel.tokenEnv]),
 		accessToken,
 		fixtures,
 		async stop() {

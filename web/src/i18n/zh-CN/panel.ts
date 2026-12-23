@@ -168,6 +168,8 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	controlsImmediately: "立即",
 	controlsWait: "等待",
 	controlsFastMode: "快速模式",
+	controlsFastAlways: "这个模型始终使用快速模式，不受开关影响。",
+	controlsFastUnavailable: "这个模型无法开启快速模式。",
 	controlsCacheWarming: "提示缓存预热",
 	controlsStreaming: "流式输出时",
 	controlsIdle: "空闲时",
