@@ -32,11 +32,11 @@ describe("the floor", () => {
 			jobs: Record<string, { if?: string; strategy?: { matrix: Record<string, unknown> }; steps: { run?: string }[] }>;
 		};
 		const matrix = ci.jobs.tests.strategy?.matrix.omp;
-		// `${{ fromJSON(<daily run> && '[…]' || '[…]') }}`: the lists of omp releases, as JSON, the daily run's first.
+		// The full release gate tests both versions. Routine and scheduled runs test the latest.
 		expect(typeof matrix).toBe("string");
 		const lists = [...String(matrix).matchAll(/'(\[[^']*\])'/g)].map((m) => JSON.parse(m[1]) as string[]);
-		expect(String(matrix)).toContain("github.event_name == 'schedule'");
-		expect(lists).toEqual([["latest"], [OMP_COMPAT.min, "latest"]]);
+		expect(String(matrix)).toContain("needs.changes.outputs.scope == 'full'");
+		expect(lists).toEqual([[OMP_COMPAT.min, "latest"], ["latest"]]);
 		expect(ci.on).toHaveProperty("schedule");
 		// Each leg installs the omp of its own entry (a GitHub expression, `$` + `{{ matrix.omp }}`).
 		const install = `"@oh-my-pi/pi-coding-agent@$${"{{ matrix.omp }}"}"`;

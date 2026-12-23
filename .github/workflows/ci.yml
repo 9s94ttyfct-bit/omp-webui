@@ -1,18 +1,8 @@
 name: CI
 
-# Every push to main and every pull request runs every gate that needs no model login: type check, lint (with the commit
-# author check, scripts/check-authors.ts), the build with its first-load size budget, the parity report, unit + contract
-# and the offline end-to-end suite, each split between runners by how long its parts take (scripts/test-shard.ts,
-# scripts/e2e-shard.ts). A change to nothing but documentation runs the checks only. The tests that call a real model skip
-# themselves here; `bun scripts/release-local.ts vX.Y.Z` runs them (`test:live`) on the maintainer's Mac, and only for a
-# commit this workflow passed on. A newer push to the same branch or pull request cancels the run it supersedes.
-#
-# omp: unit + contract run on two omp releases, the oldest the web UI supports (OMP_COMPAT.min in shared/omp-install.ts)
-# and the latest; the end-to-end suite, whose omp is scripted for nearly every spec, on the latest only. Every day the
-# unit + contract tests also run on the latest omp by themselves (`schedule`), so an omp release that breaks the web UI
-# is found the day it is out, not on the next push.
-#
-# The test jobs take an `os` from their matrix, so another system is one more entry there.
+# Ordinary code pushes and PRs run the checks, Linux unit + contract on latest omp, and Linux and Windows browser smoke.
+# Only a full run builds packages: release-local.ts cannot release a smoke run. Dispatch CI to qualify any other commit.
+# The daily run checks the latest published omp on both systems and dependency advisories, independently of pushes.
 on:
   push:
     branches: [main]
@@ -47,16 +37,14 @@ jobs:
       contents: read
       actions: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      scope: ${{ steps.diff.outputs.scope }}
+      specs: ${{ steps.diff.outputs.specs }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      # The tests run unless every file the push or pull request changes is documentation: a README, a release note, or
-      # a page of docs/ other than TECHNICAL.md (the unit tests read its table of omp's interfaces) and docs/agents/ (the
-      # agent-facing docs: a unit test holds them to the code, and the server compiles them in). A push skips them only
-      # when CI passed on the commit before it, so a documentation push after a cancelled or failed run tests the code
-      # that run did not. A run by hand, a new branch or a force push runs them.
+      # A version bump is a package.json change. Packaging, compatibility and test infrastructure changes also
+      # qualify the commit for release. A docs-only push cannot stand in for an earlier failed or cancelled run.
       - id: diff
         env:
           BEFORE: ${{ github.event.before }}
@@ -64,33 +52,51 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "$BASE" ]; then
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo "scope=daily" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ -n "$BASE" ]; then
             range="$BASE...$HEAD"
-          elif [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BEFORE" ] && ! echo "$BEFORE" | grep -q '^0*$' && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA" 2>/dev/null; then
             range="$BEFORE..$GITHUB_SHA"
           else
-            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "scope=full" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Read first, so that a failing git diff fails the step rather than reading as no files.
-          files=$(git diff --name-only "$range")
-          code=false
+          files=$(git diff --no-renames --name-only "$range")
+          scope=docs
+          specs=()
           while IFS= read -r file; do
             case "$file" in
-              docs/TECHNICAL.md | docs/agents/*) code=true ;;
+              package.json | bun.lock | .github/* | scripts/* | server/platform/* | shared/omp-install.ts | macos/* | \
+              playwright.config.ts | tests/support/* | tests/e2e/fixtures.ts | tests/e2e/global-setup.ts | \
+              tests/contract/launcher.test.ts | tests/contract/windows-update.test.ts | tests/contract/linux-install.test.ts)
+                scope=full; break ;;
+              tests/e2e/*.spec.ts)
+                scope=smoke
+                if [[ -f "$file" ]]; then
+                  # Long or unusual lists need the full suite's timing-based split. Pass only plain basenames.
+                  if [[ ! "$file" =~ ^tests/e2e/[a-zA-Z0-9_-]+\.spec\.ts$ || "$file" = tests/e2e/chat-follow.spec.ts || ${#specs[@]} -ge 4 ]]; then
+                    scope=full; break
+                  fi
+                  specs+=("${file##*/}")
+                fi ;;
+              docs/TECHNICAL.md | docs/agents/*) scope=smoke ;;
               "" | README*.md | release-notes/* | docs/*) ;;
-              *) code=true ;;
+              *) scope=smoke ;;
             esac
           done <<< "$files"
-          if [ "$code" = false ] && [ -z "$BASE" ]; then
+          if [ "$scope" = docs ] && [ -z "$BASE" ]; then
             passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BEFORE&status=success" \
               --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | length')
             if [ "$passed" = 0 ]; then
               echo "CI did not pass on $BEFORE: the tests run."
-              code=true
+              scope=full
             fi
           fi
-          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
+          echo "specs=${specs[*]}" >> "$GITHUB_OUTPUT"
 
   # The locked dependencies against published advisories (#307). It runs every day and by hand, not on a push: an advisory
   # published today is no fault of the commit that happens to be pushed, and a failing run here says a dependency is to be
@@ -154,23 +160,18 @@ jobs:
   tests:
     name: unit + contract ${{ matrix.shard }}/3 (omp ${{ matrix.omp }}, ${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.scope != 'docs'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        # The first is OMP_COMPAT.min (tests/unit/omp-floor.test.ts holds them equal): the oldest omp the web UI says it
-        # supports is one it is tested on. The daily run is for what users update to: the latest only.
-        omp: ${{ fromJSON(github.event_name == 'schedule' && '["latest"]' || '["18.12.3", "latest"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.scope == 'smoke' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        # The release gate tests OMP_COMPAT.min on Linux, and the latest omp on both systems.
+        omp: ${{ fromJSON(needs.changes.outputs.scope == 'full' && '["18.12.3", "latest"]' || '["latest"]') }}
         shard: [1, 2, 3]
-        # Windows: the latest omp only. What Windows lacks (pause, the relay, process groups, keep-awake, the app shell
-        # and updater, remote access) its tests skip by capability (server/platform/capabilities.ts).
-        include:
-          - { os: windows-latest, omp: latest, shard: 1 }
-          - { os: windows-latest, omp: latest, shard: 2 }
-          - { os: windows-latest, omp: latest, shard: 3 }
+        exclude:
+          - { os: windows-latest, omp: 18.12.3 }
     steps:
       # Windows checks the files out as they are in the repository (LF, .gitattributes) and keeps Defender off the
       # checkout, the temp folder and the home folder, where every test writes.
@@ -206,9 +207,6 @@ jobs:
         timeout-minutes: 15
         with:
           browsers: chromium
-      # What the runner has: the timings and the shard counts are only as good as it is like the last one.
-      - if: runner.os == 'Linux'
-        run: nproc && free -m
       # `bun run test:release`'s files, a third of them by the time each took (.bun-test-timings.json). The list is read
       # first, so that a failing test-shard.ts fails the step: bun test with no files would run every test of the checkout.
       - run: |
@@ -218,18 +216,17 @@ jobs:
           bun scripts/with-model-login.ts bun test --parallel --timeout 30000 --timings=.bun-test-timings.json "${files[@]}"
 
   e2e:
-    name: e2e ${{ matrix.shard }}/16 (${{ matrix.os }})
+    name: e2e ${{ needs.changes.outputs.scope == 'full' && format('{0}/16', matrix.shard) || 'smoke' }} (ubuntu-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule'
-    runs-on: ${{ matrix.os }}
+    if: needs.changes.outputs.scope != 'docs' && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     # Each worker owns its server; a 4-vCPU runner has one (playwright.config.ts). Sixteen runners each take a sixteenth of
     # the suite's time (tests/e2e/timings.json, refreshed by scripts/e2e-timings.ts from the reports uploaded below).
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: ${{ fromJSON(needs.changes.outputs.scope == 'full' && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]' || '[1]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: |
@@ -268,7 +265,23 @@ jobs:
           path: tests/e2e/.cache/export-viewer
           key: export-viewer-
           restore-keys: export-viewer-
-      - run: bun scripts/e2e-shard.ts --shard ${{ matrix.shard }}/16 --out "$RUNNER_TEMP/e2e-tests.txt"
+      - name: Select browser tests
+        env:
+          SCOPE: ${{ needs.changes.outputs.scope }}
+          SPECS: ${{ needs.changes.outputs.specs }}
+        run: |
+          list="$RUNNER_TEMP/e2e-tests.txt"
+          if [ "$SCOPE" = full ]; then
+            bun scripts/e2e-shard.ts --shard ${{ matrix.shard }}/16 --out "$list"
+          else
+            # Chromium and WebKit: unlock, send, manage sessions, switch cached conversations, reconnect and render.
+            printf '%s.spec.ts\n' auth first-run sessions new-chat-options chat-back remote-reconnect render-notes offline > "$list"
+            if [ -n "$SPECS" ]; then
+              tr ' ' '\n' <<< "$SPECS" >> "$list"
+              sort -u -o "$list" "$list"
+            fi
+            while IFS= read -r spec; do test -f "tests/e2e/$spec"; done < "$list"
+          fi
       - run: bun run test:e2e --test-list "$RUNNER_TEMP/e2e-tests.txt"
         env:
           PLAYWRIGHT_CHANNEL: chromium
@@ -283,21 +296,21 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: e2e-shard-${{ matrix.os }}-${{ matrix.shard }}
+          name: e2e-shard-ubuntu-latest-${{ matrix.shard }}
           # `test:e2e` writes each run's traces and report to `.tmp/e2e/<run>/results` and `/report` (scripts/e2e.ts).
           path: |
             .tmp/e2e/*/results
             .tmp/e2e/*/report
           include-hidden-files: true
-          retention-days: 14
+          retention-days: 7
       # What each test took, for the next refresh of tests/e2e/timings.json.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && needs.changes.outputs.scope == 'full'
         with:
-          name: e2e-report-${{ matrix.os }}-${{ matrix.shard }}
+          name: e2e-report-ubuntu-latest-${{ matrix.shard }}
           path: ${{ runner.temp }}/e2e-report.json
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 7
 
   # Windows: a smoke set of the offline end-to-end specs (the page loads and unlocks, a first run, the sidebar, a
   # conversation's rename, pin and delete through omp, New chat starting omp, Settings), on Chromium, against the latest
@@ -305,7 +318,7 @@ jobs:
   e2e-windows:
     name: e2e smoke (windows-latest)
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule'
+    if: needs.changes.outputs.scope != 'docs' && github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -339,7 +352,7 @@ jobs:
             .tmp/e2e/*/results
             .tmp/e2e/*/report
           include-hidden-files: true
-          retention-days: 14
+          retention-days: 7
 
   # The Windows launcher (scripts/windows-launcher.ts), per processor on a runner of its own (Bun writes the icon and the
   # version details only when it compiles on Windows, so each is built natively): built, its contract test run against the
@@ -348,7 +361,7 @@ jobs:
   windows-launcher:
     name: Windows launcher (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -391,7 +404,7 @@ jobs:
           name: omp-webui-windows-${{ matrix.arch }}
           path: dist/omp-webui-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 7
 
   # The Linux package (scripts/linux-package.ts), per processor on a runner of its own: built, the launcher's contract test
   # run against the built program, its install.sh's contract test run against the built folder, and the folder packed as a
@@ -399,7 +412,7 @@ jobs:
   linux-package:
     name: Linux package (${{ matrix.arch }})
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'schedule'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -426,7 +439,7 @@ jobs:
           name: omp-webui-linux-${{ matrix.arch }}
           path: dist/omp-webui-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 7
 
   # One check that says whether the run passed: every job did, or was not needed (documentation only; the daily run needs
   # no checks or e2e). A matrix job's result is `failure` when any of its legs failed (any omp, any shard), so each counts.

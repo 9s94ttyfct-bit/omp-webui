@@ -1,11 +1,10 @@
 /**
  * Release a version from this Mac (`bun scripts/release-local.ts vX.Y.Z`).
  *
- * CI (.github/workflows/ci.yml) runs every gate that needs no model login on each push to main: type check, lint, the
- * build with its first-load size check, the parity report, unit + contract (`test:release`) and the offline end-to-end
- * suite. This script releases only a commit CI passed on: it asks GitHub for the CI workflow's runs of that exact commit
+ * Only full CI runs (.github/workflows/ci.yml, including version bumps and manual runs) test both omp versions,
+ * run the full offline browser suite and build the packages. This script asks GitHub for CI runs of that exact commit
  * and stops, before anything is built, unless one of them (a push or a by-hand run, not a pull request's, which tests a
- * merge commit) succeeded and built the packages (a documentation-only push's run skips them); a commit CI has not run
+ * merge commit) succeeded and built the packages; a commit CI has not run
  * on, is still running on, or failed on is refused with the run's link.
  * Then it does what only this Mac can: the unit and contract tests that only macOS runs (`test:mac`, scripts/mac-tests.ts:
  * the app's Swift shell, signing, the disk image and the updater's install steps, which CI's Linux skips), the tests that
@@ -195,7 +194,7 @@ async function requireCi(commit: string, ref: string): Promise<CiRun> {
 	const [newest] = passed;
 	if (newest) {
 		throw new Error(
-			`CI passed on ${commit} but built no packages (${newest.html_url}: its Windows launcher and Linux package jobs did not run, as on a documentation-only push): run it by hand (gh workflow run CI -R ${REPO} --ref ${ref}), wait for it to pass, then run this again; nothing was built or tagged`,
+			`CI passed on ${commit} but built no packages (${newest.html_url}): run full CI by hand (gh workflow run CI -R ${REPO} --ref ${ref}), wait for it to pass, then run this again; nothing was built or tagged`,
 		);
 	}
 	const latest = runs[0];
