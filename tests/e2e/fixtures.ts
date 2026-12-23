@@ -12,12 +12,12 @@ export * from "@playwright/test";
 /** The spec file this worker ran a test of last (module state: every worker is a process of its own). */
 let lastFile: string | undefined;
 /** What the worker's agent folder held under `sessions` when its server had started: the fixtures (`session-prune.ts`). */
-let seeded = new Set<string>();
+let seeded: ReturnType<typeof sessionEntries>;
 /**
  * What it held when the worker's last test ended: what the file before had written. Taken then and not at the next file's
  * first test, which runs after that file's `beforeAll`: the conversations a `beforeAll` writes are the next file's own.
  */
-let left = new Set<string>();
+let left: ReturnType<typeof sessionEntries>;
 
 /**
  * Files stay sequential within a worker; no server, HOME, config, sessions or auth state crosses worker boundaries, and no

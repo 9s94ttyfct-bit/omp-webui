@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { has } from "../support/needs.ts";
@@ -40,10 +40,26 @@ test("what the earlier file left goes, folders and all; the fixtures stay", () =
 	const left = sessionEntries(agentDir);
 
 	expect(pruneSessions(agentDir, seeded, left)).toBeGreaterThanOrEqual(253);
-	expect([...sessionEntries(agentDir)].sort()).toEqual([...seeded].sort());
+	expect([...sessionEntries(agentDir).keys()].sort()).toEqual([...seeded.keys()].sort());
 	expect(existsSync(join(bucket, "alpha.jsonl"))).toBe(true);
 	// Nothing more to take away.
 	expect(pruneSessions(agentDir, seeded, left)).toBe(0);
+});
+
+test("a new spec's replacement and rewrite at the previous spec's paths survive cleanup", () => {
+	const { agentDir, bucket, seeded } = started("reused");
+	const notes = join(bucket, "notes.jsonl");
+	const changed = join(bucket, "changed.jsonl");
+	writeFileSync(notes, "same notes");
+	writeFileSync(changed, "old");
+	const left = sessionEntries(agentDir);
+	// Keep the old inode in use so a replacement with identical content is distinct even on a coarse clock.
+	renameSync(notes, join(agentDir, "old.jsonl"));
+	writeFileSync(notes, "same notes");
+	writeFileSync(changed, "new conversation");
+	pruneSessions(agentDir, seeded, left);
+	expect(readFileSync(notes, "utf8")).toBe("same notes");
+	expect(readFileSync(changed, "utf8")).toBe("new conversation");
 });
 
 test.skipIf(!has.notWindowsYet)(
@@ -58,8 +74,8 @@ test.skipIf(!has.notWindowsYet)(
 		writeFileSync(join(agentDir, "sessions", "-tmp-own-project", "next-1.jsonl"), "{}\n");
 
 		pruneSessions(agentDir, seeded, left);
-		expect([...sessionEntries(agentDir)].sort()).toEqual(
-			[...seeded, "-tmp-fixture/next-0.jsonl", "-tmp-own-project", "-tmp-own-project/next-1.jsonl"].sort(),
+		expect([...sessionEntries(agentDir).keys()].sort()).toEqual(
+			[...seeded.keys(), "-tmp-fixture/next-0.jsonl", "-tmp-own-project", "-tmp-own-project/next-1.jsonl"].sort(),
 		);
 	},
 );
