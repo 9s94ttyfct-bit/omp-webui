@@ -49,10 +49,15 @@ async function gui(probe: Probe): Promise<string[]> {
 			`no logged-in desktop session (launchctl managername: ${session.out.trim() || first(session.err) || "no answer"}): the dmg's window is laid out by Finder, so run the release from Terminal on the Mac's own desktop, not over SSH or with the screen locked`,
 		];
 	}
-	const finder = await probe(["osascript", "-e", 'tell application "Finder" to get name'], 20_000);
+	// Finder can answer its name without granting the disk access the layout script needs. Resolve an alias as
+	// dmg.ts does, before downloading any packages, without opening a window or changing the disk.
+	const finder = await probe(
+		["osascript", "-e", 'tell application "Finder" to get POSIX path of (startup disk as alias)'],
+		60_000,
+	);
 	if (finder.code !== 0) {
 		return [
-			`Finder cannot be scripted (${first(finder.err) || `osascript exited with ${finder.code}`}): allow this terminal under System Settings > Privacy & Security > Automation > Finder`,
+			`Finder cannot be scripted (${first(finder.err) || `osascript exited with ${finder.code}`}): allow the app running the release under System Settings > Privacy & Security > Automation > Finder`,
 		];
 	}
 	return [];

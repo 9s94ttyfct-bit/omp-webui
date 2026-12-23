@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { localDate } from "../../web/src/lib/usage-series.ts";
 import { appReady } from "../support/live.ts";
 import { liveModel } from "../support/live-model.ts";
+import { endAllLives } from "../support/lives.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { topTab } from "../support/panel.ts";
 import { startTestServer } from "../support/server.ts";
@@ -103,11 +104,15 @@ test("subagents appear live in the side panel with their transcript", async ({ p
 	const agent = page.getByTestId("subagent-item").first();
 	await expect(agent).toBeVisible({ timeout: 90_000 });
 	await expect(page.getByTestId("msg-assistant").last()).toContainText("DONE", { timeout: 120_000 });
+	// The text streams before the final usage record and the end of the turn.
+	await expect(page.getByTestId("stop")).toHaveCount(0, { timeout: 90_000 });
 	await agent.click();
 	await expect(page.getByTestId("subagent-detail")).toContainText("subagent-ok", { timeout: 30_000 });
 });
 
-test("usage page daily totals match `omp stats --json`", async ({ page }) => {
+test("usage page daily totals match `omp stats --json`", async ({ page, e2eServer }) => {
+	// Both reads must see the same completed requests, including the preceding subagent and its parent.
+	await endAllLives(e2eServer);
 	const raw = execFileSync("omp", ["stats", "--json"], {
 		env: { ...process.env, HOME: process.env.OMPW_E2E_HOME, PI_CODING_AGENT_DIR: process.env.OMPW_E2E_AGENT_DIR },
 		encoding: "utf8",
