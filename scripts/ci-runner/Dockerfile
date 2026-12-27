@@ -6,6 +6,10 @@ RUN sed -i 's|http://azure.ports.ubuntu.com|https://ports.ubuntu.com|g; s/^Compo
     ca-certificates curl git iptables jq libicu74 lsof procps python3 unzip util-linux xz-utils zip zstd \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --shell /bin/bash runner
+# Keep omp and its native libraries in the immutable image, not a writable cache shared by jobs.
+COPY omp-version /opt/ci/omp-version
+RUN npm install -g --ignore-scripts --no-fund --no-audit --cache /tmp/omp-npm \
+    "@oh-my-pi/pi-coding-agent@$(cat /opt/ci/omp-version)" && rm -rf /tmp/omp-npm
 WORKDIR /home/runner/actions-runner
 ADD --chown=runner:runner runner.tgz ./
 COPY start.sh guard.sh /opt/ci/

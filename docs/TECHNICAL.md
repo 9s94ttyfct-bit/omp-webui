@@ -1119,7 +1119,7 @@ Tests run omp with an isolated `HOME` and agent directory, so they never write t
 
 ## Releasing, installer and screenshots
 
-**Continuous integration.** A push to `main` or a pull request runs one Linux `Check` in `.github/workflows/ci.yml`. A newer run on the same branch or PR supersedes it. The job checks types, lint, authors, privacy, secrets, the production build and entry size, CLI parity, all supported unit tests and the RPC, request validation, remote access and terminal contracts. Bun and omp versions are pinned in the workflow. Dependency changes and release runs also run `bun audit --audit-level=moderate`.
+**Continuous integration.** A push to `main` or a pull request runs one Linux `Check` in `.github/workflows/ci.yml`. A newer run on the same branch or PR supersedes it. The job checks types, lint, authors, privacy, secrets, the production build and entry size, CLI parity, all supported unit tests and the RPC, request validation, remote access and terminal contracts. The workflow pins Bun. The local image includes the omp version in `scripts/ci-runner/omp-version`; a new pin is installed on demand. Dependency changes and release runs also run `bun audit --audit-level=moderate`.
 
 **Release CI** (`gh workflow run CI --ref main`) adds offline Chromium and WebKit smoke tests to `Check` and builds and tests the four native packages listed below. Linux x64 also runs the RPC contract on `OMP_COMPAT.min`. No schedule, automatic packaging, signing keys or publishing permissions in Actions. For a full regression run, use `OMPW_E2E_OFFLINE=1 bun run test:all` and `OMPW_E2E_OFFLINE=1 bun run test:e2e` on the development Mac.
 

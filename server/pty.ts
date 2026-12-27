@@ -122,10 +122,23 @@ export function terminalDir(cwd: string | undefined): string {
  * foreground ends with it, as when a terminal window closes. What the shell put in a group of its own and did not hang up
  * (`setsid`, a `nohup` job) is left, as a terminal window closing leaves it.
  */
+export function hangUpShell(proc: Bun.Subprocess): void {
+	const hangup = platform.shell.hangup;
+	if (hangup === undefined) {
+		proc.kill();
+		return;
+	}
+	const terminal = proc.terminal;
+	if (terminal?.closed || proc.exitCode !== null || proc.signalCode !== null) return;
+	platform.proc.signalChild(proc, hangup);
+	// Bash can return to a prompt after a hangup during foreground job teardown. Close the master now:
+	// waiting for proc.exited to close it leaves that prompt waiting for input nobody can send.
+	terminal?.close();
+}
+
 function end(s: { proc: Bun.Subprocess; shell: boolean }): void {
-	const hangup = s.shell ? platform.shell.hangup : undefined;
-	if (hangup === undefined) s.proc.kill();
-	else platform.proc.signalChild(s.proc, hangup);
+	if (s.shell) hangUpShell(s.proc);
+	else s.proc.kill();
 }
 
 /** How long a terminal that its page left on purpose (Run in Background) is kept for the page that comes back. */

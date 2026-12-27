@@ -24,6 +24,26 @@ afterEach(() => {
 	for (const pid of started.splice(0)) if (alive(pid)) process.kill(pid, "SIGKILL");
 });
 
+test("closing a shell releases a prompt still waiting for input after SIGHUP", async () => {
+	const ptys = new PtyManager("/bin/echo");
+	let printed = "";
+	let exited = false;
+	const owner = {
+		send: (m: unknown) => {
+			const msg = m as { t: string; data?: string };
+			if (msg.t === "pty_data") printed += msg.data;
+			if (msg.t === "pty_exit") exited = true;
+		},
+	};
+	const id = ptys.open(owner, [], undefined, 120, 30, { shell: true });
+	started.push(...ptys.pids());
+	ptys.input(owner, id, `exec sh -c 'trap "" HUP; echo "waiting""=yes"; read -r answer'\r`);
+	await pollUntil(() => printed.includes("waiting=yes"), "the shell to wait for input", 5000);
+	ptys.kill(owner, id);
+	await pollUntil(() => exited, "EOF on the closed terminal", 5000);
+	expect(ptys.pids().size).toBe(0);
+});
+
 test("ending a shell's terminal ends the command it is running, in a subshell too", async () => {
 	const ptys = new PtyManager("/bin/echo");
 	let printed = "";

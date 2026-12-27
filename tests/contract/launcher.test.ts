@@ -140,6 +140,8 @@ test("--version prints the version and ends: no server, no page, no data folder"
 	expect(pages()).toHaveLength(before);
 }, 60_000);
 
+// Windows ARM64 queries process identity through PowerShell at each launch. Budget the four invocations
+// separately (up to 60 s each); together they can take more than 120 s even when startup meets its deadline.
 test("--background starts the server and opens no page; --stop stops it", async () => {
 	const folder = join(root, "background-data");
 	const before = pages().length;
@@ -165,7 +167,7 @@ test("--background starts the server and opens no page; --stop stops it", async 
 	const none = await launch({ OMP_WEBUI_DATA_DIR: folder }, ["--stop"]);
 	expect(await none.exited).toBe(0);
 	expect(none.output()).toContain("not running");
-}, 120_000);
+}, 240_000);
 
 test("two launchers started together start one server: the other opens its page and ends", async () => {
 	// A double-click done twice, or Start at login's run while the person opens the program (#175).
@@ -189,7 +191,7 @@ test("two launchers started together start one server: the other opens its page 
 	const stop = await launch({ OMP_WEBUI_DATA_DIR: folder }, ["--stop"]);
 	expect(await stop.exited).toBe(0);
 	expect(stop.output()).toContain("omp-webui is stopped.");
-}, 150_000);
+}, 180_000);
 
 // The built program only: it is what the entry names (from source the program is Bun, and the switch is not offered).
 test.skipIf(!exe)(

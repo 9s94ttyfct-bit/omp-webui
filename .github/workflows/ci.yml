@@ -17,7 +17,6 @@ permissions:
 # Keep ordinary checks reproducible when a new omp or Bun is published.
 env:
   OMPW_E2E_OFFLINE: "1"
-  OMP_VERSION: 19.8.14
 
 defaults:
   run:
@@ -67,10 +66,13 @@ jobs:
             bun audit --audit-level=moderate
           fi
       - run: bun run build
-      - name: Install omp
+      - name: Select pinned omp
         run: |
-          bun install -g "@oh-my-pi/pi-coding-agent@$OMP_VERSION"
-          echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
+          version=$(cat scripts/ci-runner/omp-version)
+          if ! command -v omp >/dev/null || [ "$(omp --version)" != "omp/$version" ]; then
+            bun install -g "@oh-my-pi/pi-coding-agent@$version"
+            echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
+          fi
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bun run parity
       - name: Linux unit tests and core contracts

@@ -29,7 +29,7 @@ build() (
   [[ "$url" == https://github.com/actions/runner/releases/download/* && "$sum" =~ ^[0-9a-f]{64}$ ]]
   archive=$(mktemp -d)
   trap 'rm -rf "$archive"' EXIT
-  cp "$source"/{Dockerfile,guard.sh,start.sh} "$archive/"
+  cp "$source"/{Dockerfile,guard.sh,start.sh,omp-version} "$archive/"
   if [[ -n ${RUNNER_ARCHIVE:-} ]]; then
     cp "$RUNNER_ARCHIVE" "$archive/runner.tgz"
   else

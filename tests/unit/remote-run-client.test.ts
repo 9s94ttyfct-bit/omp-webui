@@ -3,6 +3,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hangUpShell } from "../../server/pty.ts";
 import {
 	RemoteNotSignedIn,
 	type RemoteRunOptions,
@@ -54,19 +55,6 @@ const cookiesOf = (req: Request): Record<string, string> =>
 			.map((c) => c.trim().split("="))
 			.filter((kv) => kv.length === 2),
 	);
-
-/**
- * End a terminal as the remote server does (`server/pty.ts`, 0.23.1): its shell's whole process group is hung up, so that
- * a command a zsh runs in a subshell (in the shell's group: no controlling terminal) ends with it.
- */
-function hangUp(proc: Bun.Subprocess | undefined): void {
-	if (!proc) return;
-	try {
-		process.kill(-proc.pid, "SIGHUP");
-	} catch {
-		proc.kill("SIGHUP");
-	}
-}
 
 function fakeRemote(
 	o: {
@@ -160,11 +148,14 @@ function fakeRemote(
 					ws.data.terminals.set(ptyId, { terminal, proc });
 					ws.send(JSON.stringify({ t: "reply", req: msg.req, ok: true, data: { ptyId } }));
 				} else if (msg.t === "pty_input") ws.data.terminals.get(msg.ptyId)?.terminal.write(msg.data);
-				else if (msg.t === "pty_kill") hangUp(ws.data.terminals.get(msg.ptyId)?.proc);
+				else if (msg.t === "pty_kill") {
+					const session = ws.data.terminals.get(msg.ptyId);
+					if (session) hangUpShell(session.proc);
+				}
 			},
 			close(ws) {
 				// A page that leaves takes its terminals with it, as the remote server's do.
-				for (const { proc } of ws.data.terminals.values()) hangUp(proc);
+				for (const { proc } of ws.data.terminals.values()) hangUpShell(proc);
 			},
 		},
 	});
