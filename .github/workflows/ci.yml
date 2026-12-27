@@ -271,7 +271,7 @@ jobs:
             if (identity !== expected || !isKeychainLocked(keychain)) throw Error("Signing or re-lock failed");
           '
           codesign --verify --deep --strict dist/omp-webui.app
-          codesign -d --extract-certificates "$keydir/cert" dist/omp-webui.app
+          codesign -d --extract-certificates="$keydir/cert" dist/omp-webui.app
           [[ "$(shasum -a 1 "$keydir/cert0" | cut -d' ' -f1)" == "$SIGNING_ID" ]]
       - name: Build, mount and verify DMG
         run: |
