@@ -110,6 +110,7 @@ export const en = {
 	sidebarNavAgents: "Agent graph",
 	sidebarNavUsage: "Usage & cost",
 	sidebarNavDisk: "Disk space",
+	sidebarNavTerminal: "Terminal",
 	sidebarNavCli: "Commands & terminal",
 	sidebarNavPlugins: "Plugins",
 	sidebarNavMemory: "Memory",

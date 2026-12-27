@@ -1,7 +1,7 @@
 import { REMOTE_SHELL_OFF } from "@shared/remote.ts";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import { Check, Copy, Eraser, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import "../i18n/later.ts";
 import { t as translate, useT } from "../i18n/index.ts";
 import { useCopy } from "../lib/clipboard.ts";
@@ -57,8 +57,24 @@ export function ShellTab({
 	liveKey: string | null;
 	cwd: string | undefined;
 }) {
+	return <ShellScreen shellKey={conversation} liveKey={liveKey} cwd={cwd} />;
+}
+
+/** A shell screen, with an optional folder control for a shell that doesn't inherit a conversation's folder. */
+export function ShellScreen({
+	shellKey,
+	liveKey,
+	cwd,
+	FolderControl,
+}: {
+	shellKey: string;
+	liveKey?: string | null;
+	cwd?: string;
+	FolderControl?: (props: { cwd?: string; disabled: boolean; onPick: (cwd: string) => void }) => ReactElement;
+}) {
 	const t = useT();
-	const allowed = useApp((s) => s.meta?.shell !== false);
+	// A deep link can draw the shell before the app knows this page's permission.
+	const allowed = useApp((s) => (s.meta ? s.meta.shell !== false : null));
 	const host = useRef<HTMLDivElement>(null);
 	const termRef = useRef<XTerm | null>(null);
 	const [state, setState] = useState<ShellState>({ ptyId: null, status: "starting" });
@@ -67,11 +83,11 @@ export function ShellTab({
 	useEffect(() => {
 		const el = host.current;
 		if (!el || !allowed) return;
-		if (liveKey && liveKey !== conversation) moveShell(liveKey, conversation);
-		const { term, stop } = makeXterm(el, (cols, rows) => shellResize(conversation, cols, rows));
+		if (liveKey && liveKey !== shellKey) moveShell(liveKey, shellKey);
+		const { term, stop } = makeXterm(el, (cols, rows) => shellResize(shellKey, cols, rows));
 		termRef.current = term;
 		let last: ShellState["status"] | null = null;
-		const unfollow = followShell(conversation, (event) => {
+		const unfollow = followShell(shellKey, (event) => {
 			if ("data" in event) {
 				term.write(event.data);
 				return;
@@ -98,11 +114,11 @@ export function ShellTab({
 				return true;
 			e.preventDefault();
 			e.stopPropagation();
-			clearShell(conversation);
+			clearShell(shellKey);
 			return false;
 		});
-		const input = term.onData((data) => shellInput(conversation, access.typed(data)));
-		void ensureShell(conversation, cwd, term.cols, term.rows);
+		const input = term.onData((data) => shellInput(shellKey, access.typed(data)));
+		void ensureShell(shellKey, cwd, term.cols, term.rows);
 		return () => {
 			unwire();
 			input.dispose();
@@ -110,16 +126,16 @@ export function ShellTab({
 			stop();
 			termRef.current = null;
 		};
-	}, [conversation, liveKey, cwd, allowed, access.wire, access.typed]);
-	if (!allowed)
+	}, [shellKey, liveKey, cwd, allowed, access.wire, access.typed]);
+	if (allowed === false)
 		return (
 			<p className="p-3 text-xs text-muted" data-testid="shell-tab-off">
 				{t("panel.terminalRemoteOff")}
 			</p>
 		);
-	const restart = () => {
+	const restart = (folder: string | undefined) => {
 		const term = termRef.current;
-		void restartShell(conversation, cwd, term?.cols ?? 80, term?.rows ?? 24);
+		void restartShell(shellKey, folder, term?.cols ?? 80, term?.rows ?? 24);
 	};
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-code" data-testid="shell-tab">
@@ -128,15 +144,25 @@ export function ShellTab({
 				ref={access.toolbar}
 				className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-border px-2 py-1 font-mono text-xs text-muted"
 			>
-				<span className="min-w-0 flex-1 basis-24 truncate" title={cwd}>
-					{cwd ?? "~"}
-				</span>
+				{FolderControl ? (
+					<FolderControl cwd={state.cwd} disabled={state.status === "starting"} onPick={restart} />
+				) : (
+					<span className="min-w-0 flex-1 basis-24 truncate" title={cwd}>
+						{cwd ?? "~"}
+					</span>
+				)}
 				<span data-testid="shell-status">
 					{state.status === "exited"
 						? t(STATUS_KEYS.exited, { code: state.code ?? "" }).trim()
 						: t(STATUS_KEYS[state.status])}
 				</span>
-				<Button size="sm" variant="ghost" data-testid="shell-restart" onClick={restart}>
+				<Button
+					size="sm"
+					variant="ghost"
+					data-testid="shell-restart"
+					disabled={FolderControl !== undefined && state.status === "starting"}
+					onClick={() => restart(FolderControl ? state.cwd : cwd)}
+				>
 					<RotateCcw size={12} /> {t("panel.terminalRestart")}
 				</Button>
 				<Button
@@ -145,7 +171,7 @@ export function ShellTab({
 					data-testid="shell-clear"
 					title={isApple ? `${t("panel.terminalClearTip")} (⌘K)` : t("panel.terminalClearTip")}
 					onClick={() => {
-						clearShell(conversation);
+						clearShell(shellKey);
 						termRef.current?.focus();
 					}}
 				>
@@ -169,7 +195,7 @@ export function ShellTab({
 			<div ref={host} className="min-h-0 flex-1 p-1.5" data-testid="shell-screen" />
 			<TerminalKeys
 				term={termRef.current}
-				send={(data) => shellInput(conversation, access.typed(data))}
+				send={(data) => shellInput(shellKey, access.typed(data))}
 				ctrl={access.ctrl}
 				onCtrl={access.setCtrl}
 			/>

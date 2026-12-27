@@ -56,8 +56,7 @@ func runningInstance() -> NSRunningApplication? {
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-	/// The app's window and the page in it: made when there is one to show, and gone while the app runs in the background (see
-	/// `MainWindow`).
+	/// This Mac's main window and its page, made when there is one to show (see `MainWindow`).
 	lazy var mainWindow = MainWindow(make: { [unowned self] drafts in self.buildWindow(drafts: drafts) })
 	var window: NSWindow? { mainWindow.window }
 	var webView: WKWebView? { mainWindow.webView }
@@ -87,12 +86,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 	lazy var sessionEnd = SessionEnd { [unowned self] in
 		if self.askingToQuit && NSApp.modalWindow != nil { NSApp.abortModal() }
 	}
-	/// Run in Background was asked while the window was in native full screen: the window is closed once it is out (a window in a
-	/// Space of its own would leave an empty one behind), or after 3 s if it does not come out.
-	var leavingFullScreen = false
-	/// Run in Background is under way: the server is being told, and the page asked for what must outlive it (`enterBackground`).
-	/// The window opened again meanwhile cancels it.
-	var enteringBackground = false
+	/// One pending main-window close. Reopening cancels it; Run in Background can take over a close already in progress.
+	private final class WindowClose {
+		var toBackground: Bool
+		var leavingFullScreen = false
+		var memory: PageMemory?
+		init(toBackground: Bool) { self.toBackground = toBackground }
+	}
+	private var closingWindow: WindowClose?
 	/// What the server tells the app on its own: the menu bar icon's counts and the notifications (see `ShellEventStream`).
 	lazy var shellEvents = ShellEventStream(
 		token: token, language: { [unowned self] in self.shellLanguage }, onMessage: { [unowned self] in self.hear($0) })
@@ -210,10 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 		startServer()
 	}
 
-	/// The window is closed only by `runInBackground`, and the app ends only through a quit: a window that closes while the app
-	/// runs in the background does not end it. (Nothing makes a window of the app come back by itself: the app opens one when
-	/// the person asks for it, from the menu bar icon, a notification or the app being opened again.)
-	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !inBackground }
+	/// Closing the last remote window or pop-out must not quit, even if the main window was already closed. Only
+	/// `windowShouldClose` decides whether a window's close command is a request to quit.
+	func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
 	/// The built-in browser's pages close and its engine stops with the app.
 	func applicationWillTerminate(_ notification: Notification) {
@@ -307,9 +307,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 		return .terminateLater
 	}
 
-	/// The window is the whole app: its close button quits, with the same question as ⌘Q.
+	/// The main window's red button and ⌘W close just that window if there is a window onto another Mac. Otherwise they
+	/// ask to quit as before. A remote pop-out counts, even if minimized or on another Space; a local pop-out doesn't.
 	func windowShouldClose(_ sender: NSWindow) -> Bool {
-		NSApp.terminate(nil)
+		guard closingWindow == nil, !stoppingServer else { return false }
+		if #available(macOS 14.0, *), (remoteMacs as? RemoteMacsController)?.hasOpenWindows == true {
+			closeWindow(toBackground: false)
+		} else {
+			NSApp.terminate(nil)
+		}
 		return false
 	}
 
@@ -325,15 +331,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 		showWindow()
 	}
 
-	/// The window in front, made if the app has none (back from the background: a fresh page), and the app active.
+	/// The main window in front, made if it was closed, and the app active.
 	func showWindow() {
-		// The notice the server was given (see `announceBackground`) lapses by itself after 10 s: a window opened again within that
-		// time says it does not close now, so that a browser tab of this computer that closes then is not taken for it.
-		let away = enteringBackground || inBackground
-		leavingFullScreen = false
-		enteringBackground = false
+		guard !stoppingServer else { return }
+		// The notice (see `announceBackground`) lapses after 10 s. Cancel it when the window is reopened so a local browser
+		// tab that closes next is not taken for it.
+		let reopening = closingWindow != nil || !mainWindow.isOpen
+		closingWindow = nil
 		if inBackground { background.leave() }
-		if away { announceBackground(cancel: true) {} }
+		if reopening { announceBackground(cancel: true) {} }
 		mainWindow.open()
 		guard let window else { return }
 		if NSApp.isHidden { NSApp.unhide(nil) }
@@ -342,58 +348,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 		NSApp.activate(ignoringOtherApps: true)
 	}
 
-	/// The window is closed (and a subagent's pop-outs with it) and the app runs on without it: the server, its conversations and
-	/// remote access are untouched, there is no Dock icon, and the menu bar icon, a notification or opening the app again
-	/// brings the window back (`showWindow`). The page goes with the window: nothing in the background depends on one (see
-	/// `shellevents.swift`). A window in native full screen leaves it first (it would leave a Space of its own behind).
-	func runInBackground() {
-		guard !inBackground, !leavingFullScreen, !enteringBackground else { return }
-		guard let window, window.styleMask.contains(.fullScreen) else { return enterBackground() }
-		leavingFullScreen = true
+	/// Explicit Run in Background closes all windows, unlike closing just the main window.
+	func runInBackground() { closeWindow(toBackground: true) }
+
+	private func closeWindow(toBackground: Bool) {
+		guard !inBackground, !stoppingServer else { return }
+		if let closingWindow {
+			if toBackground { closingWindow.toBackground = true }
+			return
+		}
+		let close = WindowClose(toBackground: toBackground)
+		closingWindow = close
+		guard let window, window.styleMask.contains(.fullScreen) else { return prepareToClose(close) }
+		// Leave the main window's full-screen Space before closing it, without touching another window's Space.
+		close.leavingFullScreen = true
 		window.toggleFullScreen(nil)
-		// A window that does not come out of full screen is closed all the same.
-		DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.enterBackgroundOutOfFullScreen() }
+		DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak close] in
+			if let close { self?.closeOutOfFullScreen(close) }
+		}
 	}
 
-	func windowDidExitFullScreen(_ notification: Notification) { enterBackgroundOutOfFullScreen() }
-
-	private func enterBackgroundOutOfFullScreen() {
-		guard leavingFullScreen else { return }
-		leavingFullScreen = false
-		enterBackground()
+	func windowDidExitFullScreen(_ notification: Notification) {
+		if let closingWindow { closeOutOfFullScreen(closingWindow) }
 	}
 
-	/// What the window's page leaves, before it goes (each is waited for 1.5 s at most: a server or a page that does not answer must
-	/// not hold the app up): the server is told that the page's socket closes on purpose, so that the page's terminals are held for
-	/// the page of the window that opens again (see `PtyManager.expectDetach`); and the page's unsent drafts and the view it is on,
-	/// which are in the page alone, are read and kept for it (see `MainWindow.remember`).
-	private func enterBackground() {
-		guard !inBackground, !enteringBackground else { return }
-		enteringBackground = true
-		// The menu of the icon is worded in the page's language: the one that is saved now.
-		refreshLanguage()
+	private func closeOutOfFullScreen(_ close: WindowClose) {
+		guard closingWindow === close, close.leavingFullScreen else { return }
+		close.leavingFullScreen = false
+		prepareToClose(close)
+	}
+
+	/// Give the server and page up to 1.5 s: hold the window's terminals on disconnect, and save the page's drafts and view
+	/// for reopening. Other windows and the server stay running unless Run in Background was explicitly requested.
+	private func prepareToClose(_ close: WindowClose) {
 		let group = DispatchGroup()
+		if mainWindow.isOpen || !popOuts.windows.isEmpty {
+			group.enter()
+			announceBackground { group.leave() }
+		}
 		group.enter()
-		announceBackground { group.leave() }
-		group.enter()
-		mainWindow.remember(timeout: 1.5) { group.leave() }
+		mainWindow.readPageMemory(timeout: 1.5) { close.memory = $0; group.leave() }
 		group.notify(queue: .main) { [self] in
-			// The window was opened again meanwhile (the icon, a notification, the app opened again): nothing is closed.
-			guard enteringBackground else { return }
-			enteringBackground = false
-			guard !inBackground else { return }
-			popOuts.closeAll()
-			closeRemoteWindows()
-			background.enter {
-				// The built-in browser's pages run on in the hidden window (macos/browser.swift).
-				BrowserEngine.park()
-				mainWindow.close()
-				notifications.pageGone()
+			// Reopening or quitting can cancel a pending close.
+			guard closingWindow === close else { return }
+			closingWindow = nil
+			let closeMain = {
+				self.mainWindow.close(remembering: close.memory)
+				self.notifications.pageGone()
+			}
+			if close.toBackground {
+				refreshLanguage()
+				popOuts.closeAll()
+				closeRemoteWindows()
+				background.enter {
+					// The built-in browser's pages run on in the hidden window (macos/browser.swift).
+					BrowserEngine.park()
+					closeMain()
+				}
+			} else {
+				closeMain()
 			}
 		}
 	}
 
-	/// Tell the server the window is about to close for Run in Background (`POST /api/shell/background`), or, with `cancel`, that it
+	/// Tell the server the main window is about to close (`POST /api/shell/background`), or, with `cancel`, that it
 	/// will not (`DELETE`); `done` runs once it answered or after 1.5 s.
 	func announceBackground(cancel: Bool = false, _ done: @escaping () -> Void) {
 		guard let origin else { return done() }
@@ -632,6 +650,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 	/// stalled server is still killed after the supervisor's deadline (#375).
 	func stopServerAndQuit() {
 		stoppingServer = true
+		closingWindow = nil
 		shellEvents.stop()
 		browserLink.stop()
 		background?.status.remove()
@@ -687,8 +706,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
 	// MARK: Window
 
-	/// The page the window shows: the token link of the server that is up (nil before it is), with the view the last page was on
-	/// when the window was closed for Run in Background, once.
+	/// The page the window shows: the token link of the server that is up (nil before it is), with the last page's view, once.
 	func takePageURL() -> URL? {
 		guard let base = origin.flatMap({ URL(string: "\($0.absoluteString)/?token=\(token)") }) else { return nil }
 		return pageURL(base, hash: mainWindow.takeHash())
@@ -783,15 +801,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 		NSApp.mainMenu = main
 	}
 
-	/// The web view Reload acts on: the one of the window in front (a pop-out's too); none while the app has no window.
-	var frontWebView: WKWebView? {
-		(NSApp.keyWindow?.contentView as? RemoteContentView)?.web
-			?? webView.map { targetWebView(keyWindow: NSApp.keyWindow, fallback: $0) }
-	}
 	@objc func reload() {
+		let keyWindow = NSApp.keyWindow
 		// A window onto another Mac reloads its page, or tries the Mac again when there is none.
-		if let remote = NSApp.keyWindow?.contentView as? RemoteContentView, let reload = remote.reload { return reload() }
-		frontWebView?.reload()
+		if let remote = keyWindow?.contentView as? RemoteContentView, let reload = remote.reload { return reload() }
+		windowWebView(keyWindow, fallback: webView)?.reload()
 	}
 
 	// MARK: Navigation

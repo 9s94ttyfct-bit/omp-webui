@@ -5,7 +5,7 @@ import WebKit
 
 /// What the page of the window holds that the server does not: the unsent drafts (the page mirrors them to its session storage,
 /// which dies with the page: `web/src/lib/drafts.ts`) and the view it is on (`location.hash`: the conversation, a pop-out's
-/// agent). Run in Background closes the window, so the app keeps them for the page that opens in its place.
+/// agent). Closing the main window keeps them for the next page.
 struct PageMemory: Equatable {
 	var drafts: String?
 	var hash: String?
@@ -59,10 +59,8 @@ func pageURL(_ base: URL, hash: String?) -> URL {
 
 // MARK: - The window
 
-/// The app's one window and the page in it (#627): made when the app has to show one, and gone while the app runs in the
-/// background. Closing it releases its web view too, so no window object, no WebKit page and no web content process is left
-/// while nobody can see the app. The page's own state goes with it, except what `remember` keeps for the next one: its
-/// drafts and the view it is on.
+/// This Mac's main window and its page (#627). Closing it releases the window and web view, keeping only the drafts and
+/// the view for the next page.
 ///
 /// What a window is made of (the page's script handlers, its delegates, its colour) is the app's to say: `make` builds both and
 /// does not show them, with the drafts to put back (see `restoreDraftsScript`); whoever opens it orders it in.
@@ -72,7 +70,7 @@ final class MainWindow {
 	private let make: (_ drafts: String?) -> Parts
 	private(set) var window: NSWindow?
 	private(set) var webView: WKWebView?
-	/// What the last page held (`remember`): the drafts go into the next page, the view is taken by whoever loads it.
+	/// What the closed page held: the drafts go into the next page, the view is taken by whoever loads it.
 	private var drafts: String?
 	private var hash: String?
 
@@ -111,31 +109,28 @@ final class MainWindow {
 		}
 	}
 
-	/// Ask the page for its drafts and its view, and keep them for the next one; `done` runs once, on the main queue, when it
-	/// answered or after `timeout` (a page that does not answer must not hold the app up). Nothing is kept from a page that
-	/// answers nothing.
-	func remember(timeout: TimeInterval, done: @escaping () -> Void) {
-		guard let webView else { return done() }
-		var finished = false
-		let finish = {
-			guard !finished else { return }
-			finished = true
-			done()
+	/// Read the page's drafts and view before closing it. Return the result once, on the main queue, or nil after `timeout`.
+	/// The result is only saved for reopening if the window actually closes.
+	func readPageMemory(timeout: TimeInterval, done: @escaping (PageMemory?) -> Void) {
+		guard let webView else { return done(nil) }
+		var completion: ((PageMemory?) -> Void)? = done
+		let finish = { (result: Any?) in
+			guard let done = completion else { return }
+			completion = nil
+			done(parsePageMemory(result))
 		}
-		webView.evaluateJavaScript(pageMemoryScript) { [weak self] result, _ in
-			if !finished, let memory = parsePageMemory(result) {
-				self?.drafts = memory.drafts
-				self?.hash = memory.hash
-			}
-			finish()
-		}
-		DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: finish)
+		webView.evaluateJavaScript(pageMemoryScript) { result, _ in finish(result) }
+		DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { finish(nil) }
 	}
 
 	/// The window is closed and both it and its page released: what was open on it (a save panel, a script's alert) is answered
 	/// with a no, the page stops loading, and nothing of the app holds either any more.
-	func close() {
+	func close(remembering memory: PageMemory? = nil) {
 		guard let window else { return }
+		if let memory {
+			drafts = memory.drafts
+			hash = memory.hash
+		}
 		for sheet in window.sheets { window.endSheet(sheet, returnCode: .cancel) }
 		webView?.stopLoading()
 		window.delegate = nil

@@ -82,7 +82,7 @@ interface Report {
 	closeByButton: { closed: boolean; windowIsVisible: boolean; mainVisible: boolean; quitRequests: number };
 	control: { quitRequests: number; stillVisible: boolean };
 	closeAll: { before: number; after: number };
-	menuTarget: { popout: boolean; main: boolean; none: boolean };
+	menuTarget: { popout: boolean; popoutWithoutMain: boolean; main: boolean; none: boolean };
 	toggle: { fromPage: number };
 }
 
@@ -199,6 +199,6 @@ test.skipIf(!guiTests)(
 	},
 );
 
-test.skipIf(!guiTests)("the View menu acts on the web view of the window in front, a pop-out's too", () => {
-	expect((report as Report).menuTarget).toEqual({ popout: true, main: true, none: true });
+test.skipIf(!guiTests)("the View menu can reload a pop-out even after the main window closes", () => {
+	expect((report as Report).menuTarget).toEqual({ popout: true, popoutWithoutMain: true, main: true, none: true });
 });

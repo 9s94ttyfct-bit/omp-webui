@@ -13,6 +13,6 @@ export const zh: Record<keyof typeof en, string> = {
 	moveUp: "在{surface}中上移{item}",
 	moveDown: "在{surface}中下移{item}",
 	reset: "恢复默认",
-	resetHint: "两个栏的所有页面都放在底部，顺序与原来一致。",
+	resetHint: "两个栏的顶部显示终端，底部显示其他页面。",
 	guardNote: "只有在运行 omp-webui 的电脑上，或在通过 Cloudflare Access 登录的页面上，才会提供“防护”页面入口。",
 };

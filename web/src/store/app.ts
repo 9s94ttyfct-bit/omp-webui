@@ -95,6 +95,8 @@ export type View =
 	| { kind: "agents"; file?: string }
 	/** The questions of unattended mode (#646); `file`: only the ones of this conversation. */
 	| { kind: "questions"; file?: string }
+	/** A login shell independent of conversations (`#/terminal`). */
+	| { kind: "terminal" }
 	/** Commands & terminal, a page of Settings (`#/settings/cli[/<command>]`; the old `#/cli…` addresses open it too). */
 	| { kind: "cli"; command?: string; run?: string[] }
 	/** omp's plugins (`#/plugins`). */
@@ -374,7 +376,7 @@ export function hashOf(v: View): string {
 	if (v.kind === "agents") return v.file ? `#/agents/${encodeURIComponent(v.file)}` : "#/agents";
 	if (v.kind === "memory") return "#/settings/memory";
 	if (v.kind === "questions" && v.file) return `#/questions/${encodeURIComponent(v.file)}`;
-	if (["usage", "disk", "guard", "questions", "settings", "plugins"].includes(v.kind)) return `#/${v.kind}`;
+	if (["usage", "disk", "guard", "questions", "settings", "plugins", "terminal"].includes(v.kind)) return `#/${v.kind}`;
 	if (v.kind === "cli") return v.command ? `#/settings/cli/${encodeURIComponent(v.command)}` : "#/settings/cli";
 	if (v.kind === "project") return `#/project/${encodeURIComponent(v.id)}`;
 	if (v.kind === "new" && (v.cwd || v.project)) {
@@ -428,7 +430,7 @@ export function viewFromHash(): View {
 			const { target, ...full } = splitFull(h.slice(6));
 			return { kind: "chat", file: null, liveId: target, ...full };
 		}
-		if (["/usage", "/disk", "/guard", "/questions", "/settings", "/plugins"].includes(h))
+		if (["/usage", "/disk", "/guard", "/questions", "/settings", "/plugins", "/terminal"].includes(h))
 			return { kind: h.slice(1) } as View;
 		// Memory: under Settings, and at its old address as before.
 		if (h === "/settings/memory" || h === "/memory") return { kind: "memory" };

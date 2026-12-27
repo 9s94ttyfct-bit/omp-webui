@@ -8,14 +8,15 @@ import { boxOf } from "../support/style.ts";
 import { devices, expect, type Page, test } from "./fixtures.ts";
 
 /**
- * The panel's Terminal tab (v0.11.18 §8): a login shell in the conversation's folder. It keeps running while another tab is
- * shown and is drawn again with what it printed; Restart gives a new one; a page told that shells are off for it (a remote
- * page, `meta.shell: false`) says so and opens none. The server's gate is `tests/contract/remote-shell.test.ts`.
+ * Login shells in the standalone Terminal and in a conversation's Terminal tab. They keep running when not shown,
+ * Restart gives a new one, and a remote page with `meta.shell: false` says shells are off and opens none. The server's
+ * gate is in `tests/contract/remote-shell.test.ts`.
  */
 
 let s: TestServer;
 let binDir: string;
 let proj: string;
+let standaloneDir: string;
 const TITLE = "Shell tab conversation";
 
 test.beforeAll(async () => {
@@ -23,6 +24,8 @@ test.beforeAll(async () => {
 	s = await startTestServer(0, { OMP_BIN: writeLongFakeOmp(binDir) }, { login: false });
 	proj = join(realpathSync(s.work), "shell-proj");
 	mkdirSync(proj);
+	standaloneDir = join(realpathSync(s.work), "standalone-folder");
+	mkdirSync(standaloneDir);
 	writeChatSession(s.agentDir, { n: 0x71, title: TITLE, cwd: proj, turns: [{ prompt: "hello", reply: "hi" }] });
 });
 test.afterAll(async () => {
@@ -38,6 +41,10 @@ const screen = (page: Page) => page.getByTestId("shell-screen");
 async function openTerminal(page: Page, shown = "shell-tab"): Promise<void> {
 	await page.addInitScript(() => localStorage.setItem("ompw.autoTitle", "off"));
 	await page.goto(`${s.url}/?token=${s.accessToken}`);
+	await openConversationTerminal(page, shown);
+}
+
+async function openConversationTerminal(page: Page, shown = "shell-tab"): Promise<void> {
 	const item = page.locator('[data-testid="session-item"]', { hasText: TITLE });
 	await expect(item).toHaveCount(1, { timeout: 30_000 });
 	await item.click();
@@ -53,6 +60,49 @@ async function typeLine(page: Page, line: string): Promise<void> {
 	await page.keyboard.type(line);
 	await page.keyboard.press("Enter");
 }
+
+test("the standalone terminal needs no conversation and keeps a different shell from the chat tab", async ({
+	page,
+}) => {
+	const chatOpens: string[] = [];
+	page.on("websocket", (ws) =>
+		ws.on("framesent", ({ payload }) => {
+			const message = String(payload);
+			if (message.includes('"t":"open"')) chatOpens.push(message);
+		}),
+	);
+	await page.goto(`${s.url}/?token=${s.accessToken}#/terminal`);
+	const terminal = page.getByTestId("terminal-page");
+	const status = page.getByTestId("shell-status");
+	await expect(terminal.getByRole("heading", { name: "Terminal", exact: true })).toBeVisible();
+	await expect(status).toHaveText("running", { timeout: 15_000 });
+	await typeLine(page, 'if [ "$PWD" -ef "$HOME" ]; then echo AT-HOME=$((1+1)); fi; OMPW_BEFORE_MOVE=home');
+	await expect(screen(page)).toContainText("AT-HOME=2");
+	await expect(page.getByTestId("composer")).toHaveCount(0);
+	expect(chatOpens).toEqual([]);
+
+	await terminal.getByRole("button", { name: "Change working folder" }).click();
+	const picker = page.getByRole("dialog", { name: "Change working folder" });
+	await expect(picker.getByTestId("dir-up")).toBeVisible();
+	await picker.getByRole("textbox", { name: "Path" }).fill(standaloneDir);
+	await picker.getByRole("button", { name: "Use this folder" }).click();
+	await expect(picker).toBeHidden();
+	await expect(status).toHaveText("running");
+	await typeLine(page, 'printf "PLACE=%s;OLD=[%s]\\n" "$(basename "$PWD")" "$OMPW_BEFORE_MOVE"; OMPW_STANDALONE=kept');
+	await expect(screen(page)).toContainText("PLACE=standalone-folder;OLD=[]");
+
+	await openConversationTerminal(page);
+	await expect(status).toHaveText("running");
+	await typeLine(page, 'printf "CHAT=%s;OTHER=[%s]\\n" "$(basename "$PWD")" "$OMPW_STANDALONE"');
+	await expect(screen(page)).toContainText("CHAT=shell-proj;OTHER=[]");
+
+	await page.getByTestId("nav-terminal").click();
+	await expect(page).toHaveURL(/#\/terminal$/);
+	await expect(terminal).toBeVisible();
+	await expect(screen(page)).toContainText("PLACE=standalone-folder;OLD=[]");
+	await typeLine(page, 'printf "BACK=%s;SHELL=%s\\n" "$(basename "$PWD")" "$OMPW_STANDALONE"');
+	await expect(screen(page)).toContainText("BACK=standalone-folder;SHELL=kept");
+});
 
 test("a shell in the conversation's folder; it keeps running behind another tab, and Restart starts a new one", async ({
 	page,
@@ -139,15 +189,30 @@ test("a page that may not open shells says so and asks for none", async ({ page 
 		return route.fulfill({ response: res, json: { ...meta, shell: false } });
 	});
 	await openTerminal(page, "shell-tab-off");
-	await expect(page.getByTestId("shell-tab-off")).toContainText(
-		"Shells are off for pages that are not on this computer",
-	);
+	const off = page.getByTestId("shell-tab-off");
+	const message = "Shells are off for pages that are not on this computer";
+	await expect(off).toContainText(message);
+
+	await page.getByTestId("nav-terminal").click();
+	await expect(page.getByTestId("terminal-page").getByTestId("shell-tab-off")).toContainText(message);
 	expect(opened).toEqual([]);
 });
 
 test.describe("on a phone", () => {
 	const { defaultBrowserType: _browser, ...pixel } = devices["Pixel 5"];
 	test.use({ ...pixel, viewport: { width: 390, height: 844 } });
+
+	test("the sidebar drawer opens the standalone terminal without selecting a chat", async ({ page }) => {
+		await page.goto(`${s.url}/?token=${s.accessToken}`);
+		await page.getByRole("button", { name: "Show sidebar" }).tap();
+		const drawer = page.getByTestId("sidebar-drawer");
+		await drawer.getByRole("button", { name: "Terminal", exact: true }).tap();
+		await expect(drawer).toBeHidden();
+		await expect(page).toHaveURL(/#\/terminal$/);
+		await expect(page.getByTestId("terminal-page").getByTestId("shell-status")).toHaveText("running");
+		await expect(page.getByTestId("terminal-keys")).toBeVisible();
+		await expect(page.getByTestId("composer")).toHaveCount(0);
+	});
 
 	test("the toolbar's buttons keep their labels inside them and inside the panel", async ({ page }) => {
 		await page.addInitScript(() => localStorage.setItem("ompw.autoTitle", "off"));

@@ -16,7 +16,7 @@ export const en = {
 	moveUp: "Move {item} up in the {surface}",
 	moveDown: "Move {item} down in the {surface}",
 	reset: "Reset to default",
-	resetHint: "Every page at the bottom of both bars, in the original order.",
+	resetHint: "Terminal at the top of both bars, other pages at the bottom.",
 	guardNote:
 		"The Guard page is offered only on the computer omp-webui runs on, or on a page signed in through Cloudflare Access.",
 };

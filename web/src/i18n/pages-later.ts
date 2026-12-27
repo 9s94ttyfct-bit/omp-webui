@@ -394,6 +394,8 @@ export const en = {
 	termOpenLink:
 		"Open this link in your browser?\n\n{url}\n\nThe program that printed it chose the address; the text of a link can say something else.",
 	termCopyOutput: "Copy output",
+	termChangeFolder: "Change working folder",
+	termChangeFolderDesc: "Choosing a folder starts a new shell there and ends the current one.",
 	termShowAnswer: "Show what is typed",
 	termHideAnswer: "Hide what is typed",
 	// The keys a touch screen's keyboard lacks, as a row under a terminal (#369).

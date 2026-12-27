@@ -45,12 +45,12 @@ test("the model is one list: every id has an item, in the order the palette show
 	expect(NAV_ITEMS.filter((i) => i.ownerOnly).map((i) => i.id)).toEqual(["guard"]);
 });
 
-test("the defaults offer every page once per bar, with no page in two groups, and the guard is among them", () => {
+test("the defaults offer the terminal at the top and the other pages at the bottom of both bars", () => {
 	const layout = defaultNavLayout();
 	expectWhole(layout);
 	for (const surface of NAV_SURFACES) {
 		const { top, bottom, hidden } = layout[surface];
-		expect(top.filter((id) => bottom.includes(id))).toEqual([]);
+		expect(top).toEqual(["terminal"]);
 		expect(hidden).toEqual([]);
 		expect(bottom).toContain("guard");
 	}
@@ -58,7 +58,7 @@ test("the defaults offer every page once per bar, with no page in two groups, an
 	expect(layout.sidebar.bottom).toEqual(["agents", "usage", "disk", "plugins", "settings", "guard"]);
 	// A default is a copy: changing it does not change the next one.
 	layout.sidebar.top.push("usage");
-	expect(defaultNavLayout().sidebar.top).toEqual([]);
+	expect(defaultNavLayout().sidebar.top).toEqual(["terminal"]);
 });
 
 test("nothing stored is the defaults; an unreadable copy is too", () => {
@@ -82,7 +82,7 @@ test("an item this version does not know (removed, or from a newer one) is dropp
 		rail: { top: [], bottom: ["guard", "cli"], hidden: [] },
 	});
 	const layout = parseNavLayout(raw);
-	expect(layout.sidebar.top).toEqual(["settings"]);
+	expect(layout.sidebar.top).toEqual(["settings", "terminal"]);
 	// `cli` (Commands & terminal, now a page of Settings) is read as the Plugins page that took its place.
 	expect(layout.sidebar.hidden).toEqual(["plugins"]);
 	// `memory` (Memory, now a page of Settings) is dropped wherever it was.
@@ -98,7 +98,7 @@ test("the Questions page an older copy names is left out wherever it was: it is 
 		rail: { top: [], bottom: ["usage", "memory", "questions", "cli", "settings", "guard"], hidden: [] },
 	});
 	const layout = parseNavLayout(raw);
-	expect(layout.sidebar.top).toEqual([]);
+	expect(layout.sidebar.top).toEqual(["terminal"]);
 	// The agent graph, which the copy does not name, comes in after what is there.
 	expect(layout.rail.bottom).toEqual(["usage", "plugins", "settings", "guard", "agents", "disk"]);
 	expectWhole(layout);
@@ -111,7 +111,7 @@ test("Commands & terminal an older copy names becomes Plugins in its place, neve
 		rail: { top: [], bottom: ["agents", "usage"], hidden: ["memory", "cli", "settings"] },
 	});
 	const layout = parseNavLayout(raw);
-	expect(layout.sidebar.top).toEqual(["plugins"]);
+	expect(layout.sidebar.top).toEqual(["plugins", "terminal"]);
 	expect(layout.sidebar.bottom).toEqual(["agents", "usage", "settings", "guard", "disk"]);
 	expect(layout.rail.hidden).toEqual(["plugins", "settings"]);
 	expectWhole(layout);
@@ -119,7 +119,7 @@ test("Commands & terminal an older copy names becomes Plugins in its place, neve
 	const both = parseNavLayout(
 		JSON.stringify({ sidebar: { top: ["plugins"], bottom: ["cli", "usage"], hidden: ["cli"] }, rail: {} }),
 	);
-	expect(both.sidebar.top).toEqual(["plugins"]);
+	expect(both.sidebar.top).toEqual(["plugins", "terminal"]);
 	expect(both.sidebar.bottom).not.toContain("plugins");
 	expect(both.sidebar.hidden).toEqual([]);
 	expectWhole(both);
@@ -136,7 +136,7 @@ test("an item the stored copy does not name (a page added since) comes in at its
 		rail: { top: [], bottom: ["usage", "memory", "cli", "settings"], hidden: [] },
 	});
 	const layout = parseNavLayout(raw);
-	expect(layout.sidebar.top).toEqual(["settings"]);
+	expect(layout.sidebar.top).toEqual(["settings", "terminal"]);
 	expect(layout.sidebar.bottom).toEqual(["usage", "plugins", "agents", "disk", "guard"]);
 	expect(layout.rail.bottom).toEqual(["usage", "plugins", "settings", "agents", "disk", "guard"]);
 	expectWhole(layout);
@@ -149,7 +149,7 @@ test("an item named twice is kept where it first appears, in group order", () =>
 			rail: {},
 		}),
 	);
-	expect(layout.sidebar.top).toEqual(["usage"]);
+	expect(layout.sidebar.top).toEqual(["usage", "terminal"]);
 	expect(layout.sidebar.bottom).not.toContain("usage");
 	expect(layout.sidebar.bottom).toContain("plugins");
 	expect(layout.sidebar.hidden).not.toContain("plugins");
@@ -179,7 +179,7 @@ test("a hidden item is not drawn, and a page that is not the person's own gets n
 test("moving an item puts it in the group at the place, without repeating it, and leaves the other bar alone", () => {
 	const start = defaultNavLayout();
 	const up = withNavItemMoved(start, "sidebar", "settings", { group: "top", index: 0 });
-	expect(up.sidebar.top).toEqual(["settings"]);
+	expect(up.sidebar.top).toEqual(["settings", "terminal"]);
 	expect(up.sidebar.bottom).toEqual(["agents", "usage", "disk", "plugins", "guard"]);
 	expect(up.rail).toBe(start.rail);
 	expectWhole(up);
@@ -198,7 +198,7 @@ test("moving an item puts it in the group at the place, without repeating it, an
 
 test("findNavItem says where an item is", () => {
 	const layout = withNavItemMoved(defaultNavLayout(), "sidebar", "plugins", { group: "top" });
-	expect(findNavItem(layout, "sidebar", "plugins")).toEqual({ group: "top", index: 0 });
+	expect(findNavItem(layout, "sidebar", "plugins")).toEqual({ group: "top", index: 1 });
 	expect(findNavItem(layout, "sidebar", "guard")).toEqual({ group: "bottom", index: 4 });
 	expect(findNavItem(layout, "rail", "plugins")).toEqual({ group: "bottom", index: 3 });
 });
@@ -209,13 +209,13 @@ test("the layout in force is remembered on this device, read again by the next p
 	const stored = localStorage.getItem(NAV_LAYOUT_KEY);
 	expect(stored).not.toBeNull();
 	expect(parseNavLayout(stored)).toEqual(navLayout());
-	expect(navLayout().rail.top).toEqual(["plugins"]);
-	expect(navLayout().sidebar.top).toEqual([]);
+	expect(navLayout().rail.top).toEqual(["plugins", "terminal"]);
+	expect(navLayout().sidebar.top).toEqual(["terminal"]);
 	expect(navLayout().sidebar.hidden).toEqual(["usage"]);
 	// A page loaded later reads the same.
 	setNavLayout(parseNavLayout(stored));
 	reloadNavLayout();
-	expect(navLayout().rail.top).toEqual(["plugins"]);
+	expect(navLayout().rail.top).toEqual(["plugins", "terminal"]);
 });
 
 test("one step up or down stays in its group, and does nothing at the edge", () => {

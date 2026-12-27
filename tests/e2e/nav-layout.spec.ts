@@ -11,7 +11,8 @@ import { expect, type Locator, type Page, test } from "./fixtures.ts";
  */
 
 const KEY = "ompw.navLayout";
-const ALL = ["agents", "usage", "disk", "plugins", "settings", "guard"];
+const TOP = ["terminal"];
+const BOTTOM = ["agents", "usage", "disk", "plugins", "settings", "guard"];
 const sidebar = (page: Page) => page.getByRole("complementary", { name: "Conversations" });
 const rail = (page: Page) => page.getByRole("navigation", { name: "Shortcuts of the hidden sidebar" });
 
@@ -69,8 +70,8 @@ test.describe("at 1400 px", () => {
 	}) => {
 		await page.goto("/");
 		await expect(page.getByTestId("nav-settings")).toBeVisible();
-		await expectRows(page, "top", []);
-		await expectRows(page, "bottom", ALL);
+		await expectRows(page, "top", TOP);
+		await expectRows(page, "bottom", BOTTOM);
 		await expect(page.getByTestId("sidebar-feedback")).toHaveCount(0);
 		await expect(sidebar(page).getByRole("button", { name: /Send feedback/ })).toHaveCount(0);
 		// Nothing is stored until the person arranges something.
@@ -86,7 +87,8 @@ test.describe("at 1400 px", () => {
 		await page.goto("/");
 		await page.getByRole("button", { name: "Hide sidebar" }).click();
 		await expect(rail(page)).toBeVisible();
-		await expectIcons(page, "bottom", ALL);
+		await expectIcons(page, "top", TOP);
+		await expectIcons(page, "bottom", BOTTOM);
 		await rail(page).getByRole("button", { name: "Guard", exact: true }).click();
 		await expect(page.getByTestId("guard-page")).toBeVisible();
 		await expect(rail(page).getByTestId("rail-guard")).toHaveAttribute("aria-current", "page");
@@ -129,15 +131,19 @@ test.describe("at 1400 px", () => {
 		// (`GET /api/host`) and a reading has come: measured after that, the line is not what moves.
 		const hostRead = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/host");
 		await page.goto("/");
+		const top = page.getByTestId("nav-group-sidebar-top");
 		const group = page.getByTestId("nav-group-sidebar-bottom");
+		await expect(top).toHaveAttribute("data-reserved", "true");
 		await expect(group).toHaveAttribute("data-reserved", "true");
 		await hostRead;
 		await expect(page.getByTestId("host-figures")).toHaveText(/\d+%/);
 		const before = await boxOf(group);
+		const beforeTop = await boxOf(top);
 		const below = await boxOf(page.getByTestId("new-chat"));
 		release.resolve();
 		await expect(page.getByTestId("nav-settings")).toBeVisible();
 		await expect(group).not.toHaveAttribute("data-reserved", "true");
+		expect(await boxOf(top)).toEqual(beforeTop);
 		expect(await boxOf(group)).toEqual(before);
 		expect(await boxOf(page.getByTestId("new-chat"))).toEqual(below);
 	});
@@ -166,11 +172,11 @@ test.describe("at 1400 px", () => {
 		await asRemote(page, undefined, true);
 		await page.goto("/");
 		await expect(page.getByTestId("nav-settings")).toBeVisible();
-		await expectRows(page, "bottom", ALL);
+		await expectRows(page, "bottom", BOTTOM);
 
 		await page.getByRole("button", { name: "Hide sidebar" }).click();
 		await expect(rail(page)).toBeVisible();
-		await expectIcons(page, "bottom", ALL);
+		await expectIcons(page, "bottom", BOTTOM);
 
 		await page.keyboard.press("ControlOrMeta+k");
 		await page.getByTestId("palette-go-guard").click();
@@ -183,18 +189,18 @@ test.describe("at 1400 px", () => {
 		page,
 	}) => {
 		await page.addInitScript(
-			([key]) => {
+			({ key, pages }) => {
 				// Every page hidden from both bars: the palette is still the way to each.
-				const hidden = { top: [], bottom: [], hidden: ["agents", "usage", "disk", "plugins", "settings", "guard"] };
+				const hidden = { top: [], bottom: [], hidden: pages };
 				localStorage.setItem(key, JSON.stringify({ v: 1, sidebar: hidden, rail: hidden }));
 			},
-			[KEY],
+			{ key: KEY, pages: [...TOP, ...BOTTOM] },
 		);
 		await page.goto("/");
 		await expect(page.getByTestId("new-chat")).toBeVisible();
 		await expectRows(page, "bottom", []);
 		await page.keyboard.press("ControlOrMeta+k");
-		for (const id of [...ALL, "questions", "memory", "cli"])
+		for (const id of [...TOP, ...BOTTOM, "questions", "memory", "cli"])
 			await expect(page.getByTestId(`palette-go-${id}`)).toBeVisible();
 		await page.getByTestId("palette-go-guard").click();
 		await expect(page.getByTestId("guard-page")).toBeVisible();
@@ -252,7 +258,7 @@ test.describe("at 1400 px", () => {
 		await expectRows(page, "bottom", order);
 		// The click a drag ends with did not open the page.
 		await expect(page.getByTestId("settings-page")).toHaveCount(0);
-		expect((await stored(page))?.sidebar).toEqual({ top: [], bottom: order, hidden: [] });
+		expect((await stored(page))?.sidebar).toEqual({ top: TOP, bottom: order, hidden: [] });
 
 		await page.reload();
 		await expect(page.getByTestId("nav-settings")).toBeVisible();
@@ -267,6 +273,10 @@ test.describe("at 1400 px", () => {
 	test("an item can be dropped in the empty top group, and on the zone that hides it; each bar keeps its own", async ({
 		page,
 	}) => {
+		await page.addInitScript((key) => {
+			const layout = { hidden: ["terminal"] };
+			localStorage.setItem(key, JSON.stringify({ sidebar: layout, rail: layout }));
+		}, KEY);
 		await page.goto("/");
 		await expect(page.getByTestId("nav-plugins")).toBeVisible();
 		// No place to drop on shows while nothing is dragged.
@@ -286,13 +296,13 @@ test.describe("at 1400 px", () => {
 		expect((await stored(page))?.sidebar).toEqual({
 			top: ["plugins"],
 			bottom: ["agents", "disk", "settings", "guard"],
-			hidden: ["usage"],
+			hidden: ["terminal", "usage"],
 		});
 		// The place to drop on is gone again, and the rail was not touched.
 		await expect(page.getByTestId("nav-hide-sidebar")).toBeHidden();
 		await page.getByRole("button", { name: "Hide sidebar" }).click();
 		await expectIcons(page, "top", []);
-		await expectIcons(page, "bottom", ALL);
+		await expectIcons(page, "bottom", BOTTOM);
 
 		// On the rail: Guard to its (empty) top group, and the sidebar's own order survives showing it again.
 		await drag(page, rail(page).getByTestId("rail-guard"), async () => {
@@ -318,7 +328,7 @@ test.describe("at 1400 px", () => {
 		await page.keyboard.press("Escape");
 		await expect(page.getByTestId("nav-usage")).not.toHaveAttribute("data-drop");
 		await page.mouse.up();
-		await expectRows(page, "bottom", ALL);
+		await expectRows(page, "bottom", BOTTOM);
 		expect(await stored(page)).toBeNull();
 	});
 
@@ -345,7 +355,7 @@ test.describe("at 1400 px", () => {
 		const usage = () => page.getByRole("combobox", { name: "Group of Usage & cost in the Sidebar" });
 		await usage().focus();
 		await choose(usage(), "top");
-		await expectRows(page, "top", ["usage"]);
+		await expectRows(page, "top", ["terminal", "usage"]);
 		await expect(usage()).toBeFocused();
 
 		// Hidden: gone from the sidebar, kept in the card's list, and still in the palette.
@@ -356,10 +366,10 @@ test.describe("at 1400 px", () => {
 		).toBeVisible();
 
 		// The rail's controls are its own: the sidebar's arrangement did not move them.
-		expect((await stored(page))?.rail).toEqual({ top: [], bottom: ALL, hidden: [] });
+		expect((await stored(page))?.rail).toEqual({ top: TOP, bottom: BOTTOM, hidden: [] });
 		await choose(page.getByRole("combobox", { name: /^Group of Guard in the Rail/ }), "top");
 		await page.getByRole("button", { name: "Hide sidebar" }).click();
-		await expectIcons(page, "top", ["guard"]);
+		await expectIcons(page, "top", ["terminal", "guard"]);
 		await page.getByRole("button", { name: "Show sidebar" }).click();
 		await expectRows(page, "bottom", ["agents", "settings", "disk", "guard"]);
 
@@ -369,12 +379,12 @@ test.describe("at 1400 px", () => {
 
 		// Reset puts everything back, and says so in what is stored.
 		await card.getByTestId("nav-layout-reset").click();
-		await expectRows(page, "top", []);
-		await expectRows(page, "bottom", ALL);
+		await expectRows(page, "top", TOP);
+		await expectRows(page, "bottom", BOTTOM);
 		expect(await stored(page)).toEqual({
 			v: 3,
-			sidebar: { top: [], bottom: ALL, hidden: [] },
-			rail: { top: [], bottom: ALL, hidden: [] },
+			sidebar: { top: TOP, bottom: BOTTOM, hidden: [] },
+			rail: { top: TOP, bottom: BOTTOM, hidden: [] },
 		});
 	});
 
@@ -395,13 +405,14 @@ test.describe("at 1400 px", () => {
 		);
 		await page.goto("/");
 		await expect(page.getByTestId("nav-settings")).toBeVisible();
-		await expectRows(page, "top", ["settings"]);
+		await expectRows(page, "top", ["settings", "terminal"]);
 		// The Agent graph and the Guard, which the stored copy does not name, come in at their default group, after what is there.
 		// `cli` (Commands & terminal, now a page of Settings) is read as the Plugins page that took its place; `memory` (Memory,
 		// a page of Settings too) is left out.
 		await expectRows(page, "bottom", ["usage", "plugins", "agents", "disk", "guard"]);
 		await page.getByRole("button", { name: "Hide sidebar" }).click();
-		await expectIcons(page, "bottom", ALL);
+		await expectIcons(page, "top", TOP);
+		await expectIcons(page, "bottom", BOTTOM);
 	});
 
 	test("the controls are named in Chinese", async ({ page }) => {
@@ -412,6 +423,7 @@ test.describe("at 1400 px", () => {
 		await expect(card.getByRole("heading", { level: 2 })).toHaveText("侧边栏与快捷栏");
 		await expect(card.getByTestId("nav-layout-reset")).toHaveText("恢复默认");
 		await expect(page.getByTestId("nav-guard")).toHaveText("防护");
+		await expect(page.getByTestId("nav-terminal")).toHaveText("终端");
 		// Send feedback is a card of the App page.
 		await page.locator('[data-testid="settings-page-tab"][data-page="app"]').click();
 		await expect(page.getByTestId("feedback-settings").getByTestId("settings-feedback")).toContainText("发送反馈");

@@ -115,7 +115,7 @@ func quitContext(lives: Any?, omp: Any?, prefs: Any?, remote: Any?, preferredLan
 
 // MARK: - What a quit does first
 
-/// What a quit the person asked for (⌘Q, the menu, the window's close button, the Dock) does first.
+/// What a quit the person asked for (⌘Q, the menu, the Dock, or closing the main window when no remote window is open) does first.
 enum QuitFirst: Equatable {
 	/// The window goes and the app, its server and its conversations run on.
 	case runInBackground

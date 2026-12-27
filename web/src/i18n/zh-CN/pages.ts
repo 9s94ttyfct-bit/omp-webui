@@ -404,6 +404,8 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	termOpenLink:
 		"要在浏览器中打开这个链接吗？\n\n{url}\n\n这个地址是打印它的程序决定的；链接上显示的文字可能与实际地址不同。",
 	termCopyOutput: "复制输出",
+	termChangeFolder: "更改工作文件夹",
+	termChangeFolderDesc: "选择文件夹会结束当前的 shell，并在所选文件夹中启动新的 shell。",
 	termShowAnswer: "显示输入的内容",
 	termHideAnswer: "隐藏输入的内容",
 	termKeysLabel: "屏幕键盘没有的按键",

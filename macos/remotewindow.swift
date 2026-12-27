@@ -3,8 +3,8 @@ import CoreServices
 import WebKit
 
 // The windows onto another Mac (#614). A remote window is a real window of its own, like a subagent's pop-out
-// (`popout.swift`): closing it closes it, never the app, whose own window is the whole app. It shows the page that Mac serves,
-// the same page a phone's browser gets, in a web view of its own: its own data store (cookies, sign-in, page storage: one per
+// (`popout.swift`): closing it closes only that window, and closing this Mac's main window leaves remote windows open. It shows
+// the page that Mac serves (the same a phone's browser gets) in a web view with its own data store (cookies, sign-in, page storage: one per
 // Cloudflare team, shared by the Macs of that team so that one Access sign-in covers them all, and one per Mac whose team is
 // not known), a content blocker that keeps it away from this Mac and its network, and bridges to the app that answer only that
 // Mac's own page. Above the page, a bar the page cannot paint over says whose window it is: REMOTE, the Mac's name, its host
@@ -816,8 +816,9 @@ final class RemoteMacSession: NSObject {
 		}
 	}
 
-	/// Close every window of this Mac, which ends the session.
+	/// Close every window of this Mac, or cancel one still being prepared, which ends the session.
 	func disconnect() {
+		if windows.isEmpty { owner?.sessionEnded(mac.id) }
 		for window in windows { window.close() }
 	}
 

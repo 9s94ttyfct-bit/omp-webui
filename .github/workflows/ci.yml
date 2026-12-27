@@ -3,6 +3,8 @@ name: CI
 # Ordinary code pushes and PRs run the checks, Linux unit + contract on latest omp, and Linux and Windows browser smoke.
 # Only a full run builds packages: release-local.ts cannot release a smoke run. Dispatch CI to qualify any other commit.
 # The daily run checks the latest published omp on both systems and dependency advisories, independently of pushes.
+# The Mac's disposable ARM64 container handles trusted main builds only. PRs, other refs and repos without
+# OMPW_CI_RUNNER use hosted runners. Keep routing and the final status independent of local availability.
 on:
   push:
     branches: [main]
@@ -39,6 +41,7 @@ jobs:
     outputs:
       scope: ${{ steps.diff.outputs.scope }}
       specs: ${{ steps.diff.outputs.specs }}
+      linux: &linux ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.OMPW_CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -104,7 +107,7 @@ jobs:
   audit:
     name: dependency advisories
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -116,7 +119,7 @@ jobs:
     name: typecheck, lint, privacy, build, parity
     # What these check is the code, which the daily run does not change.
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: *linux
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -141,8 +144,13 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          case "$RUNNER_ARCH" in
+            ARM64) arch=arm64; sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+            X64) arch=x64; sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+            *) exit 1 ;;
+          esac
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_$arch.tar.gz"
+          echo "$sha  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
           if [ -n "$BASE" ]; then
             range="$BASE..$HEAD"
@@ -158,18 +166,17 @@ jobs:
       - run: bun run parity
 
   tests:
-    name: unit + contract ${{ matrix.shard }}/3 (omp ${{ matrix.omp }}, ${{ matrix.os }})
+    name: unit + contract (omp ${{ matrix.omp }}, ${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    runs-on: ${{ matrix.os == 'linux' && needs.changes.outputs.linux || matrix.os }}
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.changes.outputs.scope == 'smoke' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(needs.changes.outputs.scope == 'smoke' && '["linux"]' || '["linux", "windows-latest"]') }}
         # The release gate tests OMP_COMPAT.min on Linux, and the latest omp on both systems.
         omp: ${{ fromJSON(needs.changes.outputs.scope == 'full' && '["18.12.3", "latest"]' || '["latest"]') }}
-        shard: [1, 2, 3]
         exclude:
           - { os: windows-latest, omp: 18.12.3 }
     steps:
@@ -202,36 +209,36 @@ jobs:
       # Playwright installs. Windows skips them (they need a POSIX shell).
       - if: runner.os == 'Linux'
         run: bunx playwright install chromium
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         uses: ./.github/actions/playwright-deps
         timeout-minutes: 15
         with:
           browsers: chromium
-      # `bun run test:release`'s files, a third of them by the time each took (.bun-test-timings.json). The list is read
-      # first, so that a failing test-shard.ts fails the step: bun test with no files would run every test of the checkout.
+      # Keep capability filtering, but run each OS/version in one checkout. A local container shares the host.
       - run: |
-          list=$(bun scripts/test-shard.ts --shard ${{ matrix.shard }}/3)
-          [ -n "$list" ] || { echo "scripts/test-shard.ts listed no test files for shard ${{ matrix.shard }}/3" >&2; exit 1; }
+          list=$(bun scripts/test-shard.ts --shard 1/1)
+          test -n "$list"
           mapfile -t files <<< "$list"
-          bun scripts/with-model-login.ts bun test --parallel --timeout 30000 --timings=.bun-test-timings.json "${files[@]}"
+          bun scripts/with-model-login.ts bun test --parallel="$WORKERS" --timeout 30000 --timings=.bun-test-timings.json "${files[@]}"
+        env:
+          WORKERS: ${{ runner.environment == 'self-hosted' && '2' || '4' }}
 
   e2e:
-    name: e2e ${{ needs.changes.outputs.scope == 'full' && format('{0}/16', matrix.shard) || 'smoke' }} (ubuntu-latest)
+    name: e2e ${{ matrix.shard }} (${{ needs.changes.outputs.linux }})
     needs: changes
     if: needs.changes.outputs.scope != 'docs' && github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    # Each worker owns its server; a 4-vCPU runner has one (playwright.config.ts). Sixteen runners each take a sixteenth of
-    # the suite's time (tests/e2e/timings.json, refreshed by scripts/e2e-timings.ts from the reports uploaded below).
+    runs-on: *linux
+    timeout-minutes: 150
+    # A single local runner cannot parallelize jobs. Split only to bound retries; run two isolated browsers per job.
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.scope == 'full' && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]' || '[1]') }}
+        shard: ${{ fromJSON(needs.changes.outputs.scope != 'full' && '["smoke"]' || needs.changes.outputs.linux == 'ubuntu-latest' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: |
-          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TOOL_CACHE/ms-playwright" >> "$GITHUB_ENV"
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - if: runner.environment == 'github-hosted'
+        run: echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TOOL_CACHE/ms-playwright" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -245,8 +252,10 @@ jobs:
       # are kept between runs (their versions are bun.lock's Playwright's), per Ubuntu release of the runner's image
       # (`ImageOS`): Playwright builds WebKit for each, and the one for 24.04 does not start on 26.04 (it needs libicu 74).
       - id: image
+        if: runner.environment == 'github-hosted'
         run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
       - id: browsers
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.tool_cache }}/ms-playwright
@@ -255,6 +264,7 @@ jobs:
         run: bunx playwright install chromium webkit
       # The system libraries, from packages kept between runs: the mirror is slow at times (the action says how much).
       - uses: ./.github/actions/playwright-deps
+        if: runner.environment == 'github-hosted'
         timeout-minutes: 15
         with:
           browsers: chromium webkit
@@ -272,10 +282,10 @@ jobs:
         run: |
           list="$RUNNER_TEMP/e2e-tests.txt"
           if [ "$SCOPE" = full ]; then
-            bun scripts/e2e-shard.ts --shard ${{ matrix.shard }}/16 --out "$list"
+            bun scripts/e2e-shard.ts --shard ${{ matrix.shard }} --out "$list"
           else
             # Chromium and WebKit: unlock, send, manage sessions, switch cached conversations, reconnect and render.
-            printf '%s.spec.ts\n' auth first-run sessions new-chat-options chat-back remote-reconnect render-notes offline > "$list"
+            printf '%s.spec.ts\n' auth first-run sessions new-chat-options chat-back remote-reconnect render-notes offline shell-tab > "$list"
             if [ -n "$SPECS" ]; then
               tr ' ' '\n' <<< "$SPECS" >> "$list"
               sort -u -o "$list" "$list"
@@ -286,6 +296,7 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chromium
           OMPW_E2E_JSON: ${{ runner.temp }}/e2e-report.json
+          OMPW_E2E_WORKERS: ${{ runner.environment == 'self-hosted' && '2' || '1' }}
       - if: always() && hashFiles('tests/e2e/.cache/export-viewer/fetched') != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -296,7 +307,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
-          name: e2e-shard-ubuntu-latest-${{ matrix.shard }}
+          name: e2e-shard-${{ runner.arch }}-${{ strategy.job-index }}
           # `test:e2e` writes each run's traces and report to `.tmp/e2e/<run>/results` and `/report` (scripts/e2e.ts).
           path: |
             .tmp/e2e/*/results
@@ -307,7 +318,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && needs.changes.outputs.scope == 'full'
         with:
-          name: e2e-report-ubuntu-latest-${{ matrix.shard }}
+          name: e2e-report-${{ runner.arch }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/e2e-report.json
           if-no-files-found: ignore
           retention-days: 7
@@ -420,7 +431,8 @@ jobs:
       matrix:
         include:
           - { arch: x64, runner: ubuntu-latest }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
+          - arch: arm64
+            runner: ${{ needs.changes.outputs.linux == 'ubuntu-latest' && 'ubuntu-24.04-arm' || needs.changes.outputs.linux }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The tests' folders go under the runner's temp folder, not /tmp (see the unit + contract job).
@@ -446,7 +458,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [changes, checks, tests, e2e, e2e-windows, windows-launcher, linux-package]
+    needs: [changes, audit, checks, tests, e2e, e2e-windows, windows-launcher, linux-package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

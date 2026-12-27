@@ -197,7 +197,7 @@ final class NotificationBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
 		shown = nil
 	}
 
-	/// The window and its page are gone (Run in Background): so is what the page knew, and nothing can be told to it.
+	/// The main window and its page are gone: so is what the page knew, and nothing can be told to it.
 	func pageGone() {
 		pageReady = false
 		shown = nil

@@ -1412,11 +1412,14 @@ test.skipIf(!windowServer)(
 			// A pop-out, and choosing the Mac when only it is left: the Mac's own window comes back, in the same session.
 			expect(w.popOutOpened).toBe(true);
 			expect(w.popOutTitle).toBe("Mac Z (remote)");
+			expect(w.remoteOpen).toBe(true);
 			expect(w.afterMainClosed).toEqual(["popout"]);
+			expect(w.onlyPopOutOpen).toBe(true);
 			expect(w.afterReopen).toEqual(["popout", "main"]);
 			expect(w.reopenedNeverShown).toBe(true);
 			// Disconnect ends the session.
 			expect(w.windowsAfterDisconnect).toBe(0);
+			expect(w.remoteOpenAfterQuit).toBe(false);
 			// The Macs of one Cloudflare team are given one data store (the team's, by its identifier), any other Mac its own, and
 			// the local window's default store is left alone.
 			const s = w.stores as {

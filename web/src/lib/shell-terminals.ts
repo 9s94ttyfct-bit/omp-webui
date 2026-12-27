@@ -1,13 +1,12 @@
 import { socket } from "./ws.ts";
 
 /**
- * The panel's Terminal tab (v0.11.18 §8): one login shell per conversation, in its folder. The shell outlives the tab's
- * screen: switching tabs, panes or conversations leaves it running, and the screen drawn again later is given what it
- * printed meanwhile (the tail of it, as the server keeps for Run in Background). It ends with Restart, when the page
- * goes (the server ends a page's terminals then), or by itself (`exit`).
+ * Login shells for the standalone Terminal or one of the conversations' Terminal tabs. A shell outlives its screen:
+ * switching pages, tabs or panes leaves it running, and the screen drawn again later gets the tail of what it printed.
+ * It ends with Restart, when the browser page closes or disconnects, or by itself (`exit`).
  *
- * After the macOS app's Run in Background the server holds the window's terminals for the window that opens again: the
- * shells among them are taken back here, each for the conversation it was opened for (`pty_open`'s `tag`).
+ * After the macOS app's Run in Background the server holds the window's terminals for the window that opens again.
+ * Shells among them are taken back by the name they were opened with (`pty_open`'s `tag`).
  */
 
 export type ShellStatus = "starting" | "running" | "exited" | "error" | "disconnected";
@@ -15,6 +14,8 @@ export type ShellStatus = "starting" | "running" | "exited" | "error" | "disconn
 export interface ShellState {
 	ptyId: string | null;
 	status: ShellStatus;
+	/** The initial working folder, if specified or known from a shell the server held. */
+	cwd?: string;
 	/** How it ended (`exited`): the exit code, or null when it was killed. */
 	code?: number | null;
 	/** Why it could not start (`error`). */
@@ -45,6 +46,7 @@ function stateOf(s: Shell): ShellState {
 	return {
 		ptyId: s.ptyId,
 		status: s.status,
+		...(s.cwd !== undefined ? { cwd: s.cwd } : {}),
 		...(s.code !== undefined ? { code: s.code } : {}),
 		...(s.error !== undefined ? { error: s.error } : {}),
 	};
@@ -99,7 +101,7 @@ function wire(): void {
 /** Take back the shells the app's Run in Background held for this window (a page elsewhere is given none). */
 function restore(): Promise<void> {
 	restored ??= socket
-		.request<{ terminals: { ptyId: string; shell?: true; tag?: string }[] }>({ t: "pty_held" })
+		.request<{ terminals: { ptyId: string; cwd: string; shell?: true; tag?: string }[] }>({ t: "pty_held" })
 		.then(async ({ terminals }) => {
 			for (const held of terminals) {
 				if (!held.shell || held.tag === undefined || shells.get(held.tag)?.ptyId) continue;
@@ -110,11 +112,10 @@ function restore(): Promise<void> {
 						ptyId: held.ptyId,
 					});
 					write(s, r.replay);
-					if (r.exited !== undefined) setState(s, { ptyId: null, status: "exited", code: r.exited });
-					else setState(s, { ptyId: held.ptyId, status: "running" });
+					if (r.exited !== undefined) setState(s, { ptyId: null, status: "exited", code: r.exited, cwd: held.cwd });
+					else setState(s, { ptyId: held.ptyId, status: "running", cwd: held.cwd });
 				} catch {
-					// Gone meanwhile: the conversation's shell is opened anew when its tab is shown.
-					shells.delete(held.tag);
+					// Gone meanwhile: leave the shell in "starting" so its screen opens a new one.
 				}
 			}
 		})
@@ -162,7 +163,7 @@ async function open(key: string, cwd: string | undefined, cols: number, rows: nu
 	if (pending.has(key)) return;
 	pending.add(key);
 	const s = shellFor(key);
-	setState(s, { ptyId: null, status: "starting", code: undefined, error: undefined });
+	setState(s, { ptyId: null, status: "starting", cwd, code: undefined, error: undefined });
 	try {
 		const r = await socket.request<{ ptyId: string }>({
 			t: "pty_open",

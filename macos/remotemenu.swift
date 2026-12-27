@@ -28,8 +28,10 @@ final class RemoteMacsController: NSObject, NSMenuDelegate, NSMenuItemValidation
 	private let refreshLanguage: () -> Void
 	let menuItem = NSMenuItem()
 	private let menu = NSMenu(title: "Macs")
-	/// The Macs that have a window open, one session for each.
+	/// One session per Mac, including those whose first window is still being prepared.
 	private(set) var sessions: [UUID: RemoteMacSession] = [:]
+	/// A real window remains open even when minimized, or when only a remote pop-out is left.
+	var hasOpenWindows: Bool { sessions.values.contains { !$0.windows.isEmpty } }
 	/// A sheet is up, or an added Mac is on its way from the server: no other sheet is opened over it.
 	private var busy = false
 	/// The app's notifications (nil in a test: there are none to show), and the Macs that the person turned them on for.
@@ -145,14 +147,20 @@ final class RemoteMacsController: NSObject, NSMenuDelegate, NSMenuItemValidation
 			session.bringForward()
 			return true
 		}
-		let session = RemoteMacSession(mac: mac, language: language, owner: self)
-		sessions[id] = session
-		session.start { [weak self] opened in
-			guard !opened, let self else { return }
+		let session = newSession(for: mac)
+		session.start { [weak self, weak session] opened in
+			guard !opened, let self, let session, self.sessions[id] === session else { return }
 			self.sessions[id] = nil
 			self.alert(self.words.cannotOpen, self.words.cannotProtect)
 		}
 		return true
+	}
+
+	/// Register before WebKit starts preparing the first window, so a second open finds this same session.
+	func newSession(for mac: RemoteMac) -> RemoteMacSession {
+		let session = RemoteMacSession(mac: mac, language: language, owner: self)
+		sessions[mac.id] = session
+		return session
 	}
 
 	/// Every window of every Mac goes (Run in Background, quit): they belong to the other Macs, whose conversations run on there.

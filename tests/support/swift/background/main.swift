@@ -335,7 +335,7 @@ func eval(_ main: MainWindow, _ code: String) -> Any? {
 	return answer
 }
 
-/// A window that is closed and made again keeps the page's unsent drafts and the view it was on (`MainWindow.remember`), with a
+/// A window that is closed and made again keeps the page's unsent drafts and the view it was on, with a
 /// real page on a real origin (`url`: sessionStorage needs one) and the scripts of the page as the app sets them up.
 func memoryReport(_ url: URL) -> [String: Any] {
 	_ = NSApplication.shared
@@ -349,11 +349,12 @@ func memoryReport(_ url: URL) -> [String: Any] {
 	autoreleasepool { main.open() }
 	load(main, view)
 	_ = eval(main, "sessionStorage.setItem('ompw.drafts', \(String(data: try! JSONSerialization.data(withJSONObject: [drafts]), encoding: .utf8)!)[0])")
-	var remembered = false
-	main.remember(timeout: 10) { remembered = true }
-	spin(10) { remembered }
-	out["remembered"] = remembered
-	autoreleasepool { main.close() }
+	var memory: PageMemory?
+	var read = false
+	main.readPageMemory(timeout: 10) { memory = $0; read = true }
+	spin(10) { read }
+	out["hashBeforeClose"] = orNull(main.takeHash())
+	autoreleasepool { main.close(remembering: memory) }
 	out["hash"] = orNull(main.takeHash())
 	out["hashAgain"] = orNull(main.takeHash())
 
@@ -382,15 +383,16 @@ func memoryReport(_ url: URL) -> [String: Any] {
 	// A window with no page: the answer comes at once, and nothing is kept of it.
 	autoreleasepool { main.close() }
 	var noPage = false
-	main.remember(timeout: 10) { noPage = true }
+	main.readPageMemory(timeout: 10) { noPage = $0 == nil }
 	out["noPage"] = noPage
 	// A page with nothing to keep (no drafts, a plain address) leaves nothing.
 	autoreleasepool { main.open() }
 	load(main, url)
+	memory = nil
 	var empty = false
-	main.remember(timeout: 10) { empty = true }
+	main.readPageMemory(timeout: 10) { memory = $0; empty = true }
 	spin(10) { empty }
-	autoreleasepool { main.close() }
+	autoreleasepool { main.close(remembering: memory) }
 	out["emptyHash"] = orNull(main.takeHash())
 	autoreleasepool { main.open() }
 	load(main, url)

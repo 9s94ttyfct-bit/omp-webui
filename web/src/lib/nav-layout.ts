@@ -1,4 +1,13 @@
-import { BarChart3, HardDrive, type LucideIcon, Network, Puzzle, ScanEye, Settings } from "lucide-react";
+import {
+	BarChart3,
+	HardDrive,
+	type LucideIcon,
+	Network,
+	Puzzle,
+	ScanEye,
+	Settings,
+	SquareTerminal,
+} from "lucide-react";
 import { useSyncExternalStore } from "react";
 import type { MessageKey } from "../i18n/index.ts";
 
@@ -8,9 +17,8 @@ import type { MessageKey } from "../i18n/index.ts";
  * bottom group, or out of sight — and that is remembered on this device (localStorage, not the server's preference store:
  * the rail of a phone is not the rail of a desktop).
  *
- * The defaults are what the two surfaces shipped with, plus the guard: every page in the bottom group, none on top. A page
- * is offered once per surface (never in two groups), and a person who wants one on top drags it there or chooses it in
- * Settings. A page that came through the tunnel does not get the guard's item, as Settings does not.
+ * The standalone Terminal starts at the top, and the other pages at the bottom. Each page is offered once per surface
+ * and can be moved by dragging or in Settings. A page that came through the tunnel does not get the guard's item.
  *
  * The Questions page is not among them (#693): a conversation's questions are a tab of its right panel, which opens the
  * page of every conversation's; a stored layout that names it is read without it. Nor is Commands & terminal: it is a page
@@ -18,7 +26,7 @@ import type { MessageKey } from "../i18n/index.ts";
  * Memory: it is a page of Settings too, and a stored layout that names it is read without it.
  */
 
-export const NAV_ITEM_IDS = ["agents", "usage", "disk", "plugins", "settings", "guard"] as const;
+export const NAV_ITEM_IDS = ["terminal", "agents", "usage", "disk", "plugins", "settings", "guard"] as const;
 /** An item is named as the page it opens (`View.kind`). */
 export type NavItemId = (typeof NAV_ITEM_IDS)[number];
 
@@ -33,6 +41,7 @@ export interface NavItem {
 
 /** Every page a surface may offer, in the order the palette lists them. */
 export const NAV_ITEMS: readonly NavItem[] = [
+	{ id: "terminal", labelKey: "shell.sidebarNavTerminal", icon: SquareTerminal },
 	{ id: "agents", labelKey: "shell.sidebarNavAgents", icon: Network },
 	{ id: "usage", labelKey: "shell.sidebarNavUsage", icon: BarChart3 },
 	{ id: "disk", labelKey: "shell.sidebarNavDisk", icon: HardDrive },
@@ -62,10 +71,9 @@ export interface NavLayout {
 	rail: NavSurfaceLayout;
 }
 
-/** Where each surface puts its items until the person says otherwise: the pages at the foot, as they were, and the guard with them. */
 function defaults(): NavLayout {
 	const surface = (): NavSurfaceLayout => ({
-		top: [],
+		top: ["terminal"],
 		bottom: ["agents", "usage", "disk", "plugins", "settings", "guard"],
 		hidden: [],
 	});

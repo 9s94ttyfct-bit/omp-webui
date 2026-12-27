@@ -378,7 +378,7 @@ test.skipIf(!guiTests)(
 );
 
 interface MemoryReport {
-	remembered: boolean;
+	hashBeforeClose: string | null;
 	hash: string | null;
 	hashAgain: string | null;
 	restored: boolean;
@@ -408,8 +408,8 @@ test.skipIf(!aqua)(
 		});
 		try {
 			const m = await run<MemoryReport>("memory", `http://127.0.0.1:${server.port}/`);
-			// What the page held was read before its window went, and the view is handed over once.
-			expect(m.remembered).toBe(true);
+			// A cancelled close must not put an old route back on reload. The captured route is only installed on close.
+			expect(m.hashBeforeClose).toBeNull();
 			expect(m.hash).toBe("#/s/%2Ftmp%2Fa%20b.jsonl");
 			expect(m.hashAgain).toBeNull();
 			// The new page found its drafts in its session storage, exactly (quotes, a line break, 日本語, a closing script tag).

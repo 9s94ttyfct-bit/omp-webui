@@ -38,6 +38,7 @@ const QuestionsPage = lazy(() => import("./components/QuestionsPage.tsx"));
 // The agent graph (#719): its layout, its strings and the live view it opens wait for the page to be opened.
 const AgentGraphPage = lazy(() => import("./components/AgentGraphPage.tsx"));
 const CliPage = lazy(() => import("./components/CliPage.tsx").then((m) => ({ default: m.CliPage })));
+const TerminalPage = lazy(() => import("./components/TerminalPage.tsx"));
 // omp's plugins: the page, its strings and its requests wait for it to be opened.
 const PluginsPage = lazy(() => import("./components/PluginsPage.tsx").then((m) => ({ default: m.PluginsPage })));
 const SettingsPage = lazy(() => import("./components/SettingsPage.tsx").then((m) => ({ default: m.SettingsPage })));
@@ -375,6 +376,7 @@ export function App() {
 								{view.kind === "guard" ? <GuardPage /> : null}
 								{view.kind === "agents" ? <AgentGraphPage /> : null}
 								{view.kind === "questions" ? <QuestionsPage /> : null}
+								{view.kind === "terminal" ? <TerminalPage /> : null}
 								{view.kind === "cli" ? (
 									<CliPage
 										key={`${view.command ?? ""}\u0000${view.run?.join("\u0001") ?? ""}`}

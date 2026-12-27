@@ -64,7 +64,6 @@ import { ResizeHandle } from "./ResizeHandle.tsx";
 import { Select } from "./Select.tsx";
 import { type LiveDot, type SessionAction, sessionLabel } from "./SessionItem.tsx";
 import { SessionList } from "./SessionList.tsx";
-import { StarPrompt } from "./StarPrompt.tsx";
 import { UpdateIndicator } from "./UpdateIndicator.tsx";
 import { Button, cx, IconButton, Kbd, Modal, Spinner } from "./ui.tsx";
 
@@ -79,6 +78,7 @@ const { Chunk: ProjectsSection, preload: preloadProjects } = lazyChunk(() =>
 	import("./ProjectsSection.tsx").then((m) => ({ default: m.ProjectsSection })),
 );
 const PushPromptBanner = lazy(() => import("./PushPromptBanner.tsx"));
+const StarPrompt = lazy(() => import("./StarPrompt.tsx").then((m) => ({ default: m.StarPrompt })));
 // The delete dialogs, with what they offer to move to the Trash: a chunk of their own, fetched when one opens.
 const { Chunk: DeleteDialog } = lazyChunk(() =>
 	import("./DeleteDialog.tsx").then((m) => ({ default: m.DeleteDialog })),
@@ -574,7 +574,7 @@ export function Sidebar() {
 				</button>
 			</div>
 			<MachineChip />
-			{/* The pages the person put on top of the list (#654): none until they do. */}
+			{/* The pages at the top of the list (#654): Terminal by default. */}
 			<div className="px-3">
 				<NavGroup variant="rows" surface="sidebar" group="top" notOwner={notOwner} />
 			</div>
@@ -775,7 +775,9 @@ export function Sidebar() {
 							<PushPromptBanner sidebar />
 						</Suspense>
 					) : null}
-					<StarPrompt />
+					<Suspense fallback={null}>
+						<StarPrompt />
+					</Suspense>
 					<div className="space-y-0.5 p-2" data-testid="sidebar-footer" data-folded={navFolded ? "on" : "off"}>
 						{navFolded ? (
 							// Folded: the pages as one row of icons, so a short window keeps more conversations in sight.

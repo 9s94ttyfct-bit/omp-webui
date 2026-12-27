@@ -7,9 +7,8 @@ import WebKit
 /// (`ompwWindow`, `{ type: "toggleFullScreen" }`; the page is told when the window enters or leaves it, by an
 /// `ompw-fullscreen` event on `window`).
 ///
-/// The window of the app is the whole app: its close button quits. A pop-out is not: it has its own delegate, closing it
-/// (the red button, ⌘W, `window.close()` in the page) closes that window and nothing else, and the app goes on with the
-/// window it has.
+/// A pop-out has its own delegate: closing it (red button, ⌘W, or `window.close()` in the page) closes that window and
+/// nothing else, even if the main window was already closed.
 final class PopOutWindows: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
 	/// The name of the page's message handler for the window it is in.
 	static let handlerName = "ompwWindow"
@@ -190,14 +189,9 @@ final class PopOutWindows: NSObject, NSWindowDelegate, WKNavigationDelegate, WKU
 	func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 }
 
-/// The web view a menu command (Reload) acts on: the one in the window in front, a pop-out's or the
-/// app's own; the app's own when no window is.
-func targetWebView(keyWindow: NSWindow?, fallback: WKWebView) -> WKWebView {
-	windowWebView(keyWindow) ?? fallback
-}
-
-/// A pop-out's web view: its window's content, or the content's first view when that holds a Browser tab's page too.
-func windowWebView(_ window: NSWindow?) -> WKWebView? {
-	guard let content = window?.contentView else { return nil }
-	return (content as? WKWebView) ?? content.subviews.lazy.compactMap { $0 as? WKWebView }.first
+/// The window's web view, either the content or inside the Browser tab's container. Reload falls back to the main page
+/// when the key window doesn't have a web view; the main window need not be open for Reload to work in a pop-out.
+func windowWebView(_ window: NSWindow?, fallback: WKWebView? = nil) -> WKWebView? {
+	guard let content = window?.contentView else { return fallback }
+	return (content as? WKWebView) ?? content.subviews.lazy.compactMap { $0 as? WKWebView }.first ?? fallback
 }

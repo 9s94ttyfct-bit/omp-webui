@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 // Harness for macos/popout.swift and `isPopOutRequest` (macos/navigation.swift): the windows a page pops out, in real
-// windows with real web views, next to a main window that behaves as the app's does (its close button asks to quit).
+// windows with real web views, next to a main window whose close button asks to quit (as when no remote window is open).
 // Prints one JSON object.
 //
 //   harness <url of the UI's page>      the page sets `window.popOut()`, `window.plain()` and `window.fsEvents`
@@ -198,12 +198,14 @@ func pure(_ origin: URL) -> [String: Bool] {
 		_ = await until { popOuts.windows.count == 2 }
 		let two = popOuts.windows.count
 
-		// The View menu acts on the window in front: a pop-out's web view when it is, the app's own otherwise.
+		// Reload follows the key window, including a pop-out when only it is left.
 		let front = popOuts.windows.last
+		let frontWeb = front?.contentView as? WKWebView
 		report["menuTarget"] = [
-			"popout": front.map { targetWebView(keyWindow: $0, fallback: web) === ($0.contentView as? WKWebView) } ?? false,
-			"main": targetWebView(keyWindow: window, fallback: web) === web,
-			"none": targetWebView(keyWindow: nil, fallback: web) === web,
+			"popout": frontWeb != nil && windowWebView(front, fallback: web) === frontWeb,
+			"popoutWithoutMain": frontWeb != nil && windowWebView(front) === frontWeb,
+			"main": windowWebView(window, fallback: web) === web,
+			"none": windowWebView(nil, fallback: web) === web,
 		]
 
 		// The page's request for full screen reaches the window from the page's own main frame, and from nowhere else.

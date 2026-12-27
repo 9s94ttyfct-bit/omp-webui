@@ -17,12 +17,12 @@ const { Chunk, preload, retry } = lazyChunk(() => import("./NavLinks.tsx").then(
 preload();
 
 /** The pages, as `lib/nav-layout.ts` names them: that module is part of the chunk, so what is needed of it is repeated here. */
-const PAGES = ["agents", "usage", "disk", "plugins", "settings", "guard"];
+const PAGES = ["terminal", "agents", "usage", "disk", "plugins", "settings", "guard"];
 const GROUPS = ["top", "bottom", "hidden"];
 
 /**
  * How many rows a group shows: what the stored layout (localStorage, read at once) puts in it, less the Guard for a page
- * that is not the person's own. A page the stored copy does not name is at the bottom, as `parseNavLayout` puts it.
+ * that is not the person's own. `parseNavLayout` adds any pages missing from the stored copy to their default groups.
  */
 function shown({ surface, group, notOwner }: NavGroupProps): number {
 	let stored: Record<string, unknown> | undefined;
@@ -32,14 +32,19 @@ function shown({ surface, group, notOwner }: NavGroupProps): number {
 		// A copy that is not JSON is the default layout.
 	}
 	const seen = new Set<string>();
-	const counts = (id: string) => PAGES.includes(id) && !seen.has(id) && (seen.add(id), !(notOwner && id === "guard"));
+	const counts = (id: string) => {
+		if (!PAGES.includes(id) || seen.has(id)) return false;
+		seen.add(id);
+		return !notOwner || id !== "guard";
+	};
 	let n = 0;
 	for (const g of GROUPS) {
 		const list = stored?.[g];
 		// `cli` is what `plugins` was stored as before it took that place (see `RENAMED` of `lib/nav-layout.ts`).
 		if (Array.isArray(list)) for (const id of list) if (counts(id === "cli" ? "plugins" : id) && g === group) n++;
 	}
-	if (group === "bottom") for (const id of PAGES) if (counts(id)) n++;
+	if (group === "top" && !seen.has("terminal")) n++;
+	if (group === "bottom") for (const id of PAGES) if (id !== "terminal" && counts(id)) n++;
 	return n;
 }
 

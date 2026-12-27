@@ -1516,7 +1516,7 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 	out["noSessionForUnknown"] = controller.sessions.isEmpty
 	out["menuOne"] = shown()
 
-	let session = RemoteMacSession(mac: mac, language: { language }, owner: controller)
+	let session = controller.newSession(for: mac)
 	session.rememberFrames = false
 	var started: Bool?
 	var titleAtStart = ""
@@ -1529,6 +1529,7 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 	out["started"] = started ?? false
 	out["titleAtStart"] = titleAtStart
 	guard started == true, let window = session.windows.first else { return out }
+	out["remoteOpen"] = controller.hasOpenWindows
 	var everVisible = window.window.isVisible
 	let content = window.window.contentView as? RemoteContentView
 	func failed() -> Bool {
@@ -1635,15 +1636,17 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 	window.close()
 	spin(0.2)
 	out["afterMainClosed"] = session.windows.map { $0.isPopOut ? "popout" : "main" }
+	out["onlyPopOutOpen"] = controller.hasOpenWindows
 	session.bringForward()
 	out["afterReopen"] = session.windows.map { $0.isPopOut ? "popout" : "main" }
 	spin(0.3)
 	out["reopenedNeverShown"] = session.windows.allSatisfy { !$0.window.isVisible }
 
 	everVisible = everVisible || window.window.isVisible
-	session.disconnect()
+	controller.closeAll()
 	spin(0.3)
 	out["windowsAfterDisconnect"] = session.windows.count
+	out["remoteOpenAfterQuit"] = controller.hasOpenWindows
 	out["everVisible"] = everVisible
 	// Which data store each Mac's window gets: the team's, shared by the Macs of the team.
 	out["stores"] = teamStores(controller: controller)
