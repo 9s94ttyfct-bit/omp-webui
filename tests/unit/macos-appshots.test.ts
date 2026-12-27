@@ -61,7 +61,7 @@ beforeAll(() => {
 			);
 		},
 	});
-});
+}, 240_000);
 afterAll(() => {
 	server?.stop(true);
 	rmSync(dir, { recursive: true, force: true });

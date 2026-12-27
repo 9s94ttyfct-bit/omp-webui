@@ -36,6 +36,8 @@ import { connect, request } from "../support/ws.ts";
 const MAIN = "m-main";
 const SIDE = "m-side";
 const OTHER = "m-other";
+// A fresh omp process on a hosted Intel Mac can take more than 15 seconds to reach the provider.
+const SIDE_START_MS = 60_000;
 
 let server: TestServer;
 let backend: StubOmlx;
@@ -307,6 +309,7 @@ test("the process that answers is the conversation's own command line on a copy,
 		await pollUntil(
 			() => readdirSync(run).some((f) => f === "session" || (f.endsWith(".jsonl") && f !== "session.jsonl")),
 			"omp to checkpoint the question",
+			SIDE_START_MS,
 		);
 		expect(reachableBy(forkDir())).toEqual([]);
 		expect(readdirSync(run)).toContain("session.jsonl");
@@ -352,7 +355,11 @@ test("a second question waits for the first: one process at a time for a convers
 		await setChoice(`omlx/${SIDE}`);
 		const asked = requestsTo(SIDE).length;
 		const first = await chat.ask("first question");
-		await pollUntil(() => requestsTo(SIDE).length === asked + 1, "the first question to reach its model");
+		await pollUntil(
+			() => requestsTo(SIDE).length === asked + 1,
+			"the first question to reach its model",
+			SIDE_START_MS,
+		);
 		const from = chat.frames.seen.length;
 		const second = await chat.ask("second question");
 		expect(second.status).toBe("running");
@@ -388,7 +395,7 @@ test("a side question can be cancelled while it runs: the process ends, its fold
 		await setChoice(`omlx/${SIDE}`);
 		const asked = requestsTo(SIDE).length;
 		const record = await chat.ask("a question that is stopped");
-		await pollUntil(() => requestsTo(SIDE).length === asked + 1, "the question to reach its model");
+		await pollUntil(() => requestsTo(SIDE).length === asked + 1, "the question to reach its model", SIDE_START_MS);
 		const cancelled = await chat.rpc<{ cancelled: boolean }>({ type: "btw_cancel" });
 		expect(cancelled.cancelled).toBe(true);
 		expect(((await chat.ended(record.id)).record as Wire).status).toBe("cancelled");
@@ -560,7 +567,11 @@ test("a conversation keeps two side questions waiting at most: the next is refus
 		await setChoice(`omlx/${SIDE}`);
 		const asked = requestsTo(SIDE).length;
 		await chat.ask("the one that runs");
-		await pollUntil(() => requestsTo(SIDE).length === asked + 1, "the first question to reach its model");
+		await pollUntil(
+			() => requestsTo(SIDE).length === asked + 1,
+			"the first question to reach its model",
+			SIDE_START_MS,
+		);
 		await chat.ask("waiting, first");
 		await chat.ask("waiting, second");
 		expect(await rejectionOf(chat.ask("one too many"))).toThrow(expect.objectContaining({ code: "btwTooMany" }));
@@ -589,7 +600,7 @@ test("at most three processes answer at once, for all conversations: the fourth 
 		const records = [];
 		for (const [i, chat] of chats.entries()) records.push(await chat.ask(`question ${i}`));
 		// Three cold omp processes start together. Bound startup separately from the concurrency assertion below.
-		await pollUntil(() => requestsTo(SIDE).length >= asked + 3, "three questions to reach their model", 60_000);
+		await pollUntil(() => requestsTo(SIDE).length >= asked + 3, "three questions to reach their model", SIDE_START_MS);
 		expect(runs()).toHaveLength(3);
 		// An absence (the fourth does not start) has nothing to wait for but time.
 		await Bun.sleep(500);

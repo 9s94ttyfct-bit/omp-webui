@@ -43,5 +43,7 @@ test.skipIf(!mac)(
 			rmSync(dir, { recursive: true, force: true });
 		}
 	},
-	60_000,
+	// On a fresh hosted Mac, clang plus the first NSAlert's IconServices lookup can take over a minute.
+	// Each sheet transition still has its own three-second bound in page-dialog.mm.
+	180_000,
 );
