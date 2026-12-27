@@ -1,4 +1,5 @@
 #import "CEFHost.h"
+#import "PageDialog.h"
 
 #include <cstdlib>
 #include <functional>
@@ -14,6 +15,7 @@
 #include "include/cef_download_handler.h"
 #include "include/cef_display_handler.h"
 #include "include/cef_focus_handler.h"
+#include "include/cef_jsdialog_handler.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_parser.h"
 #include "include/cef_version.h"
@@ -43,6 +45,7 @@ std::map<int, std::function<void(bool ok, const std::string& json)>> gOwnCalls;
 struct Page {
   CefRefPtr<CefBrowser> browser;
   CefRefPtr<CefRegistration> observer;
+  OmpPageDialog* dialog = nil;
   /// Its DevTools target id, once CEF said it (until then nothing can name the page).
   std::string targetId;
   std::string url;
@@ -52,6 +55,8 @@ struct Page {
   std::string openerId;
   /// Closed for the server, kept open by CEF until its downloads end (`retire`): nothing lists, drives or tells it.
   bool retired = false;
+  /// A forced close must not wait for another dialog from an unload handler.
+  bool closing = false;
 };
 /// By CefBrowser identifier.
 std::map<int, Page> gPages;
@@ -65,6 +70,33 @@ Page* pageOf(NSString* targetId) {
   for (auto& [_, page] : gPages)
     if (page.targetId == id && !page.retired) return &page;
   return nullptr;
+}
+
+// The stock macOS runner frees its modal delegate on a DevTools answer without closing its NSAlert
+// (chromiumembedded/cef#4367). Own the sheet instead. Parked pages can still be answered over CDP.
+void updateDialog(Page& page) {
+  if (!page.dialog) return;
+  NSView* view = (__bridge NSView*)page.browser->GetHost()->GetWindowHandle();
+  NSWindow* window = view.window;
+  if (window && window != gHidden && !view.isHiddenOrHasHiddenAncestor) {
+    [page.dialog showInWindow:window];
+  } else {
+    [page.dialog hide];
+  }
+}
+
+void dismissDialog(Page& page) {
+  OmpPageDialog* dialog = page.dialog;
+  page.dialog = nil;  // Releasing the last CEF callback can re-enter OnResetDialogState.
+  [dialog dismiss];
+}
+
+// A renderer waiting for a JavaScript answer cannot finish its unload handlers. Release it before
+// requesting the close, not just in OnBeforeClose (which would never arrive).
+void closeBrowser(Page& page) {
+  page.closing = true;
+  dismissDialog(page);
+  page.browser->GetHost()->CloseBrowser(true);
 }
 
 /// What the server is told of a page (`AppPage` of server/browser/cef.ts).
@@ -164,6 +196,7 @@ void retire(Page& page) {
   if (page.retired) return;
   tell(page, true);
   page.retired = true;
+  dismissDialog(page);
   NSView* view = (__bridge NSView*)page.browser->GetHost()->GetWindowHandle();
   if (view && gHidden && view.window != gHidden) {
     [view removeFromSuperview];
@@ -246,6 +279,7 @@ class Client : public CefClient,
                public CefLifeSpanHandler,
                public CefDisplayHandler,
                public CefFocusHandler,
+               public CefJSDialogHandler,
                public CefDownloadHandler {
  public:
   Client(void (^reply)(NSString* _Nullable), int openerKey) : reply_(reply), openerKey_(openerKey) {}
@@ -253,8 +287,60 @@ class Client : public CefClient,
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
   CefRefPtr<CefFocusHandler> GetFocusHandler() override { return this; }
+  CefRefPtr<CefJSDialogHandler> GetJSDialogHandler() override { return this; }
   // Without a download handler CEF (Alloy, as for pages made in a view) cancels every download a page starts.
   CefRefPtr<CefDownloadHandler> GetDownloadHandler() override { return this; }
+
+  bool OnJSDialog(CefRefPtr<CefBrowser> browser,
+                  const CefString& origin,
+                  JSDialogType type,
+                  const CefString& message,
+                  const CefString& prompt,
+                  CefRefPtr<CefJSDialogCallback> callback,
+                  bool& suppress) override {
+    auto it = gPages.find(browser->GetIdentifier());
+    if (it == gPages.end() || it->second.retired || it->second.closing || it->second.dialog) {
+      suppress = true;
+      return false;
+    }
+    Page& page = it->second;
+    NSString* kind = type == JSDIALOGTYPE_ALERT ? @"JavaScript Alert"
+                      : type == JSDIALOGTYPE_PROMPT ? @"JavaScript Prompt" : @"JavaScript Confirm";
+    NSString* site = ns(CefFormatUrlForSecurityDisplay(origin).ToString());
+    NSString* title = site.length ? [NSString stringWithFormat:@"%@ — %@", kind, site] : kind;
+    page.dialog = [[OmpPageDialog alloc] initWithTitle:title
+                                               message:ns(message.ToString())
+                                                prompt:type == JSDIALOGTYPE_PROMPT ? ns(prompt.ToString()) : nil
+                                             canCancel:type != JSDIALOGTYPE_ALERT
+                                                 reply:^(BOOL accepted, NSString* input) {
+                                                   callback->Continue(accepted, input.UTF8String);
+                                                 }];
+    updateDialog(page);
+    return true;
+  }
+
+  bool OnBeforeUnloadDialog(CefRefPtr<CefBrowser> browser,
+                            const CefString& message,
+                            bool is_reload,
+                            CefRefPtr<CefJSDialogCallback> callback) override {
+    auto it = gPages.find(browser->GetIdentifier());
+    if (it == gPages.end() || it->second.retired || it->second.closing) {
+      callback->Continue(true, CefString());
+      return true;
+    }
+    auto frame = browser->GetMainFrame();
+    bool suppress = false;
+    if (!OnJSDialog(browser, frame ? frame->GetURL() : CefString(), JSDIALOGTYPE_CONFIRM,
+                    message, CefString(), callback, suppress))
+      callback->Continue(false, CefString());
+    return true;
+  }
+
+  // CEF resets after a native or DevTools answer, and also when the page navigates.
+  void OnResetDialogState(CefRefPtr<CefBrowser> browser) override {
+    auto it = gPages.find(browser->GetIdentifier());
+    if (it != gPages.end()) dismissDialog(it->second);
+  }
 
   // A download the person (or a page) starts goes to the Downloads folder, under a name no file has, with no dialog: the
   // Browser tab lists it (docs/agents/browser.md, "Downloads"). Not called for one an agent placed (CDP
@@ -395,6 +481,7 @@ class Client : public CefClient,
     auto it = gPages.find(browser->GetIdentifier());
     if (it == gPages.end()) return;
     tell(it->second, true);
+    dismissDialog(it->second);
     it->second.observer = nullptr;
     gPages.erase(it);
   }
@@ -510,7 +597,7 @@ NSError* failure(NSString* text) {
   if (!gRunning) return;
   gPageObserver = nil;
   gDownloadObserver = nil;
-  for (auto& [_, page] : gPages) page.browser->GetHost()->CloseBrowser(true);
+  for (auto& [_, page] : gPages) closeBrowser(page);
   NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:3];
   while (!gPages.empty() && [deadline timeIntervalSinceNow] > 0) {
     CefDoMessageLoopWork();
@@ -544,7 +631,7 @@ NSError* failure(NSString* text) {
   Page* page = pageOf(targetId);
   if (!page) return;
   if (downloading(page->browser->GetIdentifier())) retire(*page);
-  else page->browser->GetHost()->CloseBrowser(true);
+  else closeBrowser(*page);
 }
 
 + (void)sendCdp:(NSString*)targetId message:(NSString*)json {
@@ -577,11 +664,16 @@ NSError* failure(NSString* text) {
   page->browser->GetHost()->ShowDevTools(info, nullptr, settings, CefPoint());
 }
 
++ (void)updateDialog:(NSString*)targetId {
+  if (Page* page = pageOf(targetId)) updateDialog(*page);
+}
+
 + (void)parkAll {
   if (!gHidden) return;
   for (auto& [_, page] : gPages) {
     NSView* view = (__bridge NSView*)page.browser->GetHost()->GetWindowHandle();
     if (!view || view.window == gHidden) continue;
+    [page.dialog hide];
     [view removeFromSuperview];
     [gHidden.contentView addSubview:view];
   }

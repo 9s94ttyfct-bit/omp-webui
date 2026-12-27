@@ -195,6 +195,7 @@ final class BrowserBridge: NSObject, WKScriptMessageHandler {
 			guard message.webView === owner else { return }
 			covered = body["covered"] as? Bool ?? false
 			holder?.isHidden = covered || shown == nil
+			if let shown { CEFHost.updateDialog(shown) }
 		case "hide":
 			if let owner, message.webView !== owner { return }
 			hide()
@@ -253,7 +254,8 @@ final class BrowserBridge: NSObject, WKScriptMessageHandler {
 				self.escape = nil
 			}
 		}
-		if shown != targetId || view.superview !== holder {
+		let moved = shown != targetId || view.superview !== holder
+		if moved {
 			CEFHost.parkAll()
 			view.removeFromSuperview()
 			holder.addSubview(view)
@@ -276,5 +278,6 @@ final class BrowserBridge: NSObject, WKScriptMessageHandler {
 		view.autoresizingMask = []
 		view.frame = holder.bounds
 		holder.isHidden = covered
+		if moved && !covered { CEFHost.updateDialog(targetId) }
 	}
 }

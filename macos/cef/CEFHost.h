@@ -43,6 +43,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)cancelDownload:(NSString*)downloadId;
 /// Open Chrome's DevTools for the page in a window of their own.
 + (void)showDevTools:(NSString*)targetId;
+/// Match a waiting question to the visibility of its page.
++ (void)updateDialog:(NSString*)targetId;
 /// Move every page's view back into the hidden window (the window they are in is closing). Pages go on running there.
 + (void)parkAll;
 /// The pages there are now, as the page observer tells them.

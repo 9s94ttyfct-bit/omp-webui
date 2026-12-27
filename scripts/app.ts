@@ -23,6 +23,7 @@ import { cefFramework, FRAMEWORK } from "./lib/cef-dist.ts";
 import { encodePng } from "./lib/png.ts";
 import { serverCompileArgv } from "./lib/server-compile.ts";
 import { killTree, onShutdown } from "./lib/shutdown.ts";
+import { gateWorkers } from "./lib/test-workers.ts";
 import { signBundle } from "./signing-identity.ts";
 
 const root = join(import.meta.dir, "..");
@@ -105,7 +106,8 @@ async function cefWrapper(): Promise<string> {
 			await compile([...CXX, ...objc, quiet, "-DWRAPPING_CEF_SHARED", "-c", join(cef, source), "-o", outputs[i]]);
 		}
 	};
-	await Promise.all(Array.from({ length: availableParallelism() }, worker));
+	const cores = availableParallelism();
+	await Promise.all(Array.from({ length: Math.min(cores, gateWorkers(cores, process.env)) }, worker));
 	await run(["ar", "rcs", `${lib}.part`, ...outputs]);
 	renameSync(`${lib}.part`, lib);
 	rmSync(objects, { recursive: true, force: true });
@@ -149,9 +151,10 @@ try {
 	const wrapper = await cefWrapper();
 	const hostObjects = join(stage, "cef-host");
 	mkdirSync(hostObjects, { recursive: true });
-	const objects = ["CEFHost", "OmpApplication"].map((name) => join(hostObjects, `${name}.o`));
+	const hostSources = ["CEFHost", "OmpApplication", "PageDialog"];
+	const objects = hostSources.map((name) => join(hostObjects, `${name}.o`));
 	await Promise.all(
-		["CEFHost", "OmpApplication"].map((name, i) =>
+		hostSources.map((name, i) =>
 			compile([...CXX, "-ObjC++", "-fobjc-arc", "-c", join(root, "macos", "cef", `${name}.mm`), "-o", objects[i]]),
 		),
 	);
