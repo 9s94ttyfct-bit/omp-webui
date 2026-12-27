@@ -1,6 +1,6 @@
 /**
- * How many `bun test` workers the gate scripts that run on a Mac in use start (#1): `test:release`, `test:mac` and
- * `test:live`, the last two run by scripts/release-local.ts. Bun's own `--parallel` starts one worker per core, and every
+ * How many `bun test` workers the gate scripts start (#1): `test:release`, `test:mac` and
+ * `test:live`. Bun's own `--parallel` starts one worker per core, and every
  * contract worker starts its own server and omp processes; on a 12-core Mac that someone is working on, the v0.12.1 gate
  * reached a load of 29–45 and swapped, and correct tests timed out. The gate takes half the cores, rounded up, and never
  * fewer than 2; `OMPW_TEST_WORKERS` (a whole number from 1) overrides it. `test`, `test:contract` and `test:all` keep one

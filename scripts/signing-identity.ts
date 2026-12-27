@@ -25,8 +25,7 @@
  * The certificate is not trusted by the system (`add-trusted-cert` asks for the login password too, and nothing here needs
  * it): `codesign` signs with it all the same, and the requirement names the certificate by its hash, which is what TCC compares.
  *
- * With no identity, `signBundle` signs ad hoc and says loudly what that costs; `scripts/lib/release-preflight.ts` refuses a
- * release without one.
+ * With no identity, `signBundle` signs ad hoc and warns. The release workflow requires the pinned identity.
  */
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { randomBytes } from "node:crypto";

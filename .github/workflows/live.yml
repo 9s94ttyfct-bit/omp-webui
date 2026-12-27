@@ -1,0 +1,42 @@
+name: Live model tests
+
+# Paid, opt-in tests. The release and PR workflows have no model credentials.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency: live-tests
+
+jobs:
+  live:
+    if: github.repository == '9s94ttyfct-bit/omp-webui' && github.ref == 'refs/heads/main'
+    environment: live-tests
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Require a dedicated test credential
+        env:
+          TOKEN: ${{ secrets.OPENAI_CODEX_OAUTH_TOKEN }}
+        run: test -n "${TOKEN:?Set OPENAI_CODEX_OAUTH_TOKEN in the live-tests environment}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: |
+          bun install --frozen-lockfile
+          bun install -g "@oh-my-pi/pi-coding-agent@$(cat .github/omp-version)"
+          echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
+          bunx playwright install chromium webkit
+      - name: Run live contracts and browser tests
+        env:
+          OMPW_LIVE_MODEL: openai-codex/gpt-6-luna
+          OPENAI_CODEX_OAUTH_TOKEN: ${{ secrets.OPENAI_CODEX_OAUTH_TOKEN }}
+          PLAYWRIGHT_CHANNEL: chromium
+          OMPW_TEST_WORKERS: 2
+          OMPW_E2E_WORKERS: 1
+        run: |
+          bun run test:live
+          bun run test:live:e2e

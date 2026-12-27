@@ -14,7 +14,7 @@ import type { WindowsArch } from "./windows.ts";
 /** GitHub's API. `OMP_WEBUI_APP_UPDATE_API` replaces it for tests (a local server that serves the same paths). */
 export const DEFAULT_API = "https://api.github.com";
 
-/** The tag a release of this app has: `vX.Y.Z` (release-local.ts and release.yml refuse anything else). */
+/** The tag a release of this app has: `vX.Y.Z` (checked before signing). */
 const TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 
 /**
@@ -134,7 +134,7 @@ const INSTALL_HEADINGS: Record<string, true> = { "Install the macOS app": true, 
 
 /**
  * The release notes by language. A release body is `## English` + `## 中文` sections (scripts/check-release-notes.ts), then
- * the install steps `scripts/release-local.ts` appends (or a line that no installer is attached yet): neither of those is
+ * the install steps the workflow appends (or a line that no installer is attached yet): neither of those is
  * notes. A body with neither section (older notes) is shown whole, as English.
  */
 export function splitNotes(body: string | null): UpdateNotes {

@@ -54,7 +54,6 @@ export const ALLOWLIST: Record<string, string> = {
 	"scripts/soak.ts": "the soak run on a Mac (caffeinate, pmset, process signals)",
 	"scripts/long-run.ts": "the long run on a Mac: pauses omp with SIGSTOP/SIGCONT to test the pause",
 	"scripts/freeze/": "the freeze harness, run on a Mac (process signals, a fixed scratch folder)",
-	"scripts/lib/release-preflight.ts": "what the release needs of its Mac (Finder automation, the keychain)",
 	"scripts/open-big.ts": "a measurement against checkouts on a Mac (#590): its process listings and sysctl",
 	"tests/support/update-fixtures.ts":
 		"the in-app updater's test fixtures, macOS-only (disk images, xattr, the keychain)",

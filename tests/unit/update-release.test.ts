@@ -234,7 +234,7 @@ test("never a downgrade: only a newer version is newer, a prerelease of the runn
 
 // ------------------------------------------------------------------ notes
 
-test("the notes are the two language sections, without the install steps release-local appends", () => {
+test("the notes are the two language sections, without the appended install steps", () => {
 	const notes = splitNotes(RELEASE_BODY);
 	expect(notes.en).toBe("### Added\n- The app updates itself from GitHub Releases.");
 	expect(notes.zh).toBe("### 新增\n- 应用可以从 GitHub Releases 自行更新。");
@@ -245,7 +245,7 @@ test("a release made by Actions (no installer yet) shows its notes, not the line
 	expect(splitNotes(body)).toEqual({ en: "Fixed a thing.", zh: "修了一个问题。" });
 });
 
-test("a rule inside the notes stays: only a trailing one, with what release-local appends, is cut", () => {
+test("a rule inside the notes stays: only a trailing one with the install steps is cut", () => {
 	const body = `## English\n\nTop\n\n---\n\nBelow the rule\n\n## 中文\n\n上面\n\n---\n\n规则下面\n`;
 	const notes = splitNotes(body);
 	expect(notes.en).toBe("Top\n\n---\n\nBelow the rule");

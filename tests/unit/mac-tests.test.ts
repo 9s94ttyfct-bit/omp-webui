@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { MAC_ONLY, MAC_TESTS } from "../../scripts/mac-tests.ts";
 
 /**
- * `MAC_TESTS` (scripts/mac-tests.ts) is what the release runs on its Mac before the live tests, since CI's Linux skips
+ * `MAC_TESTS` (scripts/mac-tests.ts) is what the macOS CI job runs, since Linux skips
  * what these files test of macOS. It is read from the tests: a case only a Mac runs gates on a capability macOS has and
  * Linux has not, or on the darwin adapter's id. A file that asked `process.platform` instead would be left out of that
  * step without anyone seeing it, so none may.
@@ -56,13 +56,4 @@ test("a case that asks the darwin adapter's id, by either name, puts its file in
 		.map((file) => file.split("\\").join("/"));
 	expect(files).toContain("tests/unit/guard-gate.test.ts");
 	for (const file of files) expect(MAC_TESTS).toContain(file);
-});
-
-test("the release runs the macOS step before the live tests, and `test:mac` is the script that runs the list", () => {
-	const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
-	expect(pkg.scripts["test:mac"]).toContain("scripts/mac-tests.ts");
-	const release = readFileSync(join(root, "scripts", "release-local.ts"), "utf8");
-	const mac = release.indexOf('"test:mac"');
-	expect(mac).toBeGreaterThan(-1);
-	expect(mac).toBeLessThan(release.indexOf('"test:live"'));
 });

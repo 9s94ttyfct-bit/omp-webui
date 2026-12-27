@@ -1,6 +1,6 @@
 /**
- * The unit and contract tests that only a Mac runs (`bun run test:mac`), run by scripts/release-local.ts before the live
- * tests. The Linux runner cannot exercise these cases: the Swift harnesses of the app's
+ * The unit and contract tests that only a Mac runs (`bun run test:mac`), run on GitHub's macOS runner.
+ * The Linux runner cannot exercise these cases: the Swift harnesses of the app's
  * shell (`macos-*`), signing, the disk image and the updater's install steps, and the cases of the server that take
  * macOS's own answer (folders, the host's readings, sleep). Without this step those cases ran only when someone ran the
  * whole suite on a Mac by hand.

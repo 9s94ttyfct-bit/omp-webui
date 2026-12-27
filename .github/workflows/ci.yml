@@ -1,20 +1,16 @@
 name: CI
 
-# A push or PR runs one check. Dispatch CI on the release commit to also test and package each native target.
+# Pushes and PRs run Check. Dispatch for all platforms; only an explicit version on main can publish.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
-      hosted_linux:
-        description: Run Linux jobs on GitHub instead of the development Mac
-        type: boolean
-        default: false
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+      release:
+        description: Publish vX.Y.Z from main after checks and signing approval (empty = test and build only)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -30,8 +26,11 @@ defaults:
 jobs:
   check:
     name: Check
-    # Never run PR code on the Mac. The runner also checks the event, repository, branch and workflow.
-    runs-on: ${{ !inputs.hosted_linux && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.OMPW_CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
+    # The dispatch supersedes the push check, but a new push must never interrupt a tag or upload.
+    concurrency:
+      group: check-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,6 +41,14 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
+      - name: Validate release request
+        if: inputs.release != ''
+        env:
+          TAG: ${{ inputs.release }}
+        run: |
+          [[ "$GITHUB_REPOSITORY" == 9s94ttyfct-bit/omp-webui && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$(jq -r .version package.json)" ]]
+          bun scripts/check-release-notes.ts "$TAG"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
@@ -58,12 +65,8 @@ jobs:
           if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$BASE..$HEAD"; fi
           echo "Scanning $range"
           bun scripts/check-personal.ts --range "$range"
-          case "$RUNNER_ARCH" in
-            ARM64) arch=arm64; sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
-            X64) arch=x64; sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
-            *) exit 1 ;;
-          esac
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_$arch.tar.gz"
+          sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
           echo "$sha  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts="$range" .
@@ -71,14 +74,14 @@ jobs:
             bun audit --audit-level=moderate
           fi
       - run: bun run build
-      - name: Select pinned omp
+      - &omp
+        name: Install pinned omp
         run: |
-          version=$(cat scripts/ci-runner/omp-version)
-          if ! command -v omp >/dev/null || [ "$(omp --version)" != "omp/$version" ]; then
-            bun install -g "@oh-my-pi/pi-coding-agent@$version"
-            echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
-          fi
-          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          bun install -g "@oh-my-pi/pi-coding-agent@$(cat .github/omp-version)"
+          echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
+          # omp's package cache must outlive the scratch homes removed at test teardown.
+          echo "BUN_INSTALL_CACHE_DIR=$(bun pm cache)" >> "$GITHUB_ENV"
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bun run parity
       - name: Linux unit tests and core contracts
         run: |
@@ -86,7 +89,7 @@ jobs:
           test -n "$list"
           mapfile -t files <<< "$list"
           bun test --parallel=2 --timeout 30000 --timings=.bun-test-timings.json "${files[@]}" \
-            tests/contract/{rpc,api-bad-requests,remote-auth,remote-shell,pty-background}.test.ts
+            tests/contract/{rpc,api-bad-requests,remote-auth,remote-keepalive,remote-shell,shell-events,folder-transfer,pty-background}.test.ts
       - name: Release smoke (Chromium and WebKit)
         id: smoke
         if: github.event_name == 'workflow_dispatch'
@@ -94,7 +97,7 @@ jobs:
           PLAYWRIGHT_CHANNEL: chromium
           OMPW_E2E_WORKERS: 1
         run: |
-          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then bunx playwright install --with-deps chromium webkit; fi
+          bunx playwright install --with-deps chromium webkit
           bunx playwright test auth.spec.ts first-run.spec.ts sessions.spec.ts new-chat-options.spec.ts \
             sidebar-chrome.spec.ts chat-back.spec.ts remote-reconnect.spec.ts offline.spec.ts shell-tab.spec.ts
       - if: failure() && steps.smoke.outcome == 'failure'
@@ -155,8 +158,7 @@ jobs:
       matrix:
         include:
           - { arch: x64, runner: ubuntu-24.04 }
-          - arch: arm64
-            runner: ${{ !inputs.hosted_linux && github.ref == 'refs/heads/main' && vars.OMPW_CI_RUNNER || 'ubuntu-24.04-arm' }}
+          - { arch: arm64, runner: ubuntu-24.04-arm }
     steps:
       - *checkout
       - *bun
@@ -181,3 +183,136 @@ jobs:
           path: dist/omp-webui-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           retention-days: 7
+
+  macos:
+    name: macOS arm64
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      OMPW_TEST_WORKERS: 2
+    steps:
+      - *checkout
+      - *bun
+      - run: bun install --frozen-lockfile
+      - *omp
+      - run: bun run test:mac
+      - run: bun run app
+      - run: codesign --verify --deep --strict dist/omp-webui.app
+      - if: inputs.release == ''
+        run: bun scripts/dmg.ts --plain
+      - name: Preserve framework symlinks and executable modes
+        if: inputs.release != ''
+        run: tar -czf mac-build.tar.gz -C dist omp-webui.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release != ''
+        with:
+          name: mac-build
+          path: mac-build.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: Sign and verify macOS installer
+    needs: [check, macos, windows-launcher, linux-package]
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.release != '' &&
+      github.repository == '9s94ttyfct-bit/omp-webui' && github.ref == 'refs/heads/main'
+    environment: macos-release
+    runs-on: macos-26
+    timeout-minutes: 15
+    # Fresh VM: no dependency installs, tests or build processes have access to the signing key.
+    steps:
+      - *checkout
+      - *bun
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-build
+      - run: mkdir -p dist && tar -xzf mac-build.tar.gz -C dist
+      - name: Sign only with the pinned release certificate
+        env:
+          KEYCHAIN_B64: ${{ secrets.OMPW_SIGNING_KEYCHAIN_B64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.OMPW_SIGNING_PASSWORD }}
+          SIGNING_ID: ${{ secrets.OMPW_SIGNING_ID }}
+        run: |
+          set -euo pipefail
+          keydir=$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")
+          trap 'rm -rf "$keydir"' EXIT
+          export KEYCHAIN="$keydir/signing.keychain-db"
+          (umask 077
+           printf '%s' "${KEYCHAIN_B64:?}" | base64 -D > "$KEYCHAIN"
+           printf '%s' "${KEYCHAIN_PASSWORD:?}" > "$KEYCHAIN.password")
+          unset KEYCHAIN_B64 KEYCHAIN_PASSWORD
+          bun -e '
+            import { findIdentity, isKeychainLocked, signBundle } from "./scripts/signing-identity.ts";
+            const { KEYCHAIN: keychain, SIGNING_ID: expected } = process.env;
+            if (!expected || findIdentity(keychain) !== expected) throw Error("Release identity mismatch");
+            const { identity } = signBundle("dist/omp-webui.app", { keychain });
+            if (identity !== expected || !isKeychainLocked(keychain)) throw Error("Signing or re-lock failed");
+          '
+          codesign --verify --deep --strict dist/omp-webui.app
+          codesign -d --extract-certificates "$keydir/cert" dist/omp-webui.app
+          [[ "$(shasum -a 1 "$keydir/cert0" | cut -d' ' -f1)" == "$SIGNING_ID" ]]
+      - name: Build, mount and verify DMG
+        run: |
+          if osascript -e 'tell application "Finder" to get version' >/dev/null; then
+            bun run dmg
+          else
+            bun scripts/dmg.ts --plain
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: omp-webui-macos-arm64
+          path: dist/omp-webui-${{ inputs.release }}.dmg
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency: publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: omp-webui-*
+          path: dist
+      - name: Tag the checked commit and publish exactly its five installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == "v$(jq -r .version package.json)" ]]
+          assets=("dist/omp-webui-macos-arm64/omp-webui-$TAG.dmg")
+          for os in windows linux; do
+            ext=zip
+            if [[ "$os" == linux ]]; then ext=tar.gz; fi
+            for arch in x64 arm64; do
+              name="omp-webui-$os-$arch"
+              file="dist/omp-webui-$TAG-$os-$arch.$ext"
+              mv "dist/$name/$name.$ext" "$file"
+              assets+=("$file")
+            done
+          done
+          for file in "${assets[@]}"; do test -s "$file"; done
+          cat "release-notes/$TAG.md" release-notes/_install.md > "$RUNNER_TEMP/notes.md"
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            # A failed upload can be resumed, but never move a tag or replace a published release.
+            [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" == "$GITHUB_SHA" ]]
+          else
+            git -c user.name=9s94ttyfct-bit -c user.email=273716724+9s94ttyfct-bit@users.noreply.github.com \
+              tag -a "$TAG" "$GITHUB_SHA" -m "omp-webui $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+          gh release create "$TAG" "${assets[@]}" --verify-tag --title "omp-webui $TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest

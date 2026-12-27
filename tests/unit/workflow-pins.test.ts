@@ -3,9 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * What CI builds is published as it is: the Windows launcher and the Linux tarball are the artifacts of its jobs, attached
- * to the release by `scripts/release-local.ts`. A tag of an action can be moved to other code, which would then run in the
- * job that builds them, so every action is named by its commit.
+ * CI builds, signs and publishes the installers. A movable action tag would let other code run in those jobs.
  */
 const github = join(import.meta.dir, "..", "..", ".github");
 

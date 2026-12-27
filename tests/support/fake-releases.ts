@@ -14,7 +14,7 @@ import { basename } from "node:path";
 
 const LATEST = "/repos/9s94ttyfct-bit/omp-webui/releases/latest";
 
-/** A body as `scripts/release-local.ts` makes one: the notes in both languages, then the install steps. */
+/** A release body: the notes in both languages, then the install steps. */
 export const RELEASE_BODY = `## English
 
 ### Added

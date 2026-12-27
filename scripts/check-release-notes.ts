@@ -1,5 +1,5 @@
 /**
- * Release notes must be bilingual (`bun scripts/check-release-notes.ts vX.Y.Z`; release-local.ts checks before tagging).
+ * Release notes must be bilingual (`bun scripts/check-release-notes.ts vX.Y.Z`; CI checks before tagging).
  *
  * `release-notes/vX.Y.Z.md` has one section per language, each opened by a level-2 heading:
  *

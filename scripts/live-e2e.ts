@@ -1,5 +1,5 @@
 /**
- * The end-to-end tests CI cannot run (`bun run test:live:e2e`, which the release runs after `test:live`): CI has no model
+ * The end-to-end tests for the manual live workflow (`bun run test:live:e2e`). Ordinary CI has no model
  * login and sets `OMPW_E2E_OFFLINE`, and these skip there because omp needs the login for what they test (the models of
  * the providers it is signed in to, a Full start, a real turn). They are found by that skip (either spelling, #214), so a
  * new one is never left to no gate.
