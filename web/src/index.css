@@ -519,7 +519,7 @@ body {
 	text-decoration: underline;
 	text-underline-offset: 2px;
 }
-/* A footnote reference stays on the page: a button that reads as a link. A path the text points at is not a link: it is dotted. */
+/* In-page references and file links are buttons. Inert references must not look clickable. */
 .prose-omp .md-anchor {
 	color: var(--link);
 	text-decoration: underline;
@@ -529,9 +529,16 @@ body {
 	/* A footnote reference sits in a <sup>, which has no line height: a button of none has no size to click. */
 	line-height: 1.2;
 }
-.prose-omp .md-ref {
+.prose-omp .md-file {
+	font: inherit;
+	text-align: inherit;
+	cursor: pointer;
 	text-decoration: underline dotted var(--faint);
 	text-underline-offset: 2px;
+}
+.prose-omp .md-file:is(:hover, :focus-visible) {
+	color: var(--link);
+	text-decoration: underline;
 }
 .prose-omp blockquote {
 	border-left: 3px solid var(--border);

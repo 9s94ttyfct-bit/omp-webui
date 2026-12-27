@@ -1,4 +1,4 @@
-import { FOLDER_LIMITS, type FolderFile, type FolderTextEncoding } from "@shared/folder.ts";
+import { audioTypeOf, FOLDER_LIMITS, type FolderFile, type FolderTextEncoding } from "@shared/folder.ts";
 import { FileQuestion, FileX } from "lucide-react";
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n/index.ts";
@@ -7,6 +7,7 @@ import { fmtBytes, languageOf } from "../../lib/files-rows.ts";
 import { type FolderScope, folder } from "../../lib/folder-api.ts";
 import { highlight, highlighted } from "../../lib/highlight.ts";
 import { MdOpenContext } from "../../lib/md-open.ts";
+import { useApp } from "../../store/app.ts";
 import { keyOf } from "../../store/files.ts";
 import { Empty, Spinner } from "../ui.tsx";
 
@@ -134,6 +135,33 @@ const CodeView = memo(function CodeView({ text, lang, path }: { text: string; la
 	);
 });
 
+/** Only a file the person opened gets a player. No sound or media requests while reading a conversation. */
+function AudioPreview({ src, name }: { src: string; name: string }) {
+	const t = useT();
+	const mode = useApp((s) => s.meta?.fileTransfer);
+	const [failed, setFailed] = useState(false);
+	return (
+		<div className="flex min-h-full flex-col items-center justify-center gap-3 p-4 text-sm text-muted">
+			<span className="max-w-full truncate font-medium text-fg">{name}</span>
+			{!mode || mode === "off" ? (
+				t("files.transferErrOff")
+			) : failed ? (
+				<span role="alert">{t("files.audioFailed")}</span>
+			) : (
+				// biome-ignore lint/a11y/useMediaCaption: the user's audio file has no accompanying caption track.
+				<audio
+					controls
+					preload="metadata"
+					src={src}
+					aria-label={name}
+					className="w-full max-w-md"
+					onError={() => setFailed(true)}
+				/>
+			)}
+		</div>
+	);
+}
+
 /** What a file looks like in the panel and in the larger view: the same body in both. */
 export function FileBody({
 	scope,
@@ -155,6 +183,10 @@ export function FileBody({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the size of a picture is of the one on screen
 	useEffect(() => onSize?.(null), [file.path, file.modified, onSize]);
 	if (file.kind === "binary") {
+		if (audioTypeOf(name)) {
+			const src = folder.audioUrl(scope, file.path, file.modified);
+			return <AudioPreview key={src} src={src} name={name} />;
+		}
 		return (
 			<Empty icon={<FileQuestion size={22} />} title={t("files.binaryTitle", { size: fmtBytes(file.size) })}>
 				{file.local ? t("files.binaryBodyLocal") : t("files.binaryBody")}

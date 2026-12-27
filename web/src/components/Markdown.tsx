@@ -25,10 +25,11 @@ import { isAllowedImageSrc } from "../lib/image-src.ts";
 import { linkTarget } from "../lib/link-target.ts";
 import { useOnBeat } from "../lib/live-motion.ts";
 import { type Nesting, nestsTooDeep, scanNesting } from "../lib/markdown-depth.ts";
-import { linkedMarkdown, MdOpenContext, openLinked } from "../lib/md-open.ts";
+import { linkedMarkdown, linkedPath, MdOpenContext, openLinked } from "../lib/md-open.ts";
 import { useScrolls } from "../lib/scrolls.ts";
 import { findSection } from "../lib/slug.ts";
 import { useApp } from "../store/app.ts";
+import { isMarkdownPath } from "../store/md-editor.ts";
 import { type Block, type Blocks, type Group, splitBlocks } from "./markdown-blocks.ts";
 
 /** Longer blocks are left plain: tokenising them is slow and the HTML would be thousands of elements. */
@@ -112,11 +113,8 @@ function scrollToSection(from: HTMLElement, fragment: string): void {
 /**
  * A link of the text. One that opens somewhere else (a web or mail address) opens in a window of its own. A footnote
  * reference scrolls within the message, and so does a link to a section (`#install`) in a text whose headings have ids (the
- * Markdown editor's preview: `MdOpen.sections`). A Markdown file of the conversation's folder opens in the Markdown editor,
- * where the text is a conversation's or a file of its folder (`MdOpenContext`), at the section it names if any. Anything
- * else (an empty address, which is what a scheme the sanitiser refuses leaves; another file path; a section of a
- * conversation's text; `irc:`, which the macOS app does not open) has nowhere to go and is shown as text: such a link opened
- * this page again, in a second tab.
+ * Markdown editor's preview: `MdOpen.sections`). A file in a conversation opens through the folder API, never as an
+ * address in a second window. In the modal editor itself only Markdown files replace the document being edited.
  */
 function MarkdownLink({
 	href,
@@ -169,15 +167,16 @@ function MarkdownLink({
 			</button>
 		);
 	}
-	const linked = md ? linkedMarkdown(href, md.base) : null;
+	const linked = md ? (md.sections ? linkedMarkdown : linkedPath)(href, md.base) : null;
 	if (md && linked) {
+		const markdown = !linked.directory && isMarkdownPath(linked.path);
 		return (
 			<button
 				type="button"
 				id={id}
-				className="md-anchor"
-				title={t("chat.mdOpenLink", { path: linked.path })}
-				data-testid="md-open-link"
+				className={markdown ? "md-anchor" : "md-file"}
+				title={markdown ? t("chat.mdOpenLink", { path: linked.path }) : linked.path}
+				data-testid={markdown ? "md-open-link" : "md-file-link"}
 				data-path={linked.path}
 				onClick={(e) =>
 					void openLinked(md, linked, e.currentTarget, (message) => useApp.getState().toast("error", message))
@@ -284,9 +283,12 @@ export function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
 	);
 }
 
-/** Image sources reach the `img` component untouched, which judges them; every other URL gets react-markdown's scheme filter. */
-export const urlTransform: UrlTransform = (url, key, node) =>
-	key === "src" && node.tagName === "img" ? url : defaultUrlTransform(url);
+/** The image renderer checks sources itself. A local file URL or drive path reaches only MarkdownLink, never an href. */
+export const urlTransform: UrlTransform = (url, key, node) => {
+	if (key === "src" && node.tagName === "img") return url;
+	if (key === "href" && node.tagName === "a" && /^(?:file:\/\/(?:localhost)?\/|[a-z]:[\\/])/i.test(url)) return url;
+	return defaultUrlTransform(url);
+};
 
 const remarkPlugins = [remarkGfm];
 

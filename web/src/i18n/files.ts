@@ -50,6 +50,7 @@ export const en = {
 	viewSource: "Show the source",
 	previewAria: "Preview of {name}",
 
+	audioFailed: "This audio couldn't be played. Try downloading the file instead.",
 	binaryTitle: "Binary file, {size}",
 	binaryBody: "It can't be shown here.",
 	binaryBodyLocal: "It can't be shown here. Open it in its default app, or reveal it in Finder.",

@@ -66,6 +66,9 @@ export const folder = {
 	/** Where an image's bytes are; `modified` is in the address so that a changed image is not the one the browser kept. */
 	imageUrl: (scope: FolderScope, path: string, modified: number) =>
 		`/api/folder/raw?${query(scope, { path, v: String(modified) })}`,
+	/** Stream through the transfer gate, never through the image-only raw route. */
+	audioUrl: (scope: FolderScope, path: string, modified: number) =>
+		`/api/folder/download?${query(scope, { path, audio: "1", v: String(modified) })}`,
 	/** Where a PDF's or a Word document's bytes are (`kind: "document"`); `modified` is in the address as for a picture's. */
 	documentUrl: (scope: FolderScope, path: string, modified: number) =>
 		`/api/folder/doc?${query(scope, { path, v: String(modified) })}`,

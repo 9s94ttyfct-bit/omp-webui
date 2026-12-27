@@ -1,30 +1,18 @@
 import { mentionOf } from "@shared/folder.ts";
-import {
-	AtSign,
-	Check,
-	ChevronLeft,
-	Code,
-	Copy,
-	Download,
-	Expand,
-	ExternalLink,
-	Eye,
-	FileX,
-	FolderSearch,
-	NotebookPen,
-} from "lucide-react";
+import { AtSign, Check, ChevronLeft, Code, Copy, Expand, Eye, FileX, NotebookPen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../i18n/index.ts";
 import { useCopy } from "../../lib/clipboard.ts";
 import { insertIntoComposer } from "../../lib/composer-bridge.ts";
 import { fmtBytes } from "../../lib/files-rows.ts";
-import { type FolderScope, folder } from "../../lib/folder-api.ts";
+import type { FolderScope } from "../../lib/folder-api.ts";
 import { PANEL_SHEET_QUERY, useMediaQuery } from "../../lib/media.ts";
 import { useApp } from "../../store/app.ts";
 import { openBig } from "../../store/big.ts";
 import { keyOf } from "../../store/files.ts";
 import { openMdEditor } from "../../store/md-editor.ts";
 import { Empty, IconButton, Spinner } from "../ui.tsx";
+import { FileActions } from "./FileActions.tsx";
 import { FileBody, FileNotices, useFile } from "./FileBody.tsx";
 
 /**
@@ -69,28 +57,6 @@ export function FilePreview({
 	const file = loaded.state === "ok" ? loaded.file : null;
 	const rendered = file?.kind === "text" && file.view !== "code";
 	const toast = useApp((s) => s.toast);
-	const run = (reveal: boolean) =>
-		folder.open(scope, path, reveal).catch((e: unknown) => {
-			toast("error", t("files.openFailed", { error: e instanceof Error ? e.message : String(e) }));
-		});
-	const transferMode = useApp((s) => s.meta?.fileTransfer);
-	/** The transfer code is fetched only when a file is downloaded: nothing of it is in what shows a preview. */
-	const download = async () => {
-		try {
-			const [api, words] = await Promise.all([
-				import("../../lib/transfer-api.ts"),
-				import("../../lib/transfer-words.ts"),
-			]);
-			try {
-				await api.downloadFile(scope, path);
-			} catch (e) {
-				if (e instanceof api.TransferError) throw new Error(words.describeFailure(e, name));
-				throw e;
-			}
-		} catch (e) {
-			toast("error", t("files.transferDownloadFailed", { reason: e instanceof Error ? e.message : String(e) }));
-		}
-	};
 	const mention = () => {
 		const text = mentionOf(path);
 		// On a phone the message box is behind the sheet: the mention is put in, but the keyboard is not summoned.
@@ -146,36 +112,7 @@ export function FilePreview({
 				<IconButton label={t("files.insertMention")} size="sm" data-testid="file-mention" onClick={mention}>
 					<AtSign size={14} />
 				</IconButton>
-				{file?.local ? (
-					<>
-						<IconButton
-							label={t("files.openDefault")}
-							size="sm"
-							data-testid="file-open"
-							onClick={() => void run(false)}
-						>
-							<ExternalLink size={14} />
-						</IconButton>
-						<IconButton
-							label={t("files.revealFinder")}
-							size="sm"
-							data-testid="file-reveal"
-							onClick={() => void run(true)}
-						>
-							<FolderSearch size={14} />
-						</IconButton>
-					</>
-				) : null}
-				{transferMode !== undefined && transferMode !== "off" ? (
-					<IconButton
-						label={t("files.transferDownloadFile")}
-						size="sm"
-						data-testid="file-download"
-						onClick={() => void download()}
-					>
-						<Download size={14} />
-					</IconButton>
-				) : null}
+				<FileActions scope={scope} path={path} local={file?.local} prefix="file" />
 				<IconButton
 					label={t("files.larger")}
 					size="sm"

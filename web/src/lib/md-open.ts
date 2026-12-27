@@ -1,14 +1,15 @@
 import { createContext } from "react";
 import "../i18n/later.ts";
 import { t } from "../i18n/index.ts";
+import { useApp } from "../store/app.ts";
+import { openBig } from "../store/big.ts";
 import { isMarkdownPath, openMdEditor } from "../store/md-editor.ts";
 import { type FolderScope, folder } from "./folder-api.ts";
 
 /**
- * Opening a `.md` file that rendered Markdown points at, in the Markdown editor (`store/md-editor.ts`). A conversation's
- * messages, the Files tab's rendering of a Markdown file and the editor's own preview each say, through `MdOpenContext`,
- * which conversation they are of and which folder their relative paths start from; a link there to a Markdown file of the
- * conversation's folder is then a button that opens it. Paths are only ever named to the server relative to that folder,
+ * File links in rendered Markdown. A conversation's messages, the Files tab and the Markdown editor's preview each say,
+ * through `MdOpenContext`, which conversation they are of and which folder their relative paths start from.
+ * Paths are only ever named to the server relative to the conversation's folder,
  * which resolves them inside it and refuses the rest (`server/folder.ts`): nothing here widens what can be read.
  */
 
@@ -33,7 +34,7 @@ export const MdOpenContext = createContext<MdOpen | null>(null);
  * A path a link names: relative to the conversation's folder, or absolute (resolved against the folder when it is known);
  * `section` is the fragment it names in that file (`guide.md#install`), decoded, when it has one.
  */
-export type LinkedPath = { kind: "relative" | "absolute"; path: string; section?: string };
+export type LinkedPath = { kind: "relative" | "absolute"; path: string; section?: string; directory?: true };
 
 /** `a/b/../c/./d` as `a/c/d`; null when it climbs out of where it starts. */
 function normalize(parts: string[]): string | null {
@@ -59,7 +60,7 @@ const DRIVE = /^[A-Za-z]:[\\/]/;
 export function linkedPath(href: string | undefined, base: string): LinkedPath | null {
 	if (!href) return null;
 	let raw = href.trim();
-	if (/^file:\/\//i.test(raw)) {
+	if (/^file:\/\/(?:localhost)?\//i.test(raw)) {
 		raw = raw.replace(/^file:\/\/(?:localhost)?/i, "");
 		// `file:///C:/proj/x.md` names `C:/proj/x.md` (#345).
 		if (/^\/[A-Za-z]:\//.test(raw)) raw = raw.slice(1);
@@ -75,7 +76,8 @@ export function linkedPath(href: string | undefined, base: string): LinkedPath |
 	} catch {
 		return null;
 	}
-	if (raw === "" || raw.startsWith("~") || raw.includes("\\")) return null;
+	if (raw === "" || raw.startsWith("~") || raw.startsWith("//") || raw.includes("\\") || raw.includes("\0"))
+		return null;
 	// A fragment that does not decode names no section: the file still opens, at its top.
 	let named = "";
 	try {
@@ -83,16 +85,19 @@ export function linkedPath(href: string | undefined, base: string): LinkedPath |
 	} catch {
 		// Left unnamed.
 	}
-	const section = named === "" ? {} : { section: named };
-	if (raw.startsWith("/") || DRIVE.test(raw)) return { kind: "absolute", path: raw, ...section };
-	const path = normalize([...base.split("/"), ...raw.split("/")]);
-	return path === null ? null : { kind: "relative", path, ...section };
+	const absolute = raw.startsWith("/") || DRIVE.test(raw);
+	const path = absolute ? raw : normalize([...base.split("/"), ...raw.split("/")]);
+	if (path === null) return null;
+	const linked: LinkedPath = { kind: absolute ? "absolute" : "relative", path };
+	if (named) linked.section = named;
+	if (raw.endsWith("/")) linked.directory = true;
+	return linked;
 }
 
 /** The Markdown file a link names (see `linkedPath`), or null. */
 export function linkedMarkdown(href: string | undefined, base: string): LinkedPath | null {
 	const linked = linkedPath(href, base);
-	return linked && isMarkdownPath(linked.path) ? linked : null;
+	return linked && !linked.directory && isMarkdownPath(linked.path) ? linked : null;
 }
 
 /**
@@ -133,27 +138,39 @@ function rootOf(open: MdOpen): Promise<string> {
 }
 
 /**
- * Open what `linked` names in the editor. An absolute path is opened when it is inside the conversation's folder; otherwise
- * `onOutside` is told (the caller says so where the person is looking).
+ * Resolve an absolute path against the server's root before choosing any action. Never navigate to a raw path or
+ * launch a program from a message. App bundles are folders: select one in Finder, or show its contents remotely.
  */
 export async function openLinked(
 	open: MdOpen,
 	linked: LinkedPath,
 	from: Element | null,
-	onOutside: (message: string) => void,
+	onError: (message: string) => void,
 ): Promise<void> {
-	let path: string | null = linked.path;
-	if (linked.kind === "absolute") {
-		try {
-			path = insideRoot(linked.path, await rootOf(open));
-		} catch (e) {
-			onOutside(e instanceof Error ? e.message : String(e));
+	try {
+		const path = linked.kind === "absolute" ? insideRoot(linked.path, await rootOf(open)) : linked.path;
+		if (path === null) {
+			onError(t("chat.mdOpenOutside", { path: linked.path }));
 			return;
 		}
+		const app = /\.app$/i.test(path);
+		if (app || linked.directory) {
+			const meta = useApp.getState().meta;
+			if (meta?.local && meta.capabilities?.openFiles) {
+				if (app) await folder.open(open.scope, path, true);
+				else await folder.openDir(open.scope, path);
+			} else {
+				openBig(open.chatKey, { kind: "folder", path }, from);
+			}
+		} else if (isMarkdownPath(path)) {
+			openMdEditor(open.chatKey, path, from, linked.section);
+		} else if (/\.(?:zip|7z|rar|tar|tgz|gz|bz2|xz|dmg)$/i.test(path)) {
+			const { saveFolderFile } = await import("./save-folder-file.ts");
+			await saveFolderFile(open.scope, path);
+		} else {
+			openBig(open.chatKey, { kind: "file", path }, from);
+		}
+	} catch (e) {
+		onError(e instanceof Error ? e.message : String(e));
 	}
-	if (path === null) {
-		onOutside(t("chat.mdOpenOutside", { path: linked.path }));
-		return;
-	}
-	openMdEditor(open.chatKey, path, from, linked.section);
 }

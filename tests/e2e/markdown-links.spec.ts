@@ -1,15 +1,19 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
-import { FIXTURE_BUCKET, FIXTURE_CWD } from "../support/fixtures.ts";
-import { expect, test } from "./fixtures.ts";
+import { capabilities } from "../../server/platform/capabilities.ts";
+import { solidPng, writeChatSession } from "../support/chat-session.ts";
+import { FIXTURE_BUCKET } from "../support/fixtures.ts";
+import type { TestServer } from "../support/server.ts";
+import { expect, type Page, test, webkit } from "./fixtures.ts";
 
 /**
  * A link of a reply opens in a window of its own, so it must name somewhere else. A relative path, the empty address
  * react-markdown leaves for a scheme it refuses, and a footnote's `#anchor` named this page: a click opened a second
  * copy of the app in a browser (and nothing in the macOS app, which hands only web and mail addresses to the system).
- * Those are text now, and a footnote reference scrolls within its message (no model call). A path to a Markdown file of
- * the folder is a button that opens it in the Markdown editor over this page (v0.13.0), still with no address.
+ * File links now use the conversation's own folder, without giving the browser a local address. A footnote scrolls
+ * within its message and a refused scheme stays plain text (no model call).
  */
 
 const ts = (min: number) => new Date(Date.UTC(2026, 0, 15, 10, min)).toISOString();
@@ -66,12 +70,15 @@ function writeSession(agentDir: string): { file: string; title: string } {
 			},
 		},
 	];
-	const header = { type: "session", version: 3, id, timestamp: ts(0), cwd: FIXTURE_CWD };
+	const cwd = join(process.env.OMPW_E2E_WORK as string, "links");
+	mkdirSync(cwd, { recursive: true });
+	writeFileSync(join(cwd, "b.ts"), "export const sibling = 7;");
+	const header = { type: "session", version: 3, id, timestamp: ts(0), cwd };
 	writeFileSync(file, `${JSON.stringify(slot)}\n${[header, ...entries].map((e) => JSON.stringify(e)).join("\n")}\n`);
 	return { file, title };
 }
 
-test("only web and mail addresses are links; paths and refused schemes are text that opens nothing", async ({
+test("only web and mail links navigate; files open here, outside paths and refused schemes stay put", async ({
 	page,
 	context,
 }) => {
@@ -105,15 +112,14 @@ test("only web and mail addresses are links; paths and refused schemes are text 
 	await expect(editor).toHaveCount(0);
 	await expect(readme).toBeFocused();
 
-	// The rest read as text: a path shows as a hint, a refused scheme (which react-markdown leaves with no address) as plain words; clicking opens nothing.
-	for (const [text, hint] of [
-		["the handler", "/tmp/project/src/a.ts#L10"],
-		["a sibling", "./b.ts"],
-	] as const) {
-		const word = reply.getByText(text, { exact: true });
-		await expect(word).toHaveAttribute("title", hint);
-		await word.click();
-	}
+	const sibling = reply.getByRole("button", { name: "a sibling" });
+	await sibling.press("Enter");
+	await expect(page.getByTestId("big-file-body")).toContainText("export const sibling = 7;");
+	await page.keyboard.press("Escape");
+	await expect(sibling).toBeFocused();
+	await reply.getByRole("button", { name: "the handler" }).click();
+	await expect(page.getByTestId("toast").last()).toContainText("not in this conversation's folder");
+	await expect(page.getByTestId("big-view")).toHaveCount(0);
 	for (const text of ["phone", "shell", "script"]) {
 		const word = reply.getByText(text, { exact: true });
 		await expect(word).not.toHaveAttribute("href", /.*/);
@@ -124,6 +130,143 @@ test("only web and mail addresses are links; paths and refused schemes are text 
 	expect(await page.evaluate(() => location.hash)).toBe(hash);
 	expect(await page.evaluate(() => Object.keys(window).filter((k) => k.startsWith("PWNED")))).toEqual([]);
 	await expect(reply.locator('a[href=""], a[href^="javascript:"], a[href^="/"], a[href^="docs"]')).toHaveCount(0);
+});
+
+/** A saved reply: files are in the conversation's project, not the server's working directory or the site's root. */
+function writeDownloads(s: TestServer) {
+	const cwd = join(realpathSync(s.work), "linked-files");
+	const build = join(cwd, "build");
+	mkdirSync(join(build, "Viewer.app"), { recursive: true });
+	writeFileSync(join(build, "Viewer.app", "info.txt"), "Bundle contents");
+	const picture = join(build, "界面 1.png");
+	writeFileSync(picture, solidPng(110, 75));
+	const zip = join(build, "Viewer.zip");
+	writeFileSync(zip, Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+	mkdirSync(join(cwd, "audio", "voice-auditions"), { recursive: true });
+	// One second of silence: 8 kHz, unsigned 8-bit mono PCM.
+	const header = Buffer.from(
+		"52494646641f000057415645666d74201000000001000100401f0000401f00000100080064617461401f0000",
+		"hex",
+	);
+	writeFileSync(join(cwd, "audio", "voice-auditions", "sample.wav"), Buffer.concat([header, Buffer.alloc(8000, 128)]));
+	const reply = [
+		"| File | Link |\n|---|---|\n| WAV | [Listen](audio/voice-auditions/sample.wav) |\n| ZIP | [Download](build/Viewer.zip) |",
+		`[Screenshot](build/${encodeURIComponent("界面 1.png")}?v=1) · [Absolute](${pathToFileURL(picture).href})`,
+		"- [Viewer](build/Viewer.app)\n- [Folder](build/)\n- [Missing](build/missing.png)\n- [Gone](build/gone.zip)",
+		"[Escape](%2e%2e/out.zip) [Not local](file://elsewhere/path/test.wav)",
+	].join("\n\n");
+	const file = writeChatSession(s.agentDir, {
+		n: 0xa6,
+		cwd,
+		title: "Linked files",
+		turns: [{ prompt: "Show the outputs", reply }],
+	});
+	return { url: `/#/s/${encodeURIComponent(file)}`, zip };
+}
+
+const link = (page: Page, name: string) => page.getByTestId("msg-assistant").getByRole("button", { name, exact: true });
+
+test("a table download saves the original ZIP; pictures preview in place; missing files explain why", async ({
+	page,
+	e2eServer,
+}) => {
+	const { url, zip } = writeDownloads(e2eServer);
+	const requests: string[] = [];
+	page.on("request", (r) => {
+		if (r.url().includes("/api/folder/download?")) requests.push(r.url());
+	});
+	await page.goto(url);
+	await expect(link(page, "Download")).toBeVisible();
+	expect(requests).toEqual([]);
+	for (const text of ["Escape", "Not local"]) {
+		await expect(page.getByText(text, { exact: true })).toBeVisible();
+		await expect(link(page, text)).toHaveCount(0);
+	}
+	const [download] = await Promise.all([page.waitForEvent("download"), link(page, "Download").click()]);
+	expect(download.suggestedFilename()).toBe("Viewer.zip");
+	expect(readFileSync(await download.path())).toEqual(readFileSync(zip));
+	await link(page, "Gone").click();
+	await expect(page.getByTestId("toast").last()).toContainText("Couldn't download");
+	await page.getByTestId("composer").fill("Keep this draft");
+	for (const name of ["Screenshot", "Absolute"]) {
+		await link(page, name).click();
+		const large = page.getByTestId("big-view");
+		await expect(large).toHaveAttribute("data-path", "build/界面 1.png");
+		await expect(large.getByRole("img")).toHaveJSProperty("naturalWidth", 110);
+		await expect(large.getByTestId("big-download")).toBeVisible();
+		await page.getByTestId("big-close").click();
+		await expect(link(page, name)).toBeFocused();
+	}
+	await expect(page.getByTestId("composer")).toHaveValue("Keep this draft");
+	await link(page, "Missing").click();
+	await expect(page.getByTestId("big-file-body")).toContainText("This file is no longer there.");
+});
+
+async function hearSample(page: Page, url: string) {
+	await page.goto(url);
+	await link(page, "Listen").click();
+	const player = page.getByTestId("big-view").locator("audio");
+	await expect(player).toHaveJSProperty("duration", 1);
+	await player.evaluate(async (el: HTMLAudioElement) => {
+		el.currentTime = 0.5;
+		await el.play();
+	});
+	await expect(player).toHaveJSProperty("ended", true);
+	await page.getByTestId("big-close").click();
+	await expect(link(page, "Listen")).toBeFocused();
+}
+
+test("a WAV in a table plays and seeks in the built-in preview", async ({ page, e2eServer }) => {
+	await hearSample(page, writeDownloads(e2eServer).url);
+});
+
+test("WebKit can play the linked WAV from the authenticated server", async ({ e2eServer, workerStorageState }) => {
+	const browser = await webkit.launch({ channel: undefined });
+	try {
+		const page = await browser.newPage({ baseURL: e2eServer.url, storageState: workerStorageState });
+		await hearSample(page, writeDownloads(e2eServer).url);
+	} finally {
+		await browser.close();
+	}
+});
+
+test("on this Mac an app bundle is revealed, never launched; a folder opens as a directory", async ({
+	page,
+	e2eServer,
+}) => {
+	test.skip(!capabilities.openFiles, "macOS only");
+	const posted: unknown[] = [];
+	// Stop at the desktop boundary: the test must never open a real Finder window.
+	await page.route("**/api/folder/open", (route) => {
+		posted.push(route.request().postDataJSON());
+		return route.fulfill({ json: { ok: true } });
+	});
+	await page.goto(writeDownloads(e2eServer).url);
+	await link(page, "Viewer").click();
+	await expect.poll(() => posted.length).toBe(1);
+	await link(page, "Folder").click();
+	await expect.poll(() => posted.length).toBe(2);
+	expect(posted).toMatchObject([
+		{ path: "build/Viewer.app", reveal: true, file: expect.stringContaining(".jsonl") },
+		{ path: "build", dir: true },
+	]);
+});
+
+test("a remote app link shows the bundle here instead of asking another Mac to open it", async ({
+	page,
+	e2eServer,
+}) => {
+	await page.route("**/api/meta", async (route) => {
+		const response = await route.fetch();
+		await route.fulfill({ response, json: { ...(await response.json()), local: false, remote: true } });
+	});
+	await page.route("**/api/folder/open", (route) => route.abort());
+	await page.goto(writeDownloads(e2eServer).url);
+	await link(page, "Viewer").click();
+	await page.getByTestId("big-view").getByRole("button", { name: "info.txt" }).click();
+	await expect(page.getByTestId("big-file-body")).toContainText("Bundle contents");
+	await page.keyboard.press("Escape");
+	await expect(link(page, "Viewer")).toBeFocused();
 });
 
 test("a footnote reference scrolls to its note in the same message, and back, without opening anything", async ({

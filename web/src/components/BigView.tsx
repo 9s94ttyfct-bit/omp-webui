@@ -1,25 +1,26 @@
 import { FocusScope } from "@radix-ui/react-focus-scope";
 import type { ChangeState } from "@shared/changes.ts";
-import type { FolderFile } from "@shared/folder.ts";
+import type { FolderFile, FolderListing } from "@shared/folder.ts";
 import { Code, Columns2, Eye, FileDiff as FileDiffIcon, FileX, NotebookPen, Pencil, Rows3, X } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { en } from "../i18n/files.ts";
 import { registerStrings, useT } from "../i18n/index.ts";
 import { languageOf } from "../lib/files-rows.ts";
-import type { FolderScope } from "../lib/folder-api.ts";
+import { type FolderScope, folder } from "../lib/folder-api.ts";
 import { PANEL_SHEET_QUERY, useMediaQuery, useNarrowerThan } from "../lib/media.ts";
 import { dismissOverlays } from "../store/app.ts";
-import { type BigTarget, takeBigOpener } from "../store/big.ts";
+import { type BigTarget, openBig, takeBigOpener } from "../store/big.ts";
 import { uiOf, useChanges } from "../store/changes.ts";
 import { keyOf, useTree } from "../store/files.ts";
 import { openMdEditor } from "../store/md-editor.ts";
 import { DiffBody, DiffNote } from "./changes/DiffBody.tsx";
 import { SPLIT_MIN_PX, useDiff, versionOf } from "./changes/use-diff.ts";
+import { FileActions } from "./files/FileActions.tsx";
 import { FileBody, FileNotices, useFile } from "./files/FileBody.tsx";
+import { EntryIcon } from "./files/FileTree.tsx";
 import { Button, cx, Empty, IconButton, Spinner } from "./ui.tsx";
 
-// Opened from the side panel, of either view: its strings are the Files tab's own (this chunk registers them, as
-// `FilesPane` does for the panel).
+// A link can open this view without the Files tab ever loading.
 registerStrings("files", en);
 
 /** The editor and CodeMirror with it: fetched when Edit is pressed, not with this view. */
@@ -163,12 +164,55 @@ export default function BigView({
 				<div className="min-h-0 flex-1 overflow-hidden">
 					{target.kind === "diff" ? (
 						<DiffLarge scope={scope} path={path} split={split} wide={wide} />
+					) : target.kind === "folder" ? (
+						<FolderLarge key={path} scope={scope} path={path} />
 					) : (
 						<FileLarge key={path} scope={scope} path={path} />
 					)}
 				</div>
 			</section>
 		</FocusScope>
+	);
+}
+
+/** A remote folder or app bundle can't be revealed in the reader's Finder. Browse it on the conversation's host. */
+function FolderLarge({ scope, path }: { scope: FolderScope; path: string }) {
+	const t = useT();
+	const [listing, setListing] = useState<FolderListing | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	useEffect(() => {
+		const ctl = new AbortController();
+		folder.list(scope, path, false, false, ctl.signal).then(setListing, (e: unknown) => {
+			if (!ctl.signal.aborted) setError(e instanceof Error ? e.message : String(e));
+		});
+		return () => ctl.abort();
+	}, [scope, path]);
+	if (error) return <Empty icon={<FileX size={22} />} title={t("files.listError", { error })} />;
+	if (!listing) return <Spinner />;
+	return (
+		<div className="h-full overflow-auto p-3 text-sm">
+			{listing.entries.length === 0 ? t(listing.hiddenCount ? "files.emptyFolderHidden" : "files.emptyFolder") : null}
+			{listing.entries.map((entry) => (
+				<button
+					key={entry.name}
+					type="button"
+					className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-hover disabled:text-faint"
+					disabled={entry.link === "out"}
+					title={entry.link === "out" ? t("files.linkOut") : undefined}
+					onClick={(e) =>
+						openBig(
+							keyOf(scope),
+							{ kind: entry.kind === "dir" ? "folder" : "file", path: `${path}/${entry.name}` },
+							e.currentTarget,
+						)
+					}
+				>
+					<EntryIcon entry={entry} />
+					<span className="truncate">{entry.name}</span>
+				</button>
+			))}
+			{listing.truncated ? t("files.truncatedList", { n: listing.entries.length }) : null}
+		</div>
 	);
 }
 
@@ -316,8 +360,12 @@ function FileLarge({ scope, path }: { scope: FolderScope; path: string }) {
 				</Suspense>
 			) : (
 				<>
-					{rendered || editable ? (
-						<div ref={bar} className="flex shrink-0 items-center justify-end gap-1 border-b border-border px-2 py-1">
+					{file ? (
+						<div
+							ref={bar}
+							className="flex shrink-0 flex-wrap items-center justify-end gap-1 border-b border-border px-2 py-1"
+						>
+							<FileActions scope={scope} path={path} local={file.local} prefix="big" />
 							{editable ? (
 								<Button
 									size="sm"

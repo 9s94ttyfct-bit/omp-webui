@@ -51,6 +51,7 @@ export const zh: Record<keyof typeof en, string> = {
 	viewSource: "显示源码",
 	previewAria: "{name} 的预览",
 
+	audioFailed: "无法播放这段音频，请尝试下载文件。",
 	binaryTitle: "二进制文件，{size}",
 	binaryBody: "无法在此显示。",
 	binaryBodyLocal: "无法在此显示。可用默认应用打开，或在访达中显示。",

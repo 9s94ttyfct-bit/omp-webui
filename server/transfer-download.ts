@@ -1,5 +1,6 @@
 import { type FileHandle, realpath } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import { audioTypeOf } from "../shared/folder.ts";
 import type { DownloadProgress } from "../shared/transfer.ts";
 import { holdsPrivateKey, type OpenHooks, openRegular, type Resolved } from "./folder.ts";
 import {
@@ -26,7 +27,7 @@ import type { Tracker } from "./transfer-progress.ts";
  * the path is resolved against the real folder and opened without following a link (`openRegular`), the bytes sent are
  * those of the file that was opened (the answer is built on that handle, not on a second open by path), a name that looks
  * like a secret, a private key in the text of a file and a protected place are not sent to a page that is not on this
- * computer, the answer is never a page (`attachment`, `application/octet-stream`, `nosniff`, `sandbox`), and it is
+ * computer, the answer is never a page (`attachment`, `nosniff`, `sandbox`), and it is
  * a stream: nothing is held in memory but one chunk, however big the file. A `Range` is answered, so that a download that broke
  * goes on where it stopped; and an answer ends when the Access session of the page does (a socket does too, #548).
  */
@@ -206,7 +207,9 @@ export async function download(
 	const root = await conversationRoot(ctx, q.get("live"), q.get("file"), env);
 	trace.root = root;
 	const file = await resolveDownload(root, q.get("path") ?? "", env, holdsHome(root, env));
-	return send(req, file, env, trace, deps);
+	// The player needs a media type for WebKit. Keep the attachment, range support and every download check.
+	const audio = q.get("audio") === "1" ? audioTypeOf(basename(file.rel)) : undefined;
+	return send(req, file, env, trace, deps, audio);
 }
 
 /**
@@ -239,6 +242,7 @@ async function send(
 	env: TransferEnv,
 	trace: Trace,
 	deps: DownloadDeps,
+	audio?: string,
 ): Promise<Response> {
 	const head = req.method === "HEAD";
 	const { handle } = await viaFolder(() => openRegular(file.abs, deps.hooks));
@@ -284,6 +288,7 @@ async function send(
 			// answer to a HEAD, the listing or `content-range` before it.
 			"content-length": String(length),
 		};
+		if (audio) headers["content-type"] = audio;
 		if (partial) headers["content-range"] = `bytes ${part.start}-${part.end}/${size}`;
 		const status = partial ? 206 : 200;
 		if (head || length === 0) {

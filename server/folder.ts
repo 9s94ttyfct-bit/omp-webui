@@ -4,6 +4,7 @@ import { constants, type Dirent } from "node:fs";
 import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
+	audioTypeOf,
 	documentTypeOf,
 	extensionOf,
 	FOLDER_LIMITS,
@@ -489,6 +490,8 @@ export async function readFolderFile(
 	try {
 		const name = file.rel.slice(file.rel.lastIndexOf("/") + 1);
 		const base = { path: file.rel, size, modified, local };
+		// Audio is streamed under the download policy. Don't read a megabyte of it to decide whether it's text.
+		if (audioTypeOf(name)) return { ...base, kind: "binary" };
 		const mime = IMAGE_TYPES[extensionOf(name)];
 		if (mime) return size <= FOLDER_LIMITS.imageBytes ? { ...base, kind: "image", mime } : { ...base, kind: "binary" };
 		// A PDF or a Word document is not read here: the page fetches its bytes (`readFolderDocument`) to draw or read it.

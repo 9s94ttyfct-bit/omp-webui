@@ -11,9 +11,9 @@ import { whenFree } from "../lib/leave-guard.ts";
  * and nothing of `BigView` is imported here, so the view itself loads when something is first opened large.
  */
 
-/** What is open large: a file of the conversation's folder (`/api/folder/file`), or one file's change (`/api/folder/diff`). */
+/** What is open large: a file, a linked folder, or a change in the conversation's folder. */
 export interface BigTarget {
-	kind: "file" | "diff";
+	kind: "file" | "folder" | "diff";
 	/** The path, relative to the conversation's folder (the panel names files so). */
 	path: string;
 }
@@ -48,7 +48,10 @@ export function openBig(chatKey: string, target: BigTarget, from?: Element | nul
 	const focused = document.activeElement;
 	const source = from ?? (focused === document.body ? null : focused);
 	whenFree(null, () => {
-		opener = source instanceof HTMLElement ? source : null;
+		// Following another link inside this view must not replace the return target with a disappearing row.
+		if (!(source instanceof HTMLElement && source.closest('[data-testid="big-view"]'))) {
+			opener = source instanceof HTMLElement ? source : null;
+		}
 		useBig.setState({ chatKey, target });
 	});
 }

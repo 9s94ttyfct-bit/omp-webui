@@ -2078,7 +2078,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 							)}
 						>
 							<Suspense fallback={<BigFallback />}>
-								<BigView scope={{ live: liveId, file: currentFile }} target={big} onClose={closeBig} />
+								<BigView scope={folderScope} target={big} onClose={closeBig} />
 							</Suspense>
 						</ErrorBoundary>
 					) : null}

@@ -230,6 +230,30 @@ describe("downloading a file", () => {
 		expect(r.headers.get("etag")).toMatch(/^"\d+-\d+-\d+"$/);
 	});
 
+	test("the audio player can seek, but can't turn other files into media or bypass download restrictions", async () => {
+		const w = world();
+		write(join(w.proj, "clip.WAV"), "RIFF0123WAVE");
+		write(join(w.proj, "page.html"), "<script>alert(1)</script>");
+		write(join(w.proj, "private.wav"), "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
+		const url = "download?path=clip.WAV&audio=1";
+		const part = await w.call(url, { headers: { range: "bytes=8-11" } });
+		expect(part.status).toBe(206);
+		expect(part.headers.get("content-type")).toBe("audio/wav");
+		expect(part.headers.get("content-range")).toBe("bytes 8-11/12");
+		expect(part.headers.get("content-disposition")).toStartWith("attachment;");
+		expect(part.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(part.headers.get("content-security-policy")).toBe("sandbox");
+		expect(await part.text()).toBe("WAVE");
+		expect((await dl(w, "clip.WAV")).headers.get("content-type")).toBe("application/octet-stream");
+		const page = await w.call("download?path=page.html&audio=1");
+		expect(page.headers.get("content-type")).toBe("application/octet-stream");
+		expect(await failed(await w.call(url, {}, w.env({ setting: "off" })))).toMatchObject({ status: 403, code: "off" });
+		expect(await failed(await w.call("download?path=private.wav&audio=1"))).toMatchObject({
+			status: 403,
+			code: "secret",
+		});
+	});
+
 	test("a file of many chunks arrives whole, and an empty one is sent as nothing", async () => {
 		const w = world();
 		const big = Uint8Array.from({ length: 1000 }, (_, i) => i % 251);
