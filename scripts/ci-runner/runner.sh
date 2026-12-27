@@ -56,9 +56,10 @@ case "${1:-}" in
     # launchd starts a fresh process after the single-use runner exits. Never pass host credentials or
     # the Docker socket to a job. Check the engine before requesting a new, short-lived registration.
     docker image inspect "$label" >/dev/null
+    # Match hosted Linux's checkout depth: setup-bun restores ~/.bun relative to the workspace.
     gh api --method POST "repos/$repo/actions/runners/generate-jitconfig" \
-      -f name="$label-$(uuidgen)" -F runner_group_id=1 -f 'labels[]=self-hosted' -f 'labels[]=Linux' \
-      -f 'labels[]=ARM64' -f "labels[]=$label" --jq .encoded_jit_config |
+      -f name="$label-$(uuidgen)" -F runner_group_id=1 -f work_folder=/home/runner/work \
+      -f 'labels[]=self-hosted' -f 'labels[]=Linux' -f 'labels[]=ARM64' -f "labels[]=$label" --jq .encoded_jit_config |
       docker run --rm -i --init --name "$label" --network "$label" \
         --cpus=4 --memory=4g --memory-swap=4g --shm-size=1g --pids-limit=1024 \
         --security-opt=no-new-privileges --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \
