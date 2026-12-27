@@ -32,8 +32,10 @@ final class RemoteStrip: NSView {
 	private let who = NSTextField(labelWithString: "")
 	private let state = NSTextField(labelWithString: "")
 	private let button = NSButton(title: "", target: nil, action: nil)
+	private let sync = NSButton(title: "", target: nil, action: nil)
 	private let line = NSBox()
 	var onDisconnect: (() -> Void)?
+	var onSync: (() -> Void)?
 
 	init(hue: Double) {
 		self.hue = hue
@@ -50,20 +52,33 @@ final class RemoteStrip: NSView {
 			label.lineBreakMode = mode
 			label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 		}
-		button.bezelStyle = .rounded
-		button.controlSize = .small
-		button.font = NSFont.systemFont(ofSize: 11)
-		button.target = self
+		for control in [sync, button] {
+			control.bezelStyle = .rounded
+			control.controlSize = .small
+			control.font = NSFont.systemFont(ofSize: 11)
+			control.target = self
+		}
+		sync.isHidden = true
+		sync.action = #selector(syncPressed)
 		button.action = #selector(disconnectPressed)
 		line.boxType = .separator
-		for view in [icon, tagLabel, who, state, button, line] as [NSView] { addSubview(view) }
+		for view in [icon, tagLabel, who, state, sync, button, line] as [NSView] { addSubview(view) }
 	}
 
 	required init?(coder: NSCoder) { fatalError("not from a nib") }
 
 	@objc private func disconnectPressed() { onDisconnect?() }
+	@objc private func syncPressed() { onSync?() }
 
-	func set(parts: (tag: String, who: String, status: String, statusFull: String), disconnect: String, accessibility: String) {
+	func set(
+		parts: (tag: String, who: String, status: String, statusFull: String), disconnect: String, accessibility: String,
+		syncNow: String? = nil
+	) {
+		sync.isHidden = syncNow == nil
+		if let syncNow {
+			sync.title = syncNow
+			sync.sizeToFit()
+		}
 		tagLabel.stringValue = parts.tag
 		who.stringValue = "· \(parts.who)"
 		who.toolTip = parts.who
@@ -85,7 +100,13 @@ final class RemoteStrip: NSView {
 		(tagLabel.frame, who.frame, state.frame, button.frame)
 	}
 	/// The state label has the room for all it says (it is the last to be cut, and the host in it is already cut to its end).
-	var statusFits: Bool { state.frame.width + 0.5 >= state.intrinsicContentSize.width }
+	var statusFits: Bool { state.frame.width >= labelWidth(state) }
+
+	/// A label's intrinsic width can exclude the cell's text insets. Giving it only that width
+	/// makes AppKit truncate even short states such as "Connected".
+	private func labelWidth(_ label: NSTextField) -> CGFloat {
+		ceil((label.cell?.cellSize ?? label.intrinsicContentSize).width)
+	}
 
 	override var wantsUpdateLayer: Bool { true }
 
@@ -113,15 +134,19 @@ final class RemoteStrip: NSView {
 		let y = (h - labelHeight) / 2
 		let gap: CGFloat = 6
 		var x: CGFloat = 32
-		let right = button.frame.minX - 10
-		let tagWidth = min(ceil(tagLabel.intrinsicContentSize.width) + 2, max(0, right - x))
+		if !sync.isHidden {
+			let width = max(sync.frame.width, 70)
+			sync.frame = NSRect(x: button.frame.minX - gap - width, y: button.frame.minY, width: width, height: 20)
+		}
+		let right = (sync.isHidden ? button : sync).frame.minX - 10
+		let tagWidth = min(labelWidth(tagLabel), max(0, right - x))
 		tagLabel.frame = NSRect(x: x, y: y, width: tagWidth, height: labelHeight)
 		x += tagWidth + gap
-		let stateWidth = min(ceil(state.intrinsicContentSize.width) + 2, max(0, right - x))
+		let stateWidth = min(labelWidth(state), max(0, right - x))
 		let whoWidth = max(0, right - x - stateWidth - gap)
 		let showWho = whoWidth >= RemoteStrip.whoWorth
 		who.isHidden = !showWho
-		let used = showWho ? min(whoWidth, ceil(who.intrinsicContentSize.width) + 2) : 0
+		let used = showWho ? min(whoWidth, labelWidth(who)) : 0
 		who.frame = NSRect(x: x, y: y, width: used, height: labelHeight)
 		x += used + (showWho ? gap : 0)
 		state.frame = NSRect(x: x, y: y, width: min(stateWidth, max(0, right - x)), height: labelHeight)
@@ -172,6 +197,10 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	}
 	var phase: RemotePhase { navigator.phase }
 	private(set) var status = RemoteStatus.connecting
+	/// The app page being navigated to, never an Access or identity-provider URL.
+	private var destination: URL?
+	private var retryWork: DispatchWorkItem?
+	private var failures = 0
 	private var titleObservation: NSKeyValueObservation?
 	/// Where this Mac's window was left (not a pop-out's): each window made for the Mac is put there and followed.
 	private var frameMemory: WindowFrameMemory?
@@ -208,6 +237,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 		web.uiDelegate = self
 		prepareWebView(web)
 		strip.onDisconnect = { [weak self] in self?.session?.disconnect() }
+		strip.onSync = { [weak self] in self?.synchronize(.manual) }
 		content.reload = { [weak self] in self?.reloadOrRetry() }
 
 		// The green button is full screen (a window of its own Space), as in a pop-out.
@@ -255,9 +285,27 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	func close() { window.close() }
 
 	func start() {
+		cancelRetry()
 		navigator.reset()
 		setStatus(.connecting)
-		web.load(URLRequest(url: site.url))
+		web.load(URLRequest(url: destination ?? site.url))
+	}
+
+	/// The page knows its socket and what is on screen. Never reload a working page to check it.
+	func synchronize(_ reason: RemoteSync) {
+		if retryWork != nil {
+			start()
+			return
+		}
+		guard status.canSync, phase == .connected, remoteIsOwn(web.url, site: site) else { return }
+		web.callAsyncJavaScript(
+			"window.dispatchEvent(new CustomEvent('ompw-remote-sync', { detail }))",
+			arguments: ["detail": reason.rawValue], in: nil, in: .page, completionHandler: nil)
+	}
+
+	func connectionChanged(_ link: RemoteLink) {
+		guard phase == .connected, remoteIsOwn(web.url, site: site), web.url?.path == "/" else { return }
+		setStatus(.link(link))
 	}
 
 	// MARK: Label
@@ -273,10 +321,12 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 		let w = RemoteWords(language)
 		content.strip.set(
 			parts: remoteStripParts(name: session.mac.name, host: session.mac.host, status: status, language: language),
-			disconnect: w.disconnect, accessibility: w.accessibility(name: session.mac.name, host: session.mac.host, status: status))
+			disconnect: w.disconnect, accessibility: w.accessibility(name: session.mac.name, host: session.mac.host, status: status),
+			syncNow: status.canSync ? w.syncNow : nil)
 	}
 
 	private func setStatus(_ next: RemoteStatus) {
+		guard next != status else { return }
 		status = next
 		refreshStrip()
 	}
@@ -286,7 +336,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	private func syncStatus() {
 		if case .failed = status { return }
 		switch phase {
-		case .connected: setStatus(.connected)
+		case .connected: break  // A cancelled navigation has not replaced the socket of the page on screen.
 		case .signingIn: setStatus(.signingIn(host: (web.url?.host ?? "").lowercased()))
 		case .loading: setStatus(.connecting)
 		}
@@ -300,18 +350,41 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
 	// MARK: Failure
 
-	private func show(_ problem: RemoteProblem, host: String? = nil) {
+	private func cancelRetry() {
+		retryWork?.cancel()
+		retryWork = nil
+	}
+
+	private func show(_ problem: RemoteProblem, failedURL: URL? = nil, host: String? = nil) {
 		guard let session else { return }
+		cancelRetry()
+		if destination != nil, remoteResumeURL(failedURL, site: site, popOut: isPopOut) != nil,
+			let delay = problem.retryDelay(after: failures)
+		{
+			failures += 1
+			let work = DispatchWorkItem { [weak self] in
+				// A hidden window can wait for its next focus or network recovery.
+				guard let self, self.window.isVisible, !self.window.isMiniaturized else { return }
+				self.start()
+			}
+			retryWork = work
+			DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+		} else {
+			destination = nil
+		}
 		// The error page is the window's own: nothing of the Mac's is on screen, so the next load starts from the beginning.
 		navigator.reset()
 		setStatus(.failed(problem))
 		web.loadHTMLString(
-			remoteErrorPage(name: session.mac.name, host: host ?? session.mac.host, problem: problem, language: session.language()),
+			remoteErrorPage(
+				name: session.mac.name, host: host ?? session.mac.host, problem: problem, language: session.language(),
+				retrying: retryWork != nil),
 			baseURL: nil)
 	}
 
 	/// Load the Mac's address again, from the start: it may answer with a sign-in.
 	func retry() {
+		failures = 0
 		start()
 	}
 
@@ -344,6 +417,10 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 		let verdict = navigator.decide(url: url, site: site, mainFrame: mainFrame, clicked: clicked)
 		switch verdict {
 		case .allow, .signIn, .signInStep:
+			if action.targetFrame?.isMainFrame == true, url?.scheme == "https" {
+				cancelRetry()
+				destination = action.request.httpMethod == "GET" ? remoteResumeURL(url, site: site, popOut: isPopOut) : nil
+			}
 			// Allowed; nothing changes on screen until the page is committed (`didCommit`).
 			decisionHandler(.allow)
 		case .openExternally:
@@ -381,7 +458,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 			let problem = remoteProblem(httpStatus: http.statusCode)
 		{
 			decisionHandler(.cancel)
-			show(problem)
+			show(problem, failedURL: http.url)
 			return
 		}
 		let own = remoteIsOwn(response.response.url, site: site)
@@ -416,10 +493,11 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 			// A page that nothing led to is not left under the bar.
 			show(.unexpected(host: host), host: host)
 		case .moved(let next, let pin):
+			cancelRetry()
 			if let pin { session?.pin(team: pin) }
 			switch next {
 			case .connected:
-				if status != .connected { setStatus(.connected) }
+				setStatus(.loaded)
 				session?.noteConnected()
 			case .signingIn:
 				setStatus(.signingIn(host: host))
@@ -430,6 +508,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	}
 
 	func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+		if phase == .connected { failures = 0 }
 		report(fullScreen: window.styleMask.contains(.fullScreen))
 	}
 
@@ -440,16 +519,27 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 		// What the window cancelled itself (a verdict, a download, a stopped load) is no failure.
 		if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return syncStatus() }
 		if failure.domain == "WebKitErrorDomain" && (failure.code == 101 || failure.code == 102) { return syncStatus() }
-		let host = (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host?.lowercased()
+		let failedURL = failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? destination
 		let problem =
 			failure.domain == NSURLErrorDomain
 			? remoteProblem(urlErrorCode: failure.code, description: failure.localizedDescription)
 			: .other(failure.localizedDescription)
-		show(problem, host: host)
+		show(problem, failedURL: failedURL, host: failedURL?.host?.lowercased())
 	}
 
-	/// The web content process died (memory pressure, crash): load again instead of a blank window.
-	func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { reloadOrRetry() }
+	/// WebKit can also lose a load after headers, before the page can start its own recovery.
+	func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+		self.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+	}
+
+	/// A dead process needs a new document. Recreate a failure page without retrying a refused sign-in.
+	func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+		if case .failed(let problem) = status {
+			if retryWork == nil { show(problem) }
+		} else {
+			reloadOrRetry()
+		}
+	}
 
 	// MARK: The page's windows and questions
 
@@ -538,6 +628,8 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
 	// MARK: The window
 
+	func windowDidBecomeKey(_ notification: Notification) { synchronize(.focus) }
+	func windowDidDeminiaturize(_ notification: Notification) { synchronize(.focus) }
 	func windowDidEnterFullScreen(_ notification: Notification) { report(fullScreen: true) }
 	func windowDidExitFullScreen(_ notification: Notification) { report(fullScreen: false) }
 
@@ -549,6 +641,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 
 	/// Closing the window ends it: the page goes, and with it its socket. The red button and ⌘W close this window only.
 	func windowWillClose(_ notification: Notification) {
+		cancelRetry()
 		titleObservation = nil
 		if let gestureMonitor { NSEvent.removeMonitor(gestureMonitor) }
 		gestureMonitor = nil
@@ -724,6 +817,7 @@ final class RemoteMacSession: NSObject {
 			else { return }
 			window.window.toggleFullScreen(nil)
 		case "ompwView":
+			if let link = RemoteLink(message: message.body) { return window.connectionChanged(link) }
 			// What the page shows, and that it is up: what a notification of this Mac needs to be wanted only when nobody is looking, and a
 			// click on one to be handed over.
 			guard case .viewing(let nowShown)? = parseNotifyRequest(message.body) else { return }

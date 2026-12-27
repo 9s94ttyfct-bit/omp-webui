@@ -1,7 +1,7 @@
 import "./browser-globals.ts";
 import { afterAll, afterEach, beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { FamilyView, SessionEntry, SessionFileData, SessionSummary } from "../../shared/protocol.ts";
-import { ApiError, api } from "../../web/src/lib/api.ts";
+import { ApiError, api, forgetHistory } from "../../web/src/lib/api.ts";
 import { familySignature } from "../../web/src/lib/family.ts";
 import { installGlobals, restoreGlobals } from "./browser-globals.ts";
 
@@ -174,6 +174,39 @@ test("the end of a conversation is asked for with the ETag the server sent, and 
 	expect(third.members[0]?.entries).toHaveLength(2);
 	expect(await api.history(file("fam-one"), { kind: "tail" })).toBe(third);
 	expect(requests[3]?.ifNoneMatch).toBe('"v2"');
+});
+
+test("a Mac window sheds older long visits and forgets both branches on removal", async () => {
+	const original = globalThis.window;
+	Object.assign(globalThis, { window: { webkit: { messageHandlers: { ompwView: { postMessage: () => {} } } } } });
+	const read = (name: string, leaf?: string) => api.history(file(name), { kind: "tail", leaf });
+	try {
+		forgetHistory();
+		const long = Array.from({ length: 1300 }, (_, i) => `entry-${i}`);
+		serve(
+			ok(window("long-a", long), '"old"'),
+			ok(window("long-b", long), '"middle"'),
+			new Response(null, { status: 304 }),
+			ok(window("long-c", long), '"new"'),
+			ok(window("long-b"), '"small"'),
+			ok(window("long-b"), '"branch"'),
+			ok(window("long-b")),
+			ok(window("long-b")),
+		);
+		const first = await read("long-a");
+		await read("long-b");
+		expect(await read("long-a")).toBe(first);
+		await read("long-c");
+		await read("long-b");
+		await read("long-b", "version");
+		forgetHistory(file("long-b"));
+		await read("long-b");
+		await read("long-b", "version");
+		expect(requests.map((r) => r.ifNoneMatch)).toEqual([null, null, '"old"', null, null, null, null, null]);
+	} finally {
+		forgetHistory();
+		Object.assign(globalThis, { window: original });
+	}
 });
 
 test("a server that sends no ETag is asked in full every time", async () => {

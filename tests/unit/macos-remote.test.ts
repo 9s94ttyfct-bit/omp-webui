@@ -111,6 +111,12 @@ interface Report {
 	bridge: boolean[];
 	titles: string[];
 	strips: Record<string, [string, string]>;
+	syncActions: string[];
+	links: string[];
+	retryAddresses: string[];
+	retryOutages: number[];
+	retryTimes: number[];
+	unsafeRetries: number[];
 	problems: string[];
 	hues: { degrees: number[]; fixedTwice: number[]; fixed: number; seen: number[]; min: number; max: number };
 	errorPage: string;
@@ -1082,6 +1088,32 @@ test.skipIf(!mac)(
 	},
 );
 
+test.skipIf(!mac)(
+	"only temporary failures retry, preserving the chat route but not the credentials or a redirect",
+	() => {
+		expect(report.retryAddresses).toEqual([
+			"https://omp.example.com/?popout#/s/%2Ffolder%2Fa%20b/agent/child",
+			"https://omp.example.com/#/live/123",
+			"https://omp.example.com/#/terminal",
+			"https://omp.example.com/",
+			...Array(5).fill("refused"),
+		]);
+		expect(report.retryOutages).toEqual([2, 2, 2, 2, 2, 2, 2]);
+		expect(report.retryTimes).toEqual([2, 4, 8, 60, 60]);
+		expect(report.unsafeRetries).toEqual([]);
+	},
+);
+
+test.skipIf(!mac)("older and locked pages offer no sync control; the bar only accepts known connection states", () => {
+	expect(report.links).toEqual(["connected", "reconnecting"]);
+	expect(report.syncActions).toEqual(["connected", "syncing", "reconnecting", "lost", "delayed"]);
+	expect(report.strips.loaded[0]).toEndWith("Page loaded");
+	expect(report.strips.delayed[1]).toEndWith("尚未同步");
+	expect(report.strips.locked[1]).toEndWith("需要登录");
+	expect(report.strips.reconnecting[1]).toEndWith("正在重连…");
+	expect(report.strips.lost[0]).toEndWith("Offline");
+});
+
 test.skipIf(!mac)("the title and the bar always say whose window it is, whatever the page calls itself", () => {
 	const [plain, zh, none, blank, controls, spaces, long, same] = report.titles;
 	expect(plain).toBe("Mac A (remote) — Fix login bug");
@@ -1352,9 +1384,15 @@ test.skipIf(!windowServer)(
 			// Nor by the one that answers: the Settings page of another site cannot read or turn the Mac's notifications.
 			expect(w.remoteNotifyRefused).toBe("refused: Not available to this page.");
 			expect(w.remoteNotifyParse).toEqual([true, true, true, true]);
+			expect(w.falseConnectionRefused).toBe(true);
+			expect(w.readyForSync).toBe(2);
+			expect(w.manualState).toBe("· Syncing…");
+			expect(w.manualIsolated).toEqual(["events:manual", "events"]);
+			expect(w.afterWake).toEqual(["events:manual:recover", "events:focus:recover"]);
 
 			// No window is narrower than the bar needs, the pop-out included.
 			expect(w.minWidth).toBe(640);
+			expect(w.clipped).toEqual([]);
 			expect(w.windowMinSize).toEqual([640, 480]);
 			expect(w.popOutMinWidth).toBe(640);
 			// Neither the Mac's own window nor a pop-out zooms its page (tests/unit/macos-no-zoom.test.ts).
@@ -1464,6 +1502,7 @@ test.skipIf(!mac)(
 		const out = JSON.parse(await run(["notify"])) as {
 			signIn: Record<string, string[] | string>;
 			delays: number[];
+			resumeReads: string[];
 			request: { url: string; cookie: string; token: string; handlesCookies: boolean; timeout: number };
 		};
 		const both = ["CF_Authorization", "ompw_token"];
@@ -1484,6 +1523,7 @@ test.skipIf(!mac)(
 		});
 		// A Mac that is off is not asked every few seconds: doubling, up to five minutes.
 		expect(out.delays).toEqual([2, 4, 8, 256, 300, 300]);
+		expect(out.resumeReads).toEqual(["B", "B"]);
 		// What the request carries is what the window's sign-in left, on the path that is not the local-only one; the system adds no cookie of its own.
 		const url = new URL(out.request.url);
 		expect(url.origin + url.pathname).toBe("https://mac.example.com/api/notify/events");

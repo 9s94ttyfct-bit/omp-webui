@@ -29,9 +29,11 @@ import { noticeToast } from "../lib/notice.ts";
 import { buildDiffers } from "../lib/page-build.ts";
 import { enterEntry, entryIdOf, entryState, keepReading, newEntryId, type Reading, readingOf } from "../lib/reading.ts";
 import { onLoginNotice, onRemoteMessage, remoteApi } from "../lib/remote.ts";
+import { remoteState } from "../lib/remote-sync.ts";
 import { noteServerTime, serverOffsetMs } from "../lib/server-clock.ts";
 import { isSettingsPage, type SettingsPageId } from "../lib/settings-pages.ts";
 import { applySessionChanges, shareProjects, shareSessions, shareStrings } from "../lib/share.ts";
+import { inRemoteShell } from "../lib/shell-notify.ts";
 import { type Palette, storedPalette, storedTheme } from "../lib/theme.ts";
 import { webUrl } from "../lib/web-url.ts";
 import { ReplyError, socket } from "../lib/ws.ts";
@@ -308,8 +310,10 @@ export const useApp = create<AppState>((set, get) => ({
 				sessionsLoaded: true,
 				sessionsError: null,
 			});
+			remoteState("sessions", "connected");
 		} catch (e) {
 			if (syncSignal.aborted) return;
+			remoteState("sessions", "delayed");
 			if (interrupted(e) && socket.connected && get().online && !get().locked) {
 				sessionsRetry = setTimeout(() => void get().loadSessions(), Math.min(30_000, 1000 * 2 ** sessionsMisses++));
 				if (get().sessionsLoaded) return;
@@ -1187,14 +1191,14 @@ function followToProcess(file: string, liveId: string): void {
 }
 
 /** The page shows a conversation it holds no process for: if one runs it, the page listens to it. */
-function followViewedFile(listed?: LiveListing[]): void {
+function followViewedFile(listed?: LiveListing[]): Promise<void> | undefined {
 	const file = viewedFile();
 	if (!file) return;
 	const running = listed?.find((l) => !l.exited && l.sessionFile === file);
 	if (listed && !running) {
 		answered.add(file);
 		endFinding(file);
-	} else void attachLiveForFile(file, running?.liveId);
+	} else return attachLiveForFile(file, running?.liveId);
 }
 
 /**
@@ -1215,6 +1219,9 @@ export function onConnected(listed?: LiveListing[], initial = false): void {
 		sessionsReload = null;
 	}
 	const { signal } = syncRound;
+	remoteState("lives", "syncing");
+	remoteState("sessions", "syncing");
+	remoteState("socket", "connected");
 	useApp.setState({ connected: true, online: true, syncSignal: signal });
 	// A wake probe already returned the list. The same socket can continue from a matching revision;
 	// a replacement socket needs a full read even if the server saw no revision change.
@@ -1223,7 +1230,10 @@ export function onConnected(listed?: LiveListing[], initial = false): void {
 		// Don't hold up a newly started conversation on a slow read of another conversation's process.
 		const file = viewedFile();
 		if (file && liveFor(file)) await subscribed;
-		if (!signal.aborted) followViewedFile(processes);
+		if (signal.aborted) return;
+		await followViewedFile(processes);
+		await subscribed;
+		if (!signal.aborted) remoteState("lives", processes ? "connected" : "delayed");
 	});
 	void useApp.getState().loadSessions();
 }
@@ -1341,7 +1351,7 @@ export function onViewChange(): void {
 	if (shown && detached.has(shown)) void attachLive(shown);
 	for (const id of Object.keys(useApp.getState().lives)) maybeDetach(id);
 	releaseExited();
-	followViewedFile();
+	void followViewedFile();
 }
 
 /**
@@ -1847,6 +1857,16 @@ let started = false;
 export async function startApp(): Promise<void> {
 	if (started) return;
 	started = true;
+	if (inRemoteShell()) {
+		remoteState("socket", "connecting");
+		window.addEventListener("ompw-unauthorized", () => useApp.setState({ locked: true }));
+		const access = ({ locked, online }: AppState) =>
+			remoteState("access", locked ? "locked" : online ? "connected" : "offline");
+		access(useApp.getState());
+		useApp.subscribe((s, prev) => {
+			if (s.locked !== prev.locked || s.online !== prev.online) access(s);
+		});
+	}
 	const metaPromise = requestMeta();
 	const pwaDone = import("../lib/pwa-runtime.ts")
 		.then((m) =>
@@ -1896,7 +1916,7 @@ export async function startApp(): Promise<void> {
 	});
 	// The API needs the per-install token (cookie); without it show the unlock screen instead of connecting.
 	const res = await metaPromise;
-	if (res?.status === 401) {
+	if (res?.status === 401 || (res?.status === 403 && inRemoteShell())) {
 		useApp.setState({ locked: true });
 		return;
 	}
@@ -1914,7 +1934,10 @@ export async function startApp(): Promise<void> {
 	let first = true;
 	socket.onResume(onConnected);
 	socket.onStatus((c) => {
-		if (!c) return useApp.setState({ connected: false });
+		if (!c) {
+			remoteState("socket", "reconnecting");
+			return useApp.setState({ connected: false });
+		}
 		// Re-subscribe so streams resume, and resync what may have changed while disconnected
 		// (or never loaded, when the page opened with the server down).
 		onConnected(undefined, first && !!useApp.getState().meta);
@@ -1935,7 +1958,7 @@ export async function startApp(): Promise<void> {
 	}
 	// The sidebar's indicator shows the tunnel; a page that is not the person's own is refused the routes.
 	if (hasRemoteRoutes()) void remoteApi.load();
-	socket.connect();
+	if (!useApp.getState().locked) socket.connect();
 }
 
 function requestMeta(): Promise<Response | null> {

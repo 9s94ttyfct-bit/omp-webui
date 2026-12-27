@@ -1,4 +1,6 @@
 import AppKit
+import Network
+import SystemConfiguration
 import WebKit
 
 // The list of other Macs in the app (#614, the switcher #628): the Macs menu, the sheets that add one and manage them, the
@@ -41,6 +43,12 @@ final class RemoteMacsController: NSObject, NSMenuDelegate, NSMenuItemValidation
 	private var notifier: RemoteNotifier?
 	/// Hands each Mac's Access sign-in to the app's own server (`remotesignin.swift`), for running commands there.
 	let signIns: RemoteSignIns
+	/// One set of system signals for all remote windows, including Macs with only notifications open.
+	private let paths = NWPathMonitor()
+	private var pathKnown = false
+	private var proxies: SCDynamicStore?
+	private static let proxyChanged = Notification.Name("ompwRemoteProxyChanged")
+	private var recovery: DispatchWorkItem?
 
 	/// `server`: where the app's own server is and the token that signs in (nil while it is not up). `notifications`: what shows the
 	/// notifications of other Macs' conversations; none, no Mac is read and the menu has no such choice.
@@ -68,6 +76,46 @@ final class RemoteMacsController: NSObject, NSMenuDelegate, NSMenuItemValidation
 			notifications.onRemoteClick = { [unowned self] id, event in self.openConversation(of: id, event) }
 			notifier?.sync()
 		}
+		NSWorkspace.shared.notificationCenter.addObserver(
+			self, selector: #selector(recover), name: NSWorkspace.didWakeNotification, object: nil)
+		paths.pathUpdateHandler = { [weak self] path in
+			guard let self else { return }
+			// The first callback describes the current path, not a change.
+			if self.pathKnown && path.status == .satisfied { self.recover() }
+			self.pathKnown = true
+		}
+		paths.start(queue: .main)
+		// Changing the system proxy need not change the network path at all.
+		proxies = SCDynamicStoreCreate(nil, "omp-webui remote windows" as CFString, { _, _, _ in
+			NotificationCenter.default.post(name: RemoteMacsController.proxyChanged, object: nil)
+		}, nil)
+		if let proxies {
+			NotificationCenter.default.addObserver(self, selector: #selector(recover), name: Self.proxyChanged, object: nil)
+			SCDynamicStoreSetNotificationKeys(proxies, [SCDynamicStoreKeyCreateProxies(nil)] as CFArray, nil)
+			SCDynamicStoreSetDispatchQueue(proxies, .main)
+		}
+	}
+
+	deinit {
+		paths.cancel()
+		if let proxies { SCDynamicStoreSetDispatchQueue(proxies, nil) }
+		recovery?.cancel()
+	}
+
+	/// Wake, interface and proxy changes often arrive together. Look up the windows and streams *after*
+	/// the burst: Disconnect, closing a pop-out or turning off notices must take effect immediately.
+	@objc private func recover(_ notification: Notification? = nil) {
+		guard recovery == nil, !sessions.isEmpty || notifier?.reading.isEmpty == false else { return }
+		let work = DispatchWorkItem { [weak self] in
+			guard let self else { return }
+			self.recovery = nil
+			for session in self.sessions.values {
+				for window in session.windows { window.synchronize(.recover) }
+			}
+			self.notifier?.recover()
+		}
+		recovery = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
 	}
 
 	var words: RemoteWords { RemoteWords(language()) }
@@ -83,6 +131,9 @@ final class RemoteMacsController: NSObject, NSMenuDelegate, NSMenuItemValidation
 	/// comes) is worded in the new one at once, not the next time it opens.
 	func languageChanged() {
 		if !menu.items.isEmpty { render(menu) }
+		for session in sessions.values {
+			for window in session.windows { window.renamed() }
+		}
 	}
 
 	private func render(_ menu: NSMenu) {

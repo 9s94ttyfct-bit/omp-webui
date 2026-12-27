@@ -22,6 +22,7 @@ import {
 } from "../lib/history.ts";
 import { offlineCacheEnabled } from "../lib/offline-settings.ts";
 import type { Reading } from "../lib/reading.ts";
+import { remoteState } from "../lib/remote-sync.ts";
 import { inRemoteShell } from "../lib/shell-notify.ts";
 import { noteSavedEntries, useApp } from "./app.ts";
 import { forgetVisits, lastVisit } from "./remote-history.ts";
@@ -171,6 +172,16 @@ export function useHistory(opts: HistoryOptions): History {
 	 */
 	const newest = useRef(0);
 	const pending = useRef(false);
+	// An old chat can finish a read after navigation. It no longer owns the window's status.
+	const reporting = useRef(false);
+	useEffect(() => {
+		if (!remote) return;
+		reporting.current = true;
+		return () => {
+			reporting.current = false;
+			remoteState("history", "connected");
+		};
+	}, [remote]);
 	/** Whether a missing file was an empty history when the question on its way was asked: a change of that asks again. */
 	const askedMissing = useRef(missingOk);
 
@@ -200,6 +211,7 @@ export function useHistory(opts: HistoryOptions): History {
 
 	// The end of the path (or the window around `at` the first time): when the conversation, the branch or the family changes.
 	useEffect(() => {
+		if (remote && (!file || unwritten)) remoteState("history", "connected");
 		if (!file) {
 			newest.current++;
 			pending.current = false;
@@ -268,6 +280,8 @@ export function useHistory(opts: HistoryOptions): History {
 			}
 			return api.history(file, { kind: "tail", leaf }, signal, cacheHint);
 		};
+		if (remote) remoteState("history", "syncing");
+		let delayed = false;
 		syncRead(syncSignal, ask)
 			.then((answer) => {
 				if (syncSignal.aborted || token !== newest.current || mine !== epoch.current) return;
@@ -297,6 +311,7 @@ export function useHistory(opts: HistoryOptions): History {
 				if (remote && e instanceof ApiError && (e.status === 403 || e.status === 404) && e.code !== "unknown_entry")
 					forgetVisits(file);
 				if (syncSignal.aborted || token !== newest.current || mine !== epoch.current) return;
+				delayed = !(missingOk && e instanceof ApiError && e.status === 404);
 				if (interrupted(e)) {
 					setMisses((n) => n + 1);
 					if (!hydratedAnswer && heldRef.current?.file === file && heldRef.current.asked === leaf) return;
@@ -329,7 +344,9 @@ export function useHistory(opts: HistoryOptions): History {
 				setGone(e instanceof ApiError && e.status === 404);
 			})
 			.finally(() => {
-				if (token === newest.current) pending.current = false;
+				if (token !== newest.current) return;
+				pending.current = false;
+				if (reporting.current && !syncSignal.aborted) remoteState("history", delayed ? "delayed" : "connected");
 			});
 	}, [file, leaf, refetchKey, unwritten, missingOk, attempt, retry, syncSignal, remote, commit]);
 
@@ -427,7 +444,7 @@ export function useHistory(opts: HistoryOptions): History {
 					return false;
 				} catch (e) {
 					if (!refused(current.file, e) && mine === epoch.current) {
-						if (remote && e instanceof TypeError) setMisses((n) => n + 1);
+						if (remote && interrupted(e)) setMisses((n) => n + 1);
 						else setError(messageOf(e));
 						setGone(false);
 					}
@@ -491,7 +508,7 @@ export function useHistory(opts: HistoryOptions): History {
 			} catch (e) {
 				if (refused(current.file, e) || mine !== epoch.current) return null;
 				if (!(e instanceof ApiError && e.code === "unknown_entry")) {
-					if (remote && e instanceof TypeError) setMisses((n) => n + 1);
+					if (remote && interrupted(e)) setMisses((n) => n + 1);
 					else setError(messageOf(e));
 					setGone(false);
 				}

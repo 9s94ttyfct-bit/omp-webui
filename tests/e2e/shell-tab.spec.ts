@@ -104,6 +104,21 @@ test("the standalone terminal needs no conversation and keeps a different shell 
 	await expect(screen(page)).toContainText("BACK=standalone-folder;SHELL=kept");
 });
 
+test("Sync now in a remote Mac window keeps a running standalone shell and its environment", async ({ page }) => {
+	await page.addInitScript(() => {
+		Object.assign(window, { webkit: { messageHandlers: { ompwView: { postMessage: () => {} } } } });
+	});
+	await page.goto(`${s.url}/?token=${s.accessToken}#/terminal`);
+	await expect(page.getByTestId("shell-status")).toHaveText("running");
+	await typeLine(page, "OMPW_SYNC_PID=$$; echo CHECK=$((3+4))");
+	await expect(screen(page)).toContainText("CHECK=7");
+	const resumed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/sessions");
+	await page.evaluate(() => window.dispatchEvent(new CustomEvent("ompw-remote-sync", { detail: "manual" })));
+	await resumed;
+	await typeLine(page, 'if [ "$OMPW_SYNC_PID" = "$$" ]; then echo SAME=$((4+4)); fi');
+	await expect(screen(page)).toContainText("SAME=8");
+});
+
 test("a shell in the conversation's folder; it keeps running behind another tab, and Restart starts a new one", async ({
 	page,
 }) => {

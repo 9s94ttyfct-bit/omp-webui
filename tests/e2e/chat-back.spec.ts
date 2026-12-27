@@ -139,6 +139,41 @@ test("a remote Mac returns to the earlier page before the network answers, witho
 	);
 });
 
+test("a remote Mac can revisit a ninth short chat immediately and validate it without downloading it", async ({
+	page,
+}) => {
+	await remoteWindow(page);
+	const title = "Mac visit ";
+	const files = Array.from({ length: 10 }, (_, n) =>
+		writeChatSession(process.env.OMPW_E2E_AGENT_DIR as string, {
+			n: 0xb0 + n,
+			title: title + n,
+			turns: [{ prompt: `Prompt ${n}`, reply: `Answer ${n}` }],
+		}),
+	);
+	await page.goto("/");
+	await appReady(page);
+	for (let n = 0; n < files.length; n++) {
+		await sessionRow(page, title + n).click();
+		await expect(page.getByText(`Answer ${n}`, { exact: true })).toBeVisible();
+	}
+	const matches = tailOf(files[0]);
+	const release = Promise.withResolvers<void>();
+	await page.route(matches, async (route) => {
+		await release.promise;
+		await route.continue();
+	});
+	const revalidated = page.waitForResponse((r) => matches(new URL(r.url())));
+	try {
+		await sessionRow(page, `${title}0`).click();
+		await expect(page.getByText("Answer 0", { exact: true })).toBeVisible();
+		await expect(page.getByTestId("chat-loading")).toHaveCount(0);
+	} finally {
+		release.resolve();
+	}
+	expect((await revalidated).status()).toBe(304);
+});
+
 test("a remote Mac follows new messages at the end and recovers automatically from network loss", async ({ page }) => {
 	await remoteWindow(page);
 	const options = { n: 0xd3, title: "Remote tail" };

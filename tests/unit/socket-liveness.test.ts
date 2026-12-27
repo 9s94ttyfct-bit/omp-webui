@@ -203,6 +203,79 @@ test("a short background return flushes held tokens and refreshes a healthy sock
 	expect(resume.mock.calls).toEqual([[listed]]);
 });
 
+function macWindow() {
+	const page = browserPage();
+	Object.assign(page.win, { webkit: { messageHandlers: { ompwView: { postMessage: vi.fn() } } } });
+	const sync = (detail: string) => page.win.dispatchEvent(new CustomEvent("ompw-remote-sync", { detail }));
+	return { ...page, sync };
+}
+
+test("Mac focus, restore and route changes share one foreground read without interrupting an active connection", () => {
+	const page = macWindow();
+	const { s, ws, status } = connected();
+	const resumed = vi.fn();
+	s.onResume(resumed);
+	page.sync("unknown");
+	expect(ws.pings()).toHaveLength(0);
+	// An older Mac app sends only the web focus event.
+	page.win.dispatchEvent(new Event("focus"));
+	page.sync("focus");
+	page.sync("recover");
+	page.sync("manual");
+	expect(ws.pings()).toHaveLength(1);
+	ws.reply(lastReq(ws), listed);
+	page.sync("recover");
+	page.win.dispatchEvent(new Event("online"));
+	expect(ws.pings()).toHaveLength(1);
+	vi.advanceTimersByTime(1500);
+	page.sync("manual");
+	expect(ws.pings()).toHaveLength(2);
+	ws.reply(lastReq(ws), []);
+	page.visibility("hidden");
+	page.sync("recover");
+	expect(ws.pings()).toHaveLength(2);
+	page.visibility("visible");
+	ws.reply(lastReq(ws), listed);
+	expect(resumed.mock.calls).toEqual([[listed], [[]], [listed]]);
+	expect(status).toEqual([true]);
+	expect(ws.closed).toBe(false);
+});
+
+test("a restored Mac route skips backoff once, but neither drops a handshake nor retries a refused login", () => {
+	const page = macWindow();
+	const { ws } = connected();
+	ws.onclose?.({ code: 1006 });
+	page.sync("recover");
+	page.sync("manual");
+	page.win.dispatchEvent(new Event("online"));
+	vi.advanceTimersByTime(500);
+	expect(FakeWS.instances).toHaveLength(2);
+	const next = FakeWS.instances[1];
+	expect(next.closed).toBe(false);
+	next.open();
+	page.win.dispatchEvent(new Event("ompw-unauthorized"));
+	page.sync("recover");
+	page.sync("manual");
+	vi.advanceTimersByTime(60_000);
+	expect(next.closed).toBe(true);
+	expect(FakeWS.instances).toHaveLength(2);
+	expect(location.reload).not.toHaveBeenCalled();
+});
+
+test("a Sync now event cannot bypass Access sign-in or wake an ordinary browser tab", () => {
+	const tab = browserPage();
+	const normal = connected();
+	tab.win.dispatchEvent(new CustomEvent("ompw-remote-sync", { detail: "manual" }));
+	expect(normal.ws.pings()).toHaveLength(0);
+	const page = macWindow();
+	const { ws } = connected();
+	ws.onclose?.({ code: 4401 });
+	page.sync("manual");
+	page.sync("recover");
+	expect(location.reload).toHaveBeenCalledTimes(1);
+	expect(FakeWS.instances).toHaveLength(2);
+});
+
 test("persisted pageshow and focus recover even if the page forgot to send visibilitychange", () => {
 	const page = browserPage("hidden");
 	const { s, ws, status } = connected();

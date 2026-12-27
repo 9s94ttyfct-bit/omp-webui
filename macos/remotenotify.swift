@@ -185,6 +185,11 @@ final class RemoteNotifier {
 	/// the pause a stream that was refused keeps.
 	func reconnect(_ id: UUID) { streams[id]?.reconnect() }
 
+	/// Keep each stream's epoch and last sequence, but skip the backoff or stalled response on the old route.
+	func recover() {
+		for stream in streams.values { stream.reconnect() }
+	}
+
 	func stopAll() {
 		for stream in streams.values { stream.close() }
 		streams = [:]

@@ -369,13 +369,49 @@ func isRemoteBlocked(_ url: URL) -> Bool {
 
 // MARK: - What the window says of itself
 
+/// A window only asks its own page to recheck its connection. It never supplies credentials or a destination.
+enum RemoteSync: String { case focus, recover, manual }
+
+/// The page can report one of these states, never its own title-bar text or sign-in host.
+enum RemoteLink: String {
+	case connecting, connected, syncing, reconnecting, offline, delayed, locked
+
+	init?(message: Any) {
+		guard let body = message as? [String: Any], body["type"] as? String == "connection",
+			let state = body["state"] as? String else { return nil }
+		self.init(rawValue: state)
+	}
+}
+
 /// Where the window stands, for the bar under the title.
 enum RemoteStatus: Equatable {
 	case connecting
 	/// The host that has the page now.
 	case signingIn(host: String)
-	case connected
+	/// An older page may never report its socket's state.
+	case loaded
+	case link(RemoteLink)
 	case failed(RemoteProblem)
+
+	var canSync: Bool {
+		guard case .link(let link) = self else { return false }
+		return link != .locked && link != .connecting
+	}
+}
+
+/// Only retry a GET of the app's own front page. Rebuild the address without query parameters from
+/// redirects, tokens or identity providers. The client-side conversation route never goes on the wire.
+func remoteResumeURL(_ url: URL?, site: RemoteSite, popOut: Bool) -> URL? {
+	guard let url, remoteIsOwn(url, site: site), url.user == nil, url.password == nil,
+		url.path == "/" || url.path.isEmpty, var target = URLComponents(url: site.url, resolvingAgainstBaseURL: false)
+	else { return nil }
+	if popOut { target.query = "popout" }
+	if let route = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment,
+		route.hasPrefix("/s/") || route.hasPrefix("/live/") || route == "/terminal" || route.hasPrefix("/agents/")
+	{
+		target.percentEncodedFragment = route
+	}
+	return target.url
 }
 
 /// Why the Mac's page is not there.
@@ -392,9 +428,20 @@ enum RemoteProblem: Equatable {
 	/// A page of another site that nothing led to (`remotePhase` is nil): not kept on screen.
 	case unexpected(host: String)
 	case other(String)
+	case unavailable
+
+	/// Never retry authentication, a certificate error, an unexpected origin or an arbitrary HTTP error.
+	func retryDelay(after failures: Int) -> TimeInterval? {
+		switch self {
+		case .offline, .hostNotFound, .timedOut, .unavailable, .http(408), .http(502...504), .http(520...524), .http(530):
+			return min(2 * pow(2, Double(failures)), 60)
+		default: return nil
+		}
+	}
 }
 
 func remoteProblem(urlErrorCode code: Int, description: String) -> RemoteProblem {
+	if code == NSURLErrorCannotConnectToHost { return .unavailable }
 	switch probeFailure(urlErrorCode: code) {
 	case .offline: return .offline
 	case .hostNotFound: return .hostNotFound
@@ -480,7 +527,7 @@ private func escaped(_ text: String) -> String {
 let remoteRetryScheme = "ompw-retry"
 
 /// The window's own page for a Mac that did not answer (a blank web view would say nothing). Every value is escaped.
-func remoteErrorPage(name: String, host: String, problem: RemoteProblem, language: ShellLanguage) -> String {
+func remoteErrorPage(name: String, host: String, problem: RemoteProblem, language: ShellLanguage, retrying: Bool = false) -> String {
 	let w = RemoteWords(language)
 	return """
 		<!doctype html><html lang="\(language == .zh ? "zh-CN" : "en")"><head><meta charset="utf-8">
@@ -493,6 +540,7 @@ func remoteErrorPage(name: String, host: String, problem: RemoteProblem, languag
 		</style></head><body><main>
 		<h1>\(escaped(w.problemTitle(problem, host: host)))</h1>
 		<p>\(escaped(w.problemDetail(problem, name: name, host: host)))</p>
+		\(retrying ? "<p>\(escaped(w.retrying))</p>" : "")
 		<p><a href="\(remoteRetryScheme):">\(escaped(w.tryAgain))</a></p>
 		<p class="name">\(escaped(w.remoteTag)) · \(escaped(name)) · \(escaped(host))</p>
 		</main></body></html>
@@ -687,12 +735,21 @@ struct RemoteWords {
 	var remoteTag: String { pick("REMOTE", "远程") }
 	func windowLabel(_ name: String) -> String { pick("\(name) (remote)", "\(name)（远程）") }
 	var disconnect: String { pick("Disconnect", "断开") }
+	var syncNow: String { pick("Sync now", "立即同步") }
+	var retrying: String { pick("This window will try again automatically.", "此窗口会自动重试。") }
 	func status(_ status: RemoteStatus, hostLimit: Int = 40) -> String {
 		switch status {
 		case .connecting: return pick("Connecting…", "正在连接…")
 		case .signingIn(let host):
 			return pick("Signing in at \(displayHost(host, limit: hostLimit))", "正在 \(displayHost(host, limit: hostLimit)) 登录")
-		case .connected: return pick("Connected", "已连接")
+		case .loaded: return pick("Page loaded", "页面已加载")
+		case .link(.connecting): return pick("Connecting…", "正在连接…")
+		case .link(.connected): return pick("Connected", "已连接")
+		case .link(.syncing): return pick("Syncing…", "正在同步…")
+		case .link(.reconnecting): return pick("Reconnecting…", "正在重连…")
+		case .link(.offline): return pick("Offline", "已离线")
+		case .link(.delayed): return pick("Not up to date", "尚未同步")
+		case .link(.locked): return pick("Sign-in required", "需要登录")
 		case .failed(.refused): return pick("Sign-in refused", "登录被拒绝")
 		case .failed(.teamMismatch): return pick("Different sign-in team", "登录团队不同")
 		case .failed(.unexpected): return pick("Stopped an unexpected page", "已拦下一个意外的页面")
@@ -719,6 +776,7 @@ struct RemoteWords {
 		case .offline: return pick("This Mac has no internet connection.", "这台 Mac 没有联网。")
 		case .hostNotFound: return pick("\(host) is not a known address.", "\(host) 不是一个已知的地址。")
 		case .timedOut: return pick("\(name) did not answer in time. It may be asleep.", "\(name) 没有及时响应，它可能在休眠。")
+		case .unavailable: return pick("\(name) is not accepting connections.", "\(name) 暂时无法接受连接。")
 		case .secure: return pick("A secure connection to \(host) could not be made.", "无法与 \(host) 建立安全连接。")
 		case .refused(let status):
 			return pick(

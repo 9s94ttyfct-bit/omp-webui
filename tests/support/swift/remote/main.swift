@@ -878,7 +878,9 @@ func pure(directory: URL) -> [String: Any] {
 		remoteWindowTitle(name: "Mac A", pageTitle: "Mac A (remote)", language: .en),
 	]
 	let statuses: [(String, RemoteStatus)] = [
-		("connecting", .connecting), ("signingIn", .signingIn(host: "myteam.cloudflareaccess.com")), ("connected", .connected),
+		("connecting", .connecting), ("signingIn", .signingIn(host: "myteam.cloudflareaccess.com")), ("loaded", .loaded),
+		("connected", .link(.connected)), ("syncing", .link(.syncing)), ("reconnecting", .link(.reconnecting)),
+		("lost", .link(.offline)), ("locked", .link(.locked)), ("delayed", .link(.delayed)),
 		("refused", .failed(.refused(status: 403))), ("offline", .failed(.offline)),
 		("mismatch", .failed(.teamMismatch(host: "x.cloudflareaccess.com", pinned: "myteam"))),
 		("unexpected", .failed(.unexpected(host: "evil.example"))),
@@ -888,6 +890,34 @@ func pure(directory: URL) -> [String: Any] {
 		strips[name] = [ShellLanguage.en, .zh].map { remoteStripText(name: "Mac A", host: "omp.example.com", status: status, language: $0) }
 	}
 	report["strips"] = strips
+	report["syncActions"] = statuses.filter { $0.1.canSync }.map { $0.0 }
+	let links: [[String: Any]] = [
+		["type": "connection", "state": "connected"], ["type": "connection", "state": "reconnecting"],
+		["type": "connection", "state": "signingIn"], ["type": "viewing", "state": "offline"],
+		["type": "connection", "state": 1], ["type": "connection", "state": "Connected · Another Mac"],
+	]
+	report["links"] = links.compactMap { RemoteLink(message: $0)?.rawValue }
+	let routes = [
+		"https://omp.example.com/?code=private#/s/%2Ffolder%2Fa%20b/agent/child", "https://omp.example.com/#/live/123",
+		"https://omp.example.com/#/terminal", "https://omp.example.com/?token=private#not-a-route",
+		"https://omp.example.com/cdn-cgi/access/login", "https://other.example.com/#/s/a", "https://user@omp.example.com/",
+		"http://omp.example.com/", "https://omp.example.com:8443/",
+	]
+	report["retryAddresses"] = routes.enumerated().map { index, text in
+		remoteResumeURL(URL(string: text), site: site, popOut: index == 0)?.absoluteString ?? "refused"
+	}
+	let outages: [RemoteProblem] = [
+		.offline, .timedOut, .hostNotFound, remoteProblem(urlErrorCode: NSURLErrorCannotConnectToHost, description: ""),
+		.http(status: 503), .http(status: 522), .http(status: 530),
+	]
+	report["retryOutages"] = outages.map { $0.retryDelay(after: 0) ?? -1 }
+	report["retryTimes"] = [0, 1, 2, 6, 100].map { RemoteProblem.timedOut.retryDelay(after: $0) ?? -1 }
+	let refused: [RemoteProblem] = [
+		.secure, .refused(status: 401), .refused(status: 403), .teamMismatch(host: "example.org", pinned: nil),
+		.unexpected(host: "other.example.com"), .http(status: 404), .http(status: 429), .http(status: 525), .http(status: 526),
+		.other("not a route failure"),
+	]
+	report["unsafeRetries"] = refused.compactMap { $0.retryDelay(after: 0) }
 	func problemName(_ problem: RemoteProblem?) -> String {
 		guard let problem else { return "nil" }
 		switch problem {
@@ -900,6 +930,7 @@ func pure(directory: URL) -> [String: Any] {
 		case .teamMismatch(let host, let pinned): return "teamMismatch:\(host):\(pinned ?? "nil")"
 		case .unexpected(let host): return "unexpected:\(host)"
 		case .other(let text): return "other:\(text)"
+		case .unavailable: return "unavailable"
 		}
 	}
 	report["problems"] = [
@@ -995,7 +1026,9 @@ func pure(directory: URL) -> [String: Any] {
 	words["windowLabel"] = both { $0.windowLabel("Mac A") }
 	words["disconnect"] = both { $0.disconnect }
 	for (name, status) in statuses { words["status:\(name)"] = both { $0.status(status) } }
-	words["accessibility"] = both { $0.accessibility(name: "Mac A", host: "omp.example.com", status: .connected) }
+	words["accessibility"] = both { $0.accessibility(name: "Mac A", host: "omp.example.com", status: .link(.connected)) }
+	words["syncNow"] = both { $0.syncNow }
+	words["retrying"] = both { $0.retrying }
 	words["tryAgain"] = both { $0.tryAgain }
 	let allFailures: [RemoteProblem] = [
 		.offline, .hostNotFound, .timedOut, .secure, .refused(status: 403), .http(status: 502),
@@ -1584,6 +1617,10 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 	) { result in notifyAnswer = (try? result.get()) as? String ?? "no answer" }
 	runLoop(until: { notifyAnswer != nil }, seconds: 10)
 	out["remoteNotifyRefused"] = notifyAnswer ?? "timed out"
+	window.web.evaluateJavaScript(
+		"window.webkit.messageHandlers.ompwView.postMessage({type:'connection',state:'connected'})", completionHandler: nil)
+	spin(0.1)
+	out["falseConnectionRefused"] = failed()
 	out["remoteNotifyParse"] = [
 		parseRemoteNotifyRequest(["type": "status"]) == .status,
 		parseRemoteNotifyRequest(["type": "set", "on": true]) == .set(true),
@@ -1615,6 +1652,25 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 		}
 	}
 	out["stripWidths"] = strips
+	// At minimum width both actions leave room for an ordinary name, host and the complete status.
+	var clipped: [String] = []
+	for lang in [ShellLanguage.en, .zh] {
+		for link in [RemoteLink.connected, .syncing, .delayed, .offline, .reconnecting] {
+			let strip = RemoteStrip(hue: 205)
+			strip.frame = NSRect(x: 0, y: 0, width: RemoteWindow.minWidth, height: RemoteStrip.height)
+			strip.set(
+				parts: remoteStripParts(name: "Studio", host: "studio.example.com", status: .link(link), language: lang),
+				disconnect: lang == .zh ? "断开" : "Disconnect", accessibility: "", syncNow: lang == .zh ? "立即同步" : "Sync now")
+			let buttons = strip.subviews.compactMap { $0 as? NSButton }.filter { !$0.isHidden }
+			let edge = buttons.map { $0.frame.minX }.min() ?? 0
+			for case let label as NSTextField in strip.subviews {
+				if label.isHidden || label.frame.maxX > edge || label.frame.width < label.cell!.cellSize.width {
+					clipped.append(label.stringValue)
+				}
+			}
+		}
+	}
+	out["clipped"] = clipped
 	out["minWidth"] = RemoteWindow.minWidth
 	out["windowMinSize"] = [window.window.minSize.width, window.window.minSize.height]
 
@@ -1632,6 +1688,27 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 		runLoop(until: { popWeb.url != nil && !popWeb.isLoading }, seconds: 10)
 		spin(0.3)
 		out["popOutTried"] = runVectors(on: popWeb, ports: portsB)
+		// Two real WebKit pages of this Mac's own origin, ordered in nowhere. Observe the native
+		// button and system signals via the page's title. A reload would erase the event history.
+		let page = """
+			<!doctype html><title>events</title><script>
+			const link = state => window.webkit.messageHandlers.ompwView.postMessage({type:"connection", state});
+			window.addEventListener("ompw-remote-sync", e => { document.title += ":" + e.detail; link("syncing"); });
+			link("connected");
+			</script>
+			"""
+		for web in [window.web, popWeb] { web.loadHTMLString(page, baseURL: session.site.url) }
+		runLoop(until: { session.windows.allSatisfy { $0.status == .link(.connected) } }, seconds: 5)
+		out["readyForSync"] = session.windows.filter { $0.status.canSync }.count
+		let sync = content?.strip.subviews.compactMap { $0 as? NSButton }.first { !$0.isHidden && $0.title == "Sync now" }
+		sync?.performClick(nil)
+		runLoop(until: { window.status == .link(.syncing) }, seconds: 2)
+		out["manualState"] = content?.strip.shown.status ?? ""
+		out["manualIsolated"] = [window.web.title ?? "", popWeb.title ?? ""]
+		pop?.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+		for _ in 1...3 { NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil) }
+		runLoop(until: { session.windows.allSatisfy { $0.web.title?.hasSuffix(":recover") == true } }, seconds: 3)
+		out["afterWake"] = [window.web.title ?? "", popWeb.title ?? ""]
 	}
 	window.close()
 	spin(0.2)
@@ -1721,12 +1798,34 @@ func notifyRun() -> [String: Any] {
 		"otherName": picked([cookie("ompw_token", domain: host)]),
 		"none": picked([]),
 	]
+	// Without a cookie the stream waits in backoff. A restored path reads the sign-in again,
+	// without opening a stream to any Mac the person has not selected.
+	var resumeReads: [String] = []
+	if #available(macOS 14.0, *) {
+		let suite = "ompw-notify-test-\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suite)!
+		defer { defaults.removePersistentDomain(forName: suite) }
+		let choices = DefaultsRemoteNotifyChoices(defaults: defaults)
+		let macs = ["A", "B"].map {
+			RemoteMac(id: UUID(), name: $0, host: "\($0.lowercased()).invalid", team: nil, storeId: UUID(), added: now, lastConnected: nil)
+		}
+		choices.set(macs[1].id, on: true)
+		let notifier = RemoteNotifier(
+			choices: choices, macs: { macs }, language: { .en },
+			cookies: { mac, done in resumeReads.append(mac.name); done([]) }, hear: { _, _ in })
+		notifier.sync()
+		notifier.recover()
+		choices.set(macs[1].id, on: false)
+		notifier.sync()
+		notifier.recover()
+	}
 	let delays = [1, 2, 3, 8, 9, 20].map { remoteNotifyRetryDelay($0) }
 	let request = eventsRequest(
 		origin: URL(string: "https://\(host)")!, path: remoteNotifyPath, headers: ["Cookie": "CF_Authorization=x; ompw_token=y"],
 		language: .en, epoch: "e1", since: 7)
 	return [
 		"signIn": signIn,
+		"resumeReads": resumeReads,
 		"handed": handed,
 		"delays": delays,
 		"signInDelays": [1, 2, 3, 6, 7, 20].map { signInRetryDelay($0) },

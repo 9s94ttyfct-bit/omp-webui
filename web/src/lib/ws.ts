@@ -3,7 +3,9 @@ import { type ClientMessage, type LiveListing, MAX_WS_MESSAGE_BYTES, type Server
 import { ReplyAssembler } from "@shared/reply-parts.ts";
 import { t } from "../i18n/index.ts";
 import { FrameBatcher } from "./frame-batch.ts";
+import { remoteState } from "./remote-sync.ts";
 import { homeScreenApp } from "./save.ts";
+import { inRemoteShell } from "./shell-notify.ts";
 import { noteMessageSent } from "./usage-days.ts";
 
 type Listener = (msg: ServerMessage) => void;
@@ -149,11 +151,30 @@ export class Socket {
 			window.addEventListener("pageshow", (e) => {
 				if (e.persisted) wake();
 			});
-			window.addEventListener("online", wake);
-			window.addEventListener("focus", () => {
-				// iOS can send only focus on a short return. Ordinary desktop focus isn't a wake on its own.
-				if (this.away || Date.now() - this.looked > GAP_MS || homeScreenApp()) wake();
+			const remote = inRemoteShell();
+			window.addEventListener("online", () => {
+				if (this.visible()) this.look(true, remote);
 			});
+			window.addEventListener("focus", () => {
+				// A remote window in an older Mac app may get focus without ever becoming hidden.
+				if (remote || this.away || Date.now() - this.looked > GAP_MS || homeScreenApp()) wake();
+			});
+			if (remote) {
+				// A refused window is locked until sign-in. A route change must not redial with the old login.
+				window.addEventListener("ompw-unauthorized", () => {
+					if (this.ws) this.giveUp(this.ws);
+					this.schedule();
+				});
+				window.addEventListener("ompw-remote-sync", (event) => {
+					const reason = (event as CustomEvent).detail;
+					if (reason === "focus") wake();
+					else if (reason === "recover" || reason === "manual") {
+						// A deliberate click after a completed refresh is a new request; one in flight is shared.
+						if (reason === "manual") this.resumed = -Infinity;
+						this.look(true, true);
+					}
+				});
+			}
 		}
 		this.open();
 	}
@@ -273,7 +294,7 @@ export class Socket {
 		this.parts.clear();
 	}
 
-	private look(wake = false): void {
+	private look(wake = false, expedite = false): void {
 		const now = Date.now();
 		const gap = now - this.looked > GAP_MS;
 		this.looked = now;
@@ -288,7 +309,9 @@ export class Socket {
 		const overdue = now >= this.due;
 		if (!ws || !this.connected) {
 			if (foreground) this.resumed = now;
-			if (overdue) {
+			// A new route or Sync now can skip a retry delay. Never replace a handshake in progress
+			// or dial again after the server sent us to sign-in (no retry scheduled).
+			if (overdue || (expedite && foreground && !ws && this.due !== Infinity)) {
 				if (ws) this.giveUp(ws);
 				else this.open();
 			}
@@ -330,6 +353,7 @@ export class Socket {
 		const req = `r${++this.seq}`;
 		const probe = { req, foreground };
 		this.probe = probe;
+		if (foreground) remoteState("socket", "syncing");
 		const done = () => {
 			if (this.probe !== probe) return;
 			this.probe = null;
@@ -338,12 +362,17 @@ export class Socket {
 		this.pending.set(req, {
 			resolve: (listed) => {
 				done();
-				if (probe.foreground && !this.away && this.visible()) {
+				if (!probe.foreground) return;
+				if (!this.away && this.visible()) {
 					this.resumed = Date.now();
 					for (const fn of this.resumeListeners) fn(listed as LiveListing[]);
 				}
+				remoteState("socket", "connected");
 			},
-			reject: done,
+			reject: () => {
+				done();
+				if (foreground && this.connected) remoteState("socket", "delayed");
+			},
 			progress: () => {
 				if (!probe.foreground) this.schedule(PONG_MS);
 			},

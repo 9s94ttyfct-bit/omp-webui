@@ -26,8 +26,10 @@ import type { UsageRange } from "@shared/usage-range.ts";
 import type { ModelInfo } from "../store/live.ts";
 import { type Answer, answerOf } from "./answer.ts";
 import { isBlobHash } from "./blob.ts";
+import { HistoryCache } from "./history-cache.ts";
 import { httpText } from "./http-text.ts";
 import { saveBlob } from "./save.ts";
+import { inRemoteShell } from "./shell-notify.ts";
 
 export class ApiError extends Error {
 	constructor(
@@ -56,7 +58,7 @@ export function interrupted(e: unknown): boolean {
 	return (
 		e instanceof TypeError ||
 		(e instanceof DOMException && e.name === "TimeoutError") ||
-		(e instanceof ApiError && [502, 503, 504].includes(e.status))
+		(e instanceof ApiError && [408, 502, 503, 504, 520, 521, 522, 523, 524, 530].includes(e.status))
 	);
 }
 
@@ -122,9 +124,18 @@ export type HistoryRequest =
  * an end that did not change comes back as a 304 without a body: the very same answer is returned, so nothing downloads,
  * parses or renders again.
  */
-const tails = new Map<string, { etag: string; answer: Answer }>();
-/** An end is a window, not a conversation: a few are kept, for the conversation the reader goes back to. */
-const KEPT_TAILS = 4;
+interface Tail {
+	etag: string;
+	answer: Answer;
+}
+const tails = new HistoryCache<Tail>();
+
+function keepTail(key: string, tail: Tail): void {
+	let entries = 0;
+	for (const member of tail.answer.members) entries += member.entries.length;
+	for (const group of tail.answer.view.versions) entries += group.entries.length;
+	tails.keep(key, tail, entries, inRemoteShell() ? undefined : 4);
+}
 
 /**
  * The end of a conversation that was asked for before the page that shows it was ready to ask: by the document, for a page
@@ -138,7 +149,7 @@ interface Early {
 	res: Promise<Response | null>;
 	at: number;
 	/** The end the browser held when it asked: a 304 is the answer to that one. */
-	known: { etag: string; answer: Answer } | undefined;
+	known: Tail | undefined;
 }
 declare global {
 	/** Set by the document's own script (`web/index.html`): what it asked for, without `known`. */
@@ -150,7 +161,7 @@ let early: Early | undefined;
 
 /** Discard validators with their bodies: a removed file or a lost login must not reuse a previous answer. */
 export function forgetHistory(file?: string): void {
-	for (const [k, { answer }] of tails) if (!file || answer.file === file) tails.delete(k);
+	tails.forget(({ answer }) => !file || answer.file === file);
 	if (!file || early?.url === `/api/family?${historyQuery(file, { kind: "tail" })}`) early = undefined;
 }
 
@@ -229,11 +240,8 @@ async function loadHistory(
 	}
 	res ??= await fetch(url, { signal, headers: known ? { "if-none-match": known.etag } : {} });
 	if (res.status === 304 && known && key) {
-		// In use: the next end pushes out an older one, not this one.
-		if (remember) {
-			tails.delete(key);
-			tails.set(key, known);
-		}
+		signal?.throwIfAborted();
+		if (remember) keepTail(key, known);
 		return known.answer;
 	}
 	if (!res.ok) return fail(res);
@@ -242,11 +250,8 @@ async function loadHistory(
 	const etag = res.headers.get("etag");
 	if (key) {
 		if (remember) {
-			tails.delete(key);
-			if (etag) {
-				tails.set(key, { etag, answer });
-				for (const old of [...tails.keys()].slice(0, -KEPT_TAILS)) tails.delete(old);
-			}
+			if (etag) keepTail(key, { etag, answer });
+			else tails.remove(key);
 		}
 		cacheHint?.onNetworkAnswer?.(etag, answer);
 	}
