@@ -408,14 +408,26 @@ export function signBundle(path: string, options: SignOptions = {}): { identity:
 			target,
 		]);
 	// The keychain gets a random password of its own (the first version of this script used a fixed one) and locks itself.
+	// On GitHub's disposable Macs, --keychain restricts the search but does not add a temporary keychain to it.
+	// Only change that runner's list, and restore it before another fixture signs with its own identity.
+	const search = ["security", "list-keychains", "-d", "user"];
+	const previous =
+		process.env.RUNNER_ENVIRONMENT === "github-hosted"
+			? must(search)
+					.split("\n")
+					.filter((line) => line.trim())
+					.map((line) => JSON.parse(line) as string)
+			: null;
 	secureKeychain(keychain);
 	unlock(keychain);
 	try {
+		if (previous) must([...search, "-s", keychain, ...previous]);
 		for (const code of nested) signWith(code.path, code.identifier);
 		signWith(path, identifier);
 	} finally {
 		// Locked again right away, also when the signing failed: an open keychain is a key anyone can use.
 		lock(keychain);
+		if (previous) must([...search, "-s", ...previous]);
 	}
 	return { identity: sha1 };
 }

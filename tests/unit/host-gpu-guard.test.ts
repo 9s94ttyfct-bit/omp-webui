@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MIN_BACKGROUND_MS, MIN_LIVE_MS, paceFrom } from "../../server/host.ts";
+import { openGpuProbe } from "../../server/host-gpu.ts";
 import { GPU_MARKER, guardedGpu } from "../../server/host-gpu-guard.ts";
 import { systemReader } from "../../server/host-read.ts";
 import { capabilities } from "../../server/platform/capabilities.ts";
@@ -394,15 +395,20 @@ describe("the crash marker", () => {
 describe("the real thread (macOS)", () => {
 	test("answers with this Mac's accelerators from a thread of its own, and is stopped by close()", async () => {
 		if (!capabilities.gpuLoad) return;
-		const g = guardedGpu();
+		const d = dir();
+		const reportsGpu = (openGpuProbe()?.read().length ?? 0) > 0;
+		const g = guardedGpu({ markerDir: d });
 		try {
-			const readings = await g.read();
-			// A Mac with no accelerator (a virtual machine) has no GPU, which is no failure.
-			for (const r of readings ?? []) {
-				expect(r.util).toBeGreaterThanOrEqual(0);
-				expect(r.util).toBeLessThanOrEqual(100);
+			for (let i = 0; i < 2; i++) {
+				const readings = await g.read();
+				expect(readings !== null).toBe(reportsGpu);
+				for (const r of readings ?? []) {
+					expect(r.util).toBeGreaterThanOrEqual(0);
+					expect(r.util).toBeLessThanOrEqual(100);
+				}
 			}
-			expect(await g.read()).toEqual(expect.anything());
+			// Even a VM with no accelerators must get a reply, not a timeout or crash.
+			expect(marker(d)).toBe("ok");
 		} finally {
 			g.close();
 		}

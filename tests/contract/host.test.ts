@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openGpuProbe } from "../../server/host-gpu.ts";
 import { GPU_MARKER } from "../../server/host-gpu-guard.ts";
 import { platform } from "../../server/platform/index.ts";
 import type { HostHistory, HostPoint, HostProc, HostSeries } from "../../shared/host.ts";
@@ -191,8 +192,10 @@ describe("GET /api/host at this computer", () => {
 		if (platform.capabilities.gpuLoad) {
 			expect(h.info.pressure).toBe(true);
 			expect(h.fine.pressure.every((p) => p !== null)).toBe(true);
-			expect(h.info.gpu).not.toBeNull();
-			expect(h.fine.gpu.every((g) => g !== null)).toBe(true);
+			// IOKit is available on a hosted Mac too, but a VM may expose no accelerator statistics.
+			const reportsGpu = (openGpuProbe()?.read().length ?? 0) > 0;
+			expect(h.info.gpu !== null).toBe(reportsGpu);
+			for (const load of h.fine.gpu) expect(load !== null).toBe(reportsGpu);
 		} else expect(h.info.gpu).toBeNull();
 	});
 

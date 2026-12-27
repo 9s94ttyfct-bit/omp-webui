@@ -184,20 +184,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  macos:
-    name: macOS arm64
+  macos-tests:
+    name: macOS tests
     if: github.event_name == 'workflow_dispatch'
-    # GitHub's Apple silicon pool can expire in the queue. Xcode and Bun target arm64 explicitly.
     runs-on: macos-26-intel
     timeout-minutes: 40
-    env:
-      OMPW_TEST_WORKERS: 2
     steps:
       - *checkout
       - *bun
       - run: bun install --frozen-lockfile
       - *omp
       - run: bun run test:mac
+        env:
+          # Signing fixtures temporarily change the runner account's shared keychain search list.
+          OMPW_TEST_WORKERS: 1
+
+  macos:
+    name: macOS arm64
+    if: github.event_name == 'workflow_dispatch'
+    # GitHub's Apple silicon pool can expire in the queue. Xcode and Bun target arm64 explicitly.
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *bun
+      - run: bun install --frozen-lockfile
       - run: bun run app
       - name: Verify Apple silicon binaries and bundle
         run: |
@@ -221,7 +232,7 @@ jobs:
 
   sign:
     name: Sign and verify macOS installer
-    needs: [check, macos, windows-launcher, linux-package]
+    needs: [check, macos-tests, macos, windows-launcher, linux-package]
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.release != '' &&
       github.repository == '9s94ttyfct-bit/omp-webui' && github.ref == 'refs/heads/main'

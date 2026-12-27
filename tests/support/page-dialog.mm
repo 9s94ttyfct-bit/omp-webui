@@ -26,7 +26,7 @@ static NSWindow* host() {
   return window;
 }
 
-static void waitFor(BOOL (^ready)()) {
+static void waitFor(bool (^ready)()) {
   NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:3];
   while (!ready() && deadline.timeIntervalSinceNow > 0)
     [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];

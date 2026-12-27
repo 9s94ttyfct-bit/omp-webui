@@ -588,7 +588,8 @@ test("at most three processes answer at once, for all conversations: the fourth 
 		const asked = requestsTo(SIDE).length;
 		const records = [];
 		for (const [i, chat] of chats.entries()) records.push(await chat.ask(`question ${i}`));
-		await pollUntil(() => requestsTo(SIDE).length === asked + 3, "three questions to reach their model");
+		// Three cold omp processes start together. Bound startup separately from the concurrency assertion below.
+		await pollUntil(() => requestsTo(SIDE).length >= asked + 3, "three questions to reach their model", 60_000);
 		expect(runs()).toHaveLength(3);
 		// An absence (the fourth does not start) has nothing to wait for but time.
 		await Bun.sleep(500);
