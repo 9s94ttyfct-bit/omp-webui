@@ -74,7 +74,6 @@ case "${1:-}" in
       -f 'labels[]=self-hosted' -f 'labels[]=Linux' -f 'labels[]=ARM64' -f "labels[]=$label" --jq .encoded_jit_config |
       docker run --rm -i --init --name "$label" --network "$label" \
         --cpus=4 --memory=8g --memory-swap=8g --shm-size=1g --pids-limit=4096 \
-        --tmpfs /home/runner/test-tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
         --security-opt=no-new-privileges --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \
         --cap-add=SETPCAP --cap-add=NET_ADMIN --cap-add=KILL "$label"
     ;;

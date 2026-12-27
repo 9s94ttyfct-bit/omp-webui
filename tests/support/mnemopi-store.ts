@@ -41,7 +41,7 @@ export interface MemoryFixture {
 
 /** A store in a temp folder of its own. */
 export function memoryFixture(sharedBank = "default"): MemoryFixture {
-	const root = tempDir("ompw-mem-", process.env.OMPW_SQLITE_TMPDIR);
+	const root = tempDir("ompw-mem-");
 	const agentDir = join(root, "agent");
 	const dataDir = join(root, "data");
 	mkdirSync(dataDir, { recursive: true });

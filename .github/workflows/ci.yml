@@ -74,9 +74,6 @@ jobs:
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bun run parity
       - name: Linux unit tests and core contracts
-        env:
-          # The Docker overlay is slow for SQLite fsyncs. Host monitoring still needs TMPDIR on a real disk.
-          OMPW_SQLITE_TMPDIR: ${{ runner.environment == 'self-hosted' && '/home/runner/test-tmp' || runner.temp }}
         run: |
           list=$(bun scripts/test-shard.ts tests/unit)
           test -n "$list"

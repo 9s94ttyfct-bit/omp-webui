@@ -41,12 +41,6 @@ import { expectMode } from "../support/modes.ts";
  */
 
 const NOW = "2026-10-23T12:00:00.000Z";
-/** Let the process's pipes and sockets have a turn (a loop of changes settles in microtasks alone, which never gives them one). */
-const yieldToIo = (): Promise<void> => {
-	const { promise, resolve } = Promise.withResolvers<void>();
-	setImmediate(resolve);
-	return promise;
-};
 const ALL = (over: Partial<MemoryQuery> = {}): MemoryQuery => ({
 	q: "",
 	scope: "all",
@@ -991,25 +985,24 @@ describe("omp writing to the same database", () => {
 		const fx = seeded();
 		const file = bankOf(fx.layout, "app-abc123");
 		const script = join(import.meta.dir, "..", "support", "omp-writer.ts");
-		const omp = Bun.spawn(["bun", script, file.path, "app-abc123", "250", "2"], { stdout: "pipe", stderr: "inherit" });
+		// Bound both writers. Running until the other process exits can starve its lock and fill the disk with backups.
+		const turns = 250;
+		const omp = Bun.spawn(["bun", script, file.path, "app-abc123", String(turns), "2"], {
+			stdout: "pipe",
+			stderr: "inherit",
+		});
 		const lines = omp.stdout.getReader();
 		const decoder = new TextDecoder();
-		expect(decoder.decode((await lines.read()).value)).toContain("started");
-		// Every copy the run makes is kept: how many it makes is how many changes fit in omp's run, which a slow machine
-		// makes several hundred (the pruning of the oldest ones has a test of its own).
+		let output = decoder.decode((await lines.read()).value);
+		expect(output).toContain("started");
+		// Keep each copy to check below. Pruning has a test of its own.
 		const writer = new MemoryWriter(fx.dataDir, {
 			backupGapMs: 600_000,
 			busyMs: 8000,
 			keepBackups: Number.POSITIVE_INFINITY,
 		});
 		const mine: string[] = [];
-		// Until omp is done, and at least a dozen changes: the loop gives the process's pipes a turn between changes (every
-		// change settles in microtasks, and a loop of those alone would never let the exit of omp's process be heard).
-		let ompDone = false;
-		void omp.exited.then(() => {
-			ompDone = true;
-		});
-		for (let i = 0; !ompDone || i < 12; i++) {
+		for (let i = 0; i < turns; i++) {
 			const added = await writer.add(file, {
 				content: `mine ${i} flamingo`,
 				importance: 0.5,
@@ -1021,14 +1014,12 @@ describe("omp writing to the same database", () => {
 			if (i % 3 === 0) await writer.update(file, added.id, open.etag, { content: `mine ${i} edited flamingo` });
 			if (i % 4 === 1) await writer.remove(file, added.id, memoryOf(file, added.id, NOW).etag);
 			if (i % 4 === 2) await writer.retire(file, added.id, null);
-			await yieldToIo();
 		}
-		await omp.exited;
-		let rest = "";
-		for (let chunk = await lines.read(); !chunk.done; chunk = await lines.read()) rest += decoder.decode(chunk.value);
-		expect(rest).toContain("done 250");
+		expect(await omp.exited).toBe(0);
+		for (let chunk = await lines.read(); !chunk.done; chunk = await lines.read()) output += decoder.decode(chunk.value);
+		expect(output).toContain(`done ${turns}`);
 		// Every memory omp wrote is there; ours are there but for the ones we deleted.
-		expect(count(file.path, "working_memory", "id LIKE 'omp%'")).toBe(250);
+		expect(count(file.path, "working_memory", "id LIKE 'omp%'")).toBe(turns);
 		const deleted = mine.filter((_, i) => i % 4 === 1);
 		expect(count(file.path, "working_memory", `id IN (${mine.map((m) => `'${m}'`).join(",")})`)).toBe(
 			mine.length - deleted.length,
