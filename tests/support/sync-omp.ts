@@ -188,13 +188,25 @@ let subagents: unknown[] = [];
 let goal: Record<string, unknown> | null = null;
 let streaming = false;
 let settled = true;
-const queue = { steering: [] as string[], followUp: [] as string[] };
+interface Prompt {
+	text: string;
+	images?: unknown[];
+}
+const queue = { steering: [] as Prompt[], followUp: [] as Prompt[] };
+const promptOf = (cmd: Record<string, unknown>): Prompt => ({
+	text: String(cmd.message ?? ""),
+	...(Array.isArray(cmd.images) && cmd.images.length ? { images: cmd.images } : {}),
+});
+const queueState = () => ({
+	steering: queue.steering.map((p) => p.text),
+	followUp: queue.followUp.map((p) => p.text),
+	liveSteered: 0,
+});
 let messageSeq = 0;
 /** The `bash` commands that wait for their time, with how each is answered. */
 const bashes = new Map<NodeJS.Timeout, (data?: unknown) => void>();
 
-const queueUpdate = () =>
-	out({ type: "queue_update", steering: [...queue.steering], followUp: [...queue.followUp], liveSteered: 0 });
+const queueUpdate = () => out({ type: "queue_update", ...queueState() });
 
 const state = () => ({
 	...settings,
@@ -204,7 +216,7 @@ const state = () => ({
 	sessionId,
 	messageCount: entries.filter((e) => e.type === "message").length,
 	queuedMessageCount: queue.steering.length + queue.followUp.length,
-	queuedMessages: { steering: [...queue.steering], followUp: [...queue.followUp], liveSteered: 0 },
+	queuedMessages: queueState(),
 	goal: { enabled: goal !== null, mode: goal ? "goal" : "none", goal },
 	dumpTools: [],
 });
@@ -227,10 +239,10 @@ function emit(frame: Record<string, unknown>): void {
 }
 
 /** A user's message starts a turn: omp announces it and the page shows it, then the test says what the model does. */
-function startTurn(message: string): void {
+function startTurn({ text, images }: Prompt): void {
 	const user = {
 		role: "user",
-		content: [{ type: "text", text: message }],
+		content: [{ type: "text", text }, ...(images ?? [])],
 		attribution: "user",
 		timestamp: Date.now(),
 	};
@@ -376,31 +388,34 @@ function handle(cmd: Record<string, unknown> & { id?: string; type: string }) {
 			if (streaming) {
 				const how = cmd.streamingBehavior;
 				if (how !== "followUp" && how !== "steer") return fail("Agent is already processing a prompt.");
-				(how === "steer" ? queue.steering : queue.followUp).push(message);
-				reply();
-				return queueUpdate();
+				(how === "steer" ? queue.steering : queue.followUp).push(promptOf(cmd));
+				queueUpdate();
+				return reply();
 			}
 			reply({ agentInvoked: true });
-			return startTurn(message);
+			return startTurn(promptOf(cmd));
 		}
 		case "steer":
-			queue.steering.push(String(cmd.message ?? ""));
-			reply();
-			return queueUpdate();
+			queue.steering.push(promptOf(cmd));
+			queueUpdate();
+			return reply();
+		case "promote_queued_message": {
+			const at = queue.followUp.findIndex((p) => p.text === cmd.message);
+			if (at >= 0) queue.steering.push(...queue.followUp.splice(at, 1));
+			queueUpdate();
+			return reply({ promoted: at >= 0 });
+		}
 		case "remove_queued_message": {
 			const list = cmd.queue === "steering" ? queue.steering : queue.followUp;
-			const at = list.indexOf(String(cmd.message));
-			if (at >= 0) list.splice(at, 1);
-			reply({ removed: at >= 0, images: [] });
-			return queueUpdate();
+			const at = list.findIndex((p) => p.text === cmd.message);
+			const [taken] = at >= 0 ? list.splice(at, 1) : [];
+			queueUpdate();
+			return reply({ removed: Boolean(taken), images: taken?.images ?? [] });
 		}
 		case "abort":
 		case "abort_and_restore_queue": {
 			if (deaf) return;
-			const withdrawn =
-				cmd.type === "abort_and_restore_queue"
-					? { steering: queue.steering.map((text) => ({ text })), followUp: queue.followUp.map((text) => ({ text })) }
-					: {};
+			const withdrawn = cmd.type === "abort_and_restore_queue" ? { ...queue } : {};
 			if (cmd.type === "abort_and_restore_queue") {
 				queue.steering = [];
 				queue.followUp = [];

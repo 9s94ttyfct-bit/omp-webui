@@ -24,6 +24,9 @@ export const en = {
 	queueEditSteer: "Editing a steering message",
 	queueEditFollowUp: "Editing a queued follow-up",
 	queueEditLocked: "omp already sent this into the running response, so it can no longer be changed or removed.",
+	queueEditDuplicate:
+		"Another message with the same text is ahead of this one. You can change this one once the earlier message leaves the queue.",
+	queueAttachments: "Queued attachments",
 	// The editor of a queued message (loaded when it opens)
 	queueEditLabel: "Queued message text",
 	queueEditHint: "Enter saves · Shift+Enter new line · Esc cancels",

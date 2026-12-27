@@ -2038,6 +2038,22 @@ async function api(req: Request, url: URL, peer: string | undefined): Promise<Re
 			return modeApi(req, url);
 		case "/api/lives":
 			return json(pool.list());
+		case "/api/queue-image": {
+			if (req.method !== "GET") return fail("GET required", 405);
+			const image = pool.get(q.get("live") ?? "")?.queueImage(q.get("id") ?? "");
+			if (!image || typeof image.data !== "string" || typeof image.mimeType !== "string") return fail("Not found", 404);
+			// Only raster images, never an active document served on the app's origin.
+			if (!/^image\/(?:png|apng|jpeg|jpg|gif|webp|avif|bmp|tiff|heic|heif|jxl)$/i.test(image.mimeType))
+				return fail("Unsupported image type", 415);
+			return new Response(Buffer.from(image.data, "base64"), {
+				headers: {
+					"content-type": image.mimeType,
+					"cache-control": "private, no-store",
+					"x-content-type-options": "nosniff",
+					"content-security-policy": "default-src 'none'; sandbox",
+				},
+			});
+		}
 		case "/api/host":
 			return json(host.history());
 		case "/api/shell/background":

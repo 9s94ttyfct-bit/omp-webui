@@ -101,7 +101,8 @@ jobs:
           export OMPW_E2E_BUN_CACHE="${BUN_INSTALL_CACHE_DIR:?}"
           bunx playwright test auth.spec.ts first-run.spec.ts sessions.spec.ts new-chat-options.spec.ts \
             sidebar-chrome.spec.ts chat-back.spec.ts remote-reconnect.spec.ts offline.spec.ts shell-tab.spec.ts \
-            mac-remote-sync.spec.ts send-lost.spec.ts send-failure.spec.ts send-race.spec.ts dead-connection.spec.ts
+            mac-remote-sync.spec.ts send-lost.spec.ts send-failure.spec.ts send-race.spec.ts dead-connection.spec.ts \
+            queue-attachments.spec.ts queue-edit.spec.ts
       - if: failure() && steps.smoke.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

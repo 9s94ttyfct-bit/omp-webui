@@ -43,6 +43,9 @@ export type StepUnavailable = "trustedExtension" | "notLoaded" | "noContinue";
  */
 export type CompactPhase = "queued" | "running" | "following";
 
+/** Image ids by message position, null for a message without pictures. The image bytes stay on the host. */
+export type QueueImageIds = (string[] | null)[];
+
 /** What every page is told of a queued compact (`LiveInfo.compactQueued`). */
 export interface CompactQueued {
 	/** When it was queued (the server's clock). */
@@ -56,6 +59,7 @@ export interface CompactQueued {
 	instructions?: string;
 	/** The text of the follow-ups held back until the compact is over, in the order they go. */
 	held: string[];
+	heldPictures?: QueueImageIds;
 }
 
 /**

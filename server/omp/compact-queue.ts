@@ -8,6 +8,7 @@ import type {
 } from "../../shared/compact-queue.ts";
 import { COMPACT_STEP_DIALOG_TITLE } from "../../shared/compact-step.ts";
 import { isRecord } from "../../shared/guards.ts";
+import { queueImage, queueImageIds } from "./queue-images.ts";
 import type { RpcResponse } from "./rpc-client.ts";
 
 /**
@@ -134,7 +135,12 @@ export class CompactQueue {
 			...(s.stepUnavailable ? { stepUnavailable: s.stepUnavailable } : {}),
 			...(s.instructions ? { instructions: s.instructions } : {}),
 			held: s.held.map((h) => h.message),
+			heldPictures: queueImageIds(s.held),
 		};
+	}
+
+	image(id: string) {
+		return this.state && queueImage(this.state.held, id);
 	}
 
 	/** What a kept (paused) conversation's record says; a compact that already runs is not kept. */

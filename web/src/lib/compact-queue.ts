@@ -1,4 +1,4 @@
-import type { CompactQueued, CompactWhere } from "@shared/compact-queue.ts";
+import type { CompactQueued, CompactWhere, QueueImageIds } from "@shared/compact-queue.ts";
 import type { LiveInfo } from "@shared/protocol.ts";
 import { socket } from "./ws.ts";
 
@@ -28,6 +28,7 @@ export interface Queue {
 	steering: string[];
 	followUp: string[];
 	liveSteered?: number;
+	pictures?: { steering?: QueueImageIds; followUp?: QueueImageIds };
 }
 
 /**
@@ -37,5 +38,12 @@ export interface Queue {
 export function withHeldFollowUps(queue: Queue | undefined, queued: CompactQueued | undefined): Queue | undefined {
 	if (!queued || queued.held.length === 0) return queue;
 	const base: Queue = queue ?? { steering: [], followUp: [] };
-	return { ...base, followUp: [...base.followUp, ...queued.held] };
+	const combined = { ...base, followUp: [...base.followUp, ...queued.held] };
+	if (queued.heldPictures) {
+		combined.pictures = {
+			...base.pictures,
+			followUp: [...(base.pictures?.followUp ?? base.followUp.map(() => null)), ...queued.heldPictures],
+		};
+	}
+	return combined;
 }

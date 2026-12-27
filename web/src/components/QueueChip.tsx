@@ -1,8 +1,9 @@
 import * as Popover from "@radix-ui/react-popover";
-import { Lock, X, Zap } from "lucide-react";
-import { lazy, Suspense, useRef, useState } from "react";
+import { Lock, Paperclip, X, Zap } from "lucide-react";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
+import { userParts } from "../lib/user-message.ts";
 import type { CompletionSource } from "./Completion.tsx";
 import { cx, Tip } from "./ui.tsx";
 
@@ -18,6 +19,10 @@ interface Props {
 	after: number;
 	/** omp already sent it into the running response: it can no longer withdraw it, so it can't be edited or removed. */
 	locked: boolean;
+	/** omp can only withdraw/promote the first matching text. Later copies may have different pictures. */
+	duplicate: boolean;
+	liveId?: string | null;
+	pictures?: string[] | null;
 	onPromote?: () => void;
 	onRemove?: () => void;
 	/** Queue the edited text in its place; resolves once that is done (the editor closes then). */
@@ -33,8 +38,27 @@ interface Props {
 }
 
 /** One message waiting in omp's queue: its kind, a click opens an editor, and the buttons that send it now or drop it. */
-export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEdit, onEditing, source }: Props) {
+export function QueueChip({
+	kind,
+	text,
+	after,
+	locked,
+	duplicate,
+	liveId,
+	pictures,
+	onPromote,
+	onRemove,
+	onEdit,
+	onEditing,
+	source,
+}: Props) {
 	const t = useT();
+	const { typed, files } = useMemo(() => userParts(text), [text]);
+	const count = files.length + (pictures?.length ?? 0);
+	const summary = typed || files[0]?.name || t("chat.userAttachment");
+	const reason = locked ? t("chat.queueEditLocked") : duplicate ? t("chat.queueEditDuplicate") : undefined;
+	const edit = reason ? undefined : onEdit;
+	const action = edit ? t("chat.composerEditQueued") : t("chat.queueAttachments");
 	const [open, setOpen] = useState(false);
 	// The editor is saving: it cannot be closed until that settles.
 	const busy = useRef(false);
@@ -54,20 +78,16 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 	const chip =
 		"inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-surface py-0.5 pr-1 pl-2.5 text-xs";
 
-	if (locked)
-		return (
-			<span className={chip} data-testid="queue-chip" data-locked="true" title={t("chat.queueEditLocked")}>
-				{label}
-				<span className="max-w-64 truncate">{text}</span>
-				<Lock size={11} className="mr-1.5 text-muted" aria-hidden />
-				<span className="sr-only">{t("chat.queueEditLocked")}</span>
-			</span>
-		);
-
 	return (
-		<span className={chip} data-testid="queue-chip" data-kind={kind}>
+		<span
+			className={chip}
+			data-testid="queue-chip"
+			data-kind={kind}
+			data-locked={reason ? "true" : undefined}
+			title={reason}
+		>
 			{label}
-			{onEdit ? (
+			{edit || count ? (
 				<Popover.Root
 					open={open}
 					onOpenChange={(o) => {
@@ -76,15 +96,24 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 						else close();
 					}}
 				>
-					<Tip label={t("chat.composerEditQueued")}>
+					<Tip label={action}>
 						<Popover.Trigger asChild>
 							<button
 								type="button"
-								aria-label={`${t("chat.composerEditQueued")}: ${text}`}
-								className="max-w-64 truncate rounded text-left hover:underline"
+								aria-label={`${action}: ${summary}`}
+								className="inline-flex min-w-0 max-w-64 items-center gap-1 rounded text-left hover:underline"
 								data-testid="queue-edit-open"
 							>
-								{text}
+								<span className="truncate">{summary}</span>
+								{count ? (
+									<span
+										className="inline-flex shrink-0 items-center gap-0.5 text-accent"
+										data-testid="queue-attachments"
+									>
+										<Paperclip size={12} aria-hidden />
+										{count}
+									</span>
+								) : null}
 							</button>
 						</Popover.Trigger>
 					</Tip>
@@ -94,8 +123,13 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 							align="start"
 							sideOffset={8}
 							collisionPadding={8}
-							aria-label={kind === "steering" ? t("chat.queueEditSteer") : t("chat.queueEditFollowUp")}
-							className="z-50 w-96 max-w-[calc(100vw-1rem)] rounded-2xl border border-border bg-surface p-3 shadow-2xl outline-none"
+							aria-label={
+								edit ? (kind === "steering" ? t("chat.queueEditSteer") : t("chat.queueEditFollowUp")) : action
+							}
+							className={cx(
+								"z-40 w-96 max-w-[calc(100vw-1rem)] rounded-2xl border border-border bg-surface p-3 shadow-2xl outline-none",
+								count && "max-h-[calc(100dvh-1rem)] overflow-y-auto",
+							)}
 							data-testid="queue-edit"
 							data-kind={kind}
 							onEscapeKeyDown={(e) => {
@@ -105,10 +139,14 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 							<Suspense fallback={null}>
 								<QueueEdit
 									kind={kind}
-									text={text}
+									text={typed}
+									files={files}
+									liveId={liveId}
+									pictures={pictures}
+									reason={reason}
 									after={after}
 									source={source}
-									onEdit={onEdit}
+									onEdit={edit}
 									onClose={close}
 									onBusy={(b) => {
 										busy.current = b;
@@ -123,9 +161,15 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 					</Popover.Portal>
 				</Popover.Root>
 			) : (
-				<span className="max-w-64 truncate">{text}</span>
+				<span className="max-w-64 truncate">{summary}</span>
 			)}
-			{kind === "followUp" && onPromote ? (
+			{reason ? (
+				<>
+					<Lock size={11} className="mr-1.5 text-muted" aria-hidden />
+					<span className="sr-only">{reason}</span>
+				</>
+			) : null}
+			{!reason && kind === "followUp" && onPromote ? (
 				<Tip label={t("chat.composerSendNowSteer")}>
 					<button
 						type="button"
@@ -137,7 +181,7 @@ export function QueueChip({ kind, text, after, locked, onPromote, onRemove, onEd
 					</button>
 				</Tip>
 			) : null}
-			{onRemove ? (
+			{!reason && onRemove ? (
 				<button
 					type="button"
 					aria-label={t("chat.composerRemoveQueued")}

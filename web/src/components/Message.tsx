@@ -6,7 +6,6 @@ import {
 	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
-	FileText,
 	GitBranch,
 	GitFork,
 	History,
@@ -23,7 +22,6 @@ import "../lib/bash-times-live.ts";
 import { useT } from "../i18n/index.ts";
 import { answeredAsk } from "../lib/answered-ask.ts";
 import { useBashDuration } from "../lib/bash-times.ts";
-import { fmtBytes } from "../lib/files-rows.ts";
 import { fmtDuration, fmtTokens } from "../lib/format.ts";
 import { useLiveMotion } from "../lib/live-motion.ts";
 import {
@@ -47,6 +45,7 @@ import type { ToolExec } from "../store/live.ts";
 import { AskExchange } from "./AskExchange.tsx";
 import { AssistantError, InterruptedCalls } from "./AssistantError.tsx";
 import { CompletingField, useCompletionSource } from "./CompletingField.tsx";
+import { FileChips } from "./FileChips.tsx";
 import { CopyButton, Markdown } from "./Markdown.tsx";
 import { FallbackNote, LiveNoticeRow, NoteRow, RuleNote, TypedNote } from "./NoticeRows.tsx";
 import { RestartDivider } from "./RestartNotes.tsx";
@@ -170,60 +169,6 @@ function InterviewChip({ request, text }: { request: InterviewRequest; text: str
 			>
 				{text}
 			</pre>
-		</div>
-	);
-}
-
-/**
- * The text files attached to a user message (#617), one compact chip each: the name and size, and a disclosure that
- * shows the file's text. Folded by default: a file is often longer than the message it belongs to.
- */
-function FileChips({ files, spaced }: { files: { name: string; bytes: number; text: string }[]; spaced?: boolean }) {
-	return (
-		<div className={cx("flex flex-col gap-1.5 whitespace-normal", spaced && "mt-2")} data-testid="file-chips">
-			{files.map((f, i) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: the files of a message have no ids, and the list never changes
-				<FileChip key={i} file={f} />
-			))}
-		</div>
-	);
-}
-
-function FileChip({ file }: { file: { name: string; bytes: number; text: string } }) {
-	const t = useT();
-	const [open, setOpen] = useState(false);
-	const id = useId();
-	return (
-		<div className="text-sm" data-testid="file-chip">
-			<div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-2.5 py-1">
-				<FileText size={15} className="shrink-0 text-muted" />
-				<span className="min-w-0 flex-1 truncate font-medium" title={file.name} data-testid="file-chip-name">
-					{file.name}
-				</span>
-				<span className="shrink-0 text-xs text-muted tabular-nums" data-testid="file-chip-size">
-					{fmtBytes(file.bytes)}
-				</span>
-				<IconButton
-					label={open ? t("chat.fileChipHide") : t("chat.fileChipShow")}
-					size="sm"
-					aria-expanded={open}
-					aria-controls={open ? id : undefined}
-					data-testid="file-chip-toggle"
-					onClick={() => setOpen(!open)}
-				>
-					<ChevronDown size={14} className={cx("transition-transform", open && "rotate-180")} />
-				</IconButton>
-			</div>
-			{/* Mounted only while open: a file can be 256 KB, and most are never looked at. */}
-			{open ? (
-				<pre
-					id={id}
-					className="mt-1 max-h-72 overflow-auto rounded-lg bg-code px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre text-fg"
-					data-testid="file-chip-text"
-				>
-					{file.text}
-				</pre>
-			) : null}
 		</div>
 	);
 }

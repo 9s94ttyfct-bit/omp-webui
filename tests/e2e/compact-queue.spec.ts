@@ -1,3 +1,4 @@
+import { attachPicked, PIXEL_PNG } from "../support/drop-files.ts";
 import { choose } from "../support/select.ts";
 import { SIDES, show, startWorld, type World } from "../support/two-pages.ts";
 import { expect, type Page, test } from "./fixtures.ts";
@@ -64,6 +65,8 @@ test("the button queues the compact while a turn runs, the line and the other pa
 		expect(order()).not.toContain("compact");
 
 		// A follow-up sent while it waits is held behind it, and shown as queued on both pages.
+		await attachPicked(pages.local, { name: "detail.png", mimeType: "image/png", buffer: Buffer.from(PIXEL_PNG) });
+		await expect(pages.local.getByAltText("detail.png")).toBeVisible();
 		await composer.fill("after the compact");
 		await composer.press("Enter");
 		for (const side of SIDES) await expect(pages[side].getByTestId("queue-chip")).toContainText("after the compact");
@@ -74,6 +77,10 @@ test("the button queues the compact while a turn runs, the line and the other pa
 		await pages.remote.reload();
 		await show(pages.remote, title);
 		await expect(pages.remote.getByTestId("compact-queued-line")).toHaveAttribute("data-phase", "queued");
+		await pages.remote.getByTestId("queue-edit-open").click();
+		await expect(pages.remote.getByTestId("queue-image").locator("img")).toHaveJSProperty("naturalWidth", 1);
+		await pages.remote.getByTestId("queue-edit-cancel").click();
+		expect(order()).not.toContain("prompt:after the compact");
 
 		// The turn ends: omp is told to compact, and only then gets the follow-up.
 		await world.finish(liveId);

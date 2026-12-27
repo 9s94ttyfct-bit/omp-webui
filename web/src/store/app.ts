@@ -797,7 +797,7 @@ async function readState(liveId: string, user: boolean): Promise<RpcState | null
 		// A turn that starts or ends while the read is on its way is newer than its answer: omp can answer a read it had
 		// before its `agent_end` after that frame, and an answer that says a turn runs would then bring back a turn that is
 		// over, for good (#680). Such an answer does not touch whether a turn runs, nor whether omp is settled.
-		const marks = useApp.getState().lives[liveId]?.turnMarks;
+		const { turnMarks: marks, queue } = useApp.getState().lives[liveId] ?? {};
 		const state = await (user
 			? socket.act<RpcState>(liveId, command, true)
 			: socket.rpc<RpcState>(liveId, command, true));
@@ -807,7 +807,8 @@ async function readState(liveId: string, user: boolean): Promise<RpcState | null
 				...s,
 				state,
 				planMode: state.planModeEnabled ?? s.planMode,
-				queue: state.queuedMessages ?? s.queue,
+				// A queue_update received during this read already has the newer positions and attachment ids.
+				queue: s.queue === queue ? (state.queuedMessages ?? s.queue) : s.queue,
 				streaming: current ? state.isStreaming || s.streaming : s.streaming,
 				// omp's own word that nothing will wake the session (same predicate as its `session_settled` frame). Only ever
 				// set from here: a turn that starts clears it (`agent_start`), and an answer that was on its way meanwhile is older.

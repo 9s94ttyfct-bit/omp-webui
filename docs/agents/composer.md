@@ -11,6 +11,7 @@ settings: quick-prompts, drop
 ### Sending
 
 - **Enter** sends. While omp is working, Enter queues the message as a follow-up (sent when the turn ends); a queued message can be edited or removed until omp takes it. **⌘Enter / Ctrl+Enter** steers: the message reaches the agent now. **Shift+Enter** is a new line. **Esc** stops omp (press twice: the first Esc asks). All rebindable except Shift+Enter and Esc (see the shortcuts topic).
+- Click a queued message above the box to check its attachments. Click a picture to enlarge it, or a file name to read the attached text. Viewing leaves the queue alone; saving an edit puts the message at the end of the same queue with its attachments.
 - **On a phone or a tablet with no mouse or trackpad** (a touch screen and no fine pointer: `(pointer: coarse) and (not (any-pointer: fine))`), Return makes a new line, since an on-screen keyboard has no Shift+Return, and only the **Send** button sends (⌘Enter / Ctrl+Enter still steer). The keyboard's Return key is labelled for a new line there (`enterkeyhint`), and *Send* elsewhere. An iPad with a keyboard and a trackpad or a mouse keeps Enter for sending.
 - A message starting with `/` runs as an omp slash command (autocomplete lists omp's commands); one starting with `!` runs as a shell command (`!bash`) whose run omp shares with the model, and one starting with `!!` runs the rest as a command kept out of the model's context, as omp's terminal does (RPC `bash` with `excludeFromContext: true`). An omp whose `ready` frame did not say `supportsBashExcludeFromContext` (before 18.18.1) gets no `!!` run: the page says *This omp cannot keep a command out of the conversation (!!)…*.
 - `@` opens file-mention completion of paths under the conversation's folder; omp reads a mentioned file into the prompt itself.
@@ -68,6 +69,7 @@ In a conversation, when the controls do not fit in one row, the preset, model, p
 | Route | Methods | Access | Purpose |
 |---|---|---|---|
 | `/api/files` | GET | token | `@file` completion: `?cwd=<folder>&q=<text>`; paths under that folder (bounded walk: skips hidden, dependency and build folders). A page not on this computer and not signed in through Cloudflare Access is offered no dotfile and no name that looks like a secret, the Files tab's rule (see file-transfer). |
+| `/api/queue-image` | GET | token | `?live=<live id>&id=<image id>`: view an image while its message waits in this conversation's queue. Not cached. |
 | `/api/upload` | POST | token (refused to a page that holds only the access token, neither this computer's nor signed in through Cloudflare Access, unless Settings › Remote access › File transfer is full) | `?live=&file=&name=`, body = file bytes: saves into `<conversation folder>/.omp-webui/uploads/<date>/<name>` and returns the path. Only creates new files. |
 
 ## Limits and caveats

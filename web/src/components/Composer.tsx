@@ -15,6 +15,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useT } from "../i18n/index.ts";
+import type { Queue } from "../lib/compact-queue.ts";
 import { appendPiece, offerComposer } from "../lib/composer-bridge.ts";
 import { forgetDraft, keepDraft, prependDraft, readDraft } from "../lib/drafts.ts";
 import { type DropRequest, pickedFiles, takeDrop } from "../lib/drop-items.ts";
@@ -131,7 +132,7 @@ interface Props {
 	 */
 	disabled?: boolean;
 	placeholder?: string;
-	queue?: { steering: string[]; followUp: string[]; liveSteered?: number };
+	queue?: Queue;
 	onSend: (text: string, images: ImageAttachment[], mode: SendMode) => Promise<boolean> | boolean;
 	onAbort?: () => void;
 	/**
@@ -265,6 +266,7 @@ export function Composer({
 	// Typing hides a control (quick prompts, whose place Steer takes): that does not bring the names back for the first
 	// letter typed and take them away again when the box is cleared.
 	const typing = text.trim() !== "";
+	const hasMessage = typing || images.length > 0 || files.length > 0;
 	const narrow = useCrampedRow(
 		footerRow,
 		"data-composer-narrow",
@@ -578,30 +580,40 @@ export function Composer({
 		}
 	};
 
-	// Keyed by the text and which time it appears: an open editor stays with its message when others leave the queue.
-	const seen = new Map<string, number>();
-	const chips = (["steering", "followUp"] as const).flatMap((q) => {
-		const texts = queue?.[q] ?? [];
-		return texts.map((text, i) => {
-			const id = `${q}\0${text}`;
-			const nth = seen.get(id) ?? 0;
-			seen.set(id, nth + 1);
-			return {
-				text,
-				q,
-				key: `${id}\0${nth}`,
-				after: texts.length - 1 - i,
-				locked: q === "steering" && i < (queue?.liveSteered ?? 0),
-			};
+	// The first image id stays with a message, even if another with identical text goes away. For text-only
+	// messages use their occurrence. Do not serialize long attached file blocks on every composer keystroke.
+	const chips = useMemo(() => {
+		return (["steering", "followUp"] as const).flatMap((q) => {
+			const texts = queue?.[q] ?? [];
+			const seen = new Map<string, number>();
+			const pictured = new Set<string>();
+			return texts.map((text, i) => {
+				const locked = q === "steering" && i < (queue?.liveSteered ?? 0);
+				const pictures = queue?.pictures?.[q]?.[i];
+				const nth = seen.get(text) ?? 0;
+				if (!locked) {
+					seen.set(text, nth + 1);
+					if (pictures?.length) pictured.add(text);
+				}
+				return {
+					text,
+					q,
+					key: pictures?.[0] ?? `${q}\0${locked ? i : "waiting"}\0${nth}\0${text}`,
+					after: texts.length - 1 - i,
+					locked,
+					duplicate: nth > 0 && pictured.has(text),
+					pictures,
+				};
+			});
 		});
-	});
+	}, [queue]);
 
 	// An open queue editor with changes goes with its message when omp takes it: its text is put back here, as Stop does
 	// with the queue, rather than vanishing with the chip.
 	const editing = useRef(new Map<string, string>());
-	const chipKeys = JSON.stringify(chips.map((c) => c.key));
 	useEffect(() => {
-		const live = new Set<string>(JSON.parse(chipKeys));
+		if (!editing.current.size) return;
+		const live = new Set(chips.filter((c) => !c.locked).map((c) => c.key));
 		const lost: string[] = [];
 		for (const [key, value] of editing.current)
 			if (!live.has(key)) {
@@ -613,7 +625,7 @@ export function Composer({
 		setText((cur) => (cur.trim() ? `${back}\n\n${cur}` : back));
 		ta.current?.focus();
 		toast("info", t("chat.queueEditGone"));
-	}, [chipKeys, toast, t]);
+	}, [chips, toast, t]);
 
 	return (
 		<div className="relative">
@@ -627,6 +639,9 @@ export function Composer({
 								text={c.text}
 								after={c.after}
 								locked={c.locked}
+								duplicate={c.duplicate}
+								liveId={uploadScope?.live}
+								pictures={c.pictures}
 								onPromote={onPromoteQueued ? () => onPromoteQueued(c.text) : undefined}
 								onRemove={onRemoveQueued ? () => onRemoveQueued(c.text, c.q) : undefined}
 								onEdit={onEditQueued ? (next) => onEditQueued(c.text, c.q, next) : undefined}
@@ -822,7 +837,7 @@ export function Composer({
 					</div>
 					{paused ? null : streaming || stoppable ? (
 						<>
-							{streaming && text.trim() ? (
+							{streaming && hasMessage ? (
 								<Tip
 									label={
 										<span>
@@ -882,7 +897,7 @@ export function Composer({
 					) : null}
 					{paused ? (
 						// Sending to a paused conversation resumes it first, and the button says so.
-						text.trim() || images.length || files.length ? (
+						hasMessage ? (
 							<button
 								type="button"
 								data-testid="send"
@@ -893,7 +908,7 @@ export function Composer({
 								<Play size={12} fill="currentColor" /> {t("chat.composerResumeSend")}
 							</button>
 						) : null
-					) : !streaming || text.trim() ? (
+					) : !streaming || hasMessage ? (
 						<button
 							type="button"
 							aria-label={
@@ -902,7 +917,7 @@ export function Composer({
 									: t("chat.composerSend")
 							}
 							data-testid="send"
-							disabled={disabled || offline || (!text.trim() && !images.length && !files.length)}
+							disabled={disabled || offline || !hasMessage}
 							className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:brightness-110 disabled:opacity-30"
 							onClick={() => void submit(streaming ? "followUp" : "normal")}
 						>

@@ -99,6 +99,8 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	queueEditEndOne: "保存后它会移到队尾，原本排在它后面的 1 条消息会先于它发送。",
 	queueEditEndMany: "保存后它会移到队尾，原本排在它后面的 {n} 条消息会先于它发送。",
 	queueEditLocked: "omp 已经把这条消息送进正在进行的回复，无法再修改或移除。",
+	queueEditDuplicate: "前面还有相同文字的消息。等它离开队列后，就可以修改这一条。",
+	queueAttachments: "排队消息的附件",
 	queueEditGone: "omp 已经取走了这条消息，所以没有做任何更改。",
 	queuedCompactFailed: "排队的压缩没有执行：{error}",
 	queuedCompactStopped:

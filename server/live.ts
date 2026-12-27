@@ -99,6 +99,7 @@ import { InterviewStore } from "./omp/interviews.ts";
 import { hasCommand } from "./omp/loaded.ts";
 import { type Absent, absentModels, conversationPreset, presetAsDefined } from "./omp/model-config.ts";
 import { type ParkedRecord, ParkedStore, type ProcessRef, referenceTo, runsAs } from "./omp/parked.ts";
+import { QueueImages } from "./omp/queue-images.ts";
 import { QueuedSubagents } from "./omp/queued-subagents.ts";
 import type { QuotaFloorHooks } from "./omp/quota-floor/service.ts";
 import { QuotaTracker } from "./omp/quota-floor/tracker.ts";
@@ -399,6 +400,12 @@ export class Live {
 	private lastReply: string | null = null;
 	/** What omp said once that a tab that attaches later still shows: a compaction, extension status lines, `!commands` that run (see `HeldState`). */
 	private readonly held = new HeldState();
+	private readonly queueImages = new QueueImages();
+
+	queueImage(id: string) {
+		return this.queueImages.image(id) ?? this.compactQueue.image(id);
+	}
+
 	/**
 	 * A compact asked for while the agent worked, and the messages held behind it until it is over (#651, see `CompactQueue`).
 	 * What it sends goes to omp directly (`rpcNow`), not back through the hold.
@@ -1661,6 +1668,7 @@ export class Live {
 				this.info.pausedAt = null;
 				this.pendingUI.clear();
 				this.held.clear();
+				this.queueImages.clear();
 				// What the person sent behind a queued compact reached no omp: it goes back to them, as a Stop's would (#398).
 				const returned = this.compactQueue.gone();
 				if (returned.length > 0)
@@ -2396,7 +2404,7 @@ export class Live {
 		// `restart_session`: a call of the main agent's (a subagent's frames come wrapped) becomes a request when it ends.
 		if (this.restartCarried && frame.type === "tool_execution_start") this.pool.restarts?.toolStarted(this, frame);
 		if (this.restartCarried && frame.type === "tool_execution_end") this.pool.restarts?.toolEnded(this, frame);
-		let forwarded = frame;
+		let forwarded = frame.type === "queue_update" ? this.queueImages.update(frame) : frame;
 		if (frame.type === "extension_ui_request") {
 			if (DIALOG_METHODS[String(frame.method)]) {
 				// omp stops waiting after `timeout` ms: its deadline on this clock, so that a tab that attaches later counts down to it too.
@@ -2551,6 +2559,8 @@ export class Live {
 		for (const frame of this.writing.replay()) sub.send({ t: "frame", liveId, frame });
 		for (const frame of this.running.replay()) sub.send({ t: "frame", liveId, frame });
 		for (const frame of this.held.replay()) sub.send({ t: "frame", liveId, frame });
+		const queue = this.info.pausedAt !== null && this.queueImages.replay();
+		if (queue) sub.send({ t: "frame", liveId, frame: queue });
 		sub.send({
 			t: "attached",
 			liveId,
@@ -3778,15 +3788,30 @@ export class Live {
 				};
 				if (pageTools) this.pageHostTools = pageTools;
 				const sent = pageTools ? { ...command, tools: this.hostTools(pageTools) } : command;
-				const r = await this.client.request(sent, 0, options.written).catch((e: unknown) => {
+				const admitted = this.queueImages.begin(sent);
+				let r: RpcResponse;
+				try {
+					r = await this.client.request(sent, 0, options.written);
+				} catch (e) {
 					undoPage();
 					throw e;
-				});
+				} finally {
+					admitted?.();
+				}
 				if (!r.success) undoPage();
 				if (r.success) {
-					if (type === "get_state" && isRecord(r.data)) this.lastState = r.data;
+					if (type === "get_state" && isRecord(r.data)) {
+						this.lastState = r.data;
+						const queue = r.data.queuedMessages;
+						if (isRecord(queue)) {
+							const pictures = this.queueImages.picturesFor(queue);
+							// A chunked response's rawData is the original text, without the preview ids.
+							if (pictures) r = { ...r, data: { ...r.data, queuedMessages: { ...queue, pictures } } };
+						}
+					}
 					if (MOVES[type]) {
 						await this.settleMove(type);
+						if (type !== "handoff") this.queueImages.clear();
 						this.compactQueue.moved(type);
 					} else if (SESSION_CHANGING[type]) void this.refreshState().catch(() => {});
 					if (ENDS_RETRY[type]) this.lostWait = this.endLostWait();

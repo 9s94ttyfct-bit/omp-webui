@@ -1,13 +1,53 @@
+import type { MessageFile } from "@shared/attachment.ts";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { useImeGuard } from "../lib/ime.ts";
 import { unknownSlash } from "../lib/slash.ts";
+import { editedMessage } from "../lib/user-message.ts";
 import { CompletingField } from "./CompletingField.tsx";
 import type { CompletionSource } from "./Completion.tsx";
+import { FileChips } from "./FileChips.tsx";
 import type { QueueKind } from "./QueueChip.tsx";
 import { SlashNotice } from "./SlashNotice.tsx";
-import { Button, cx } from "./ui.tsx";
+import { Button, cx, Modal } from "./ui.tsx";
+
+function QueuePictures({ liveId, ids }: { liveId: string; ids: string[] }) {
+	const t = useT();
+	const [viewing, setViewing] = useState<string | null>(null);
+	const src = (id: string) => `/api/queue-image?live=${encodeURIComponent(liveId)}&id=${encodeURIComponent(id)}`;
+	return (
+		<div className="flex flex-wrap gap-2">
+			{ids.map((id, i) => (
+				<button
+					key={id}
+					type="button"
+					aria-label={t("chat.toolImageOpen", { n: i + 1 })}
+					className="cursor-zoom-in overflow-hidden rounded-lg border border-border bg-bg hover:border-accent"
+					onClick={() => setViewing(id)}
+					data-testid="queue-image"
+				>
+					<img src={src(id)} alt={t("chat.userAttachment")} className="h-16 w-16 object-cover" />
+				</button>
+			))}
+			<Modal
+				open={viewing !== null}
+				onOpenChange={(open) => !open && setViewing(null)}
+				title={t("chat.userAttachment")}
+				wide
+			>
+				{viewing ? (
+					<img
+						src={src(viewing)}
+						alt={t("chat.userAttachment")}
+						className="mx-auto block max-h-[60vh] max-w-full object-contain"
+						data-testid="queue-image-full"
+					/>
+				) : null}
+			</Modal>
+		</div>
+	);
+}
 
 /**
  * What the editor of a queued message holds (`QueueChip` draws its box, which Esc closes even before this has loaded):
@@ -17,6 +57,10 @@ import { Button, cx } from "./ui.tsx";
 export default function QueueEdit({
 	kind,
 	text,
+	files,
+	liveId,
+	pictures,
+	reason,
 	after,
 	source,
 	onEdit,
@@ -27,9 +71,13 @@ export default function QueueEdit({
 }: {
 	kind: QueueKind;
 	text: string;
+	files: MessageFile[];
+	liveId?: string | null;
+	pictures?: string[] | null;
+	reason?: string;
 	after: number;
 	source?: CompletionSource;
-	onEdit: (text: string) => Promise<void>;
+	onEdit?: (text: string) => Promise<void>;
 	onClose: () => void;
 	/** Saving is under way: the editor cannot be closed until it has settled. */
 	onBusy: (busy: boolean) => void;
@@ -48,16 +96,18 @@ export default function QueueEdit({
 	report.current = onEditing;
 	// Saving takes the text over (and tells by itself if omp was too late), so only an unsaved edit is reported. Closing
 	// the editor says nothing is left (`QueueChip`); the chip going with its message keeps what was reported, to give back.
+	const attached = files.length > 0 || Boolean(pictures?.length);
+	const empty = !attached && !value.trim();
 	const unsaved = !saving && value !== text && value.trim() ? value : null;
 	useEffect(() => report.current?.(unsaved), [unsaved]);
 
 	const save = async (force = false) => {
-		if (saving) return;
-		if (value === text || !value.trim()) {
+		if (saving || !onEdit) return;
+		if (value === text || empty) {
 			onClose();
 			return;
 		}
-		const unknown = force ? null : unknownSlash(value.trim(), source?.commands ?? []);
+		const unknown = force || attached ? null : unknownSlash(value.trim(), source?.commands ?? []);
 		if (unknown) {
 			setHeld({ name: unknown, text: value.trim() });
 			return;
@@ -66,7 +116,7 @@ export default function QueueEdit({
 		setSaving(true);
 		onBusy(true);
 		try {
-			await onEdit(value);
+			await onEdit(editedMessage(value, files));
 		} finally {
 			onBusy(false);
 			onClose();
@@ -79,6 +129,21 @@ export default function QueueEdit({
 		void save();
 	};
 	const title = kind === "steering" ? t("chat.queueEditSteer") : t("chat.queueEditFollowUp");
+	const attachments = attached ? (
+		<div className="mt-2 flex max-h-[min(32vh,16rem)] flex-col gap-2 overflow-y-auto" data-testid="queue-preview">
+			{liveId && pictures?.length ? <QueuePictures liveId={liveId} ids={pictures} /> : null}
+			{files.length ? <FileChips files={files} /> : null}
+		</div>
+	) : null;
+	if (!onEdit)
+		return (
+			<>
+				<div className="text-xs font-medium">{t("chat.queueAttachments")}</div>
+				{text ? <p className="mt-2 max-h-32 overflow-y-auto text-sm whitespace-pre-wrap break-words">{text}</p> : null}
+				{attachments}
+				{reason ? <p className="mt-2 text-xs text-muted">{reason}</p> : null}
+			</>
+		);
 
 	return (
 		<>
@@ -101,6 +166,7 @@ export default function QueueEdit({
 				className="max-h-72 min-h-24 w-full resize-y rounded-lg border border-border bg-bg px-3 py-2 text-sm leading-relaxed outline-none focus:border-accent"
 				data-testid="queue-edit-text"
 			/>
+			{attachments}
 			{after > 0 ? (
 				<p className="mt-2 text-xs text-muted" data-testid="queue-edit-end">
 					{after === 1 ? t("chat.queueEditEndOne") : t("chat.queueEditEndMany", { n: after })}
@@ -115,7 +181,7 @@ export default function QueueEdit({
 					<Button
 						size="sm"
 						variant="primary"
-						disabled={saving || !value.trim()}
+						disabled={saving || empty}
 						onClick={() => void save()}
 						data-testid="queue-edit-save"
 					>

@@ -6,6 +6,7 @@ import type { PanelState } from "@shared/panel-state.ts";
 import type { LiveInfo, OmpFrame, SessionEntry } from "@shared/protocol.ts";
 import { parseRiskTitle } from "@shared/risk-confirm.ts";
 import { commandText } from "../lib/command-notes.ts";
+import type { Queue } from "../lib/compact-queue.ts";
 import {
 	type AgentMessage,
 	type ContentBlock,
@@ -77,7 +78,7 @@ export interface RpcState extends Pick<PanelState, "planModeEnabled"> {
 	messageCount: number;
 	queuedMessageCount: number;
 	isSettled?: boolean;
-	queuedMessages?: { steering: string[]; followUp: string[]; liveSteered?: number };
+	queuedMessages?: Queue;
 	todoPhases?: { name: string; tasks: TodoTask[] }[];
 	contextUsage?: { tokens: number; contextWindow: number; percent: number };
 	/** The account is past its usage limit: `low_priority` (served on spare capacity) or `wrap_up` (a short allowance). */
@@ -263,7 +264,7 @@ export interface LiveState {
 	tools: Record<string, ToolExec>;
 	subagents: Record<string, SubagentState>;
 	/** `liveSteered`: how many of the leading `steering` entries omp already sent into the running response (it can no longer withdraw them). */
-	queue: { steering: string[]; followUp: string[]; liveSteered?: number };
+	queue: Queue;
 	uiRequests: UIRequest[];
 	/**
 	 * A dialog waits for the user's answer: `uiRequests.length > 0`, set through `withUiRequests`, for a process the page
@@ -940,6 +941,7 @@ export function applyFrame(s: LiveState, f: OmpFrame): LiveState {
 					steering: Array.isArray(f.steering) ? (f.steering as string[]) : [],
 					followUp: Array.isArray(f.followUp) ? (f.followUp as string[]) : [],
 					liveSteered: typeof f.liveSteered === "number" ? f.liveSteered : 0,
+					pictures: f.pictures as Queue["pictures"],
 				},
 			};
 		case "available_commands_update":
