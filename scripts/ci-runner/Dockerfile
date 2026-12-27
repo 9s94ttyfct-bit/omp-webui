@@ -10,5 +10,6 @@ WORKDIR /home/runner/actions-runner
 ADD --chown=runner:runner runner.tgz ./
 COPY start.sh guard.sh /opt/ci/
 RUN chown runner:runner . && chmod 755 /opt/ci/*.sh && chmod 1777 /ms-playwright
-ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci/guard.sh HOME=/home/runner SHELL=/bin/bash
+# setpriv changes the uid but does not create a login environment. Bun otherwise reports the user as "unknown".
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/ci/guard.sh HOME=/home/runner USER=runner LOGNAME=runner SHELL=/bin/bash
 ENTRYPOINT ["/opt/ci/start.sh"]
