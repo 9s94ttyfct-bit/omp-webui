@@ -16,6 +16,7 @@ import {
 } from "./folder.ts";
 import { type GitMarks, isIgnored } from "./git-marks.ts";
 import { type ZipSink, ZipWriter } from "./migrate/zip.ts";
+import { onAccessExpiry } from "./remote-keepalive.ts";
 import {
 	busy,
 	conversationRoot,
@@ -406,7 +407,7 @@ function archiveStream(
 	let expired = false;
 	let wake: (() => void) | null = null;
 	const abort = new AbortController();
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let cancelExpiry: (() => void) | undefined;
 	let tracker: Tracker | null = null;
 	const stop = () => {
 		abort.abort();
@@ -511,7 +512,7 @@ function archiveStream(
 	const end = (status: "ok" | "failed" | "aborted" | "expired") => {
 		if (over) return;
 		over = true;
-		clearTimeout(timer);
+		cancelExpiry?.();
 		release();
 		deps.ended(trace, env, status, files, bytes);
 		tracker?.end(status);
@@ -531,19 +532,15 @@ function archiveStream(
 						}
 					}) ?? null;
 				if (env.validUntil !== undefined) {
-					timer = setTimeout(
-						() => {
-							expired = true;
-							stop();
-							try {
-								controller.error(new Error("The Access session ended"));
-							} catch {
-								// over already
-							}
-						},
-						Math.max(0, env.validUntil - deps.now()),
-					);
-					timer.unref();
+					cancelExpiry = onAccessExpiry(env.validUntil, deps.now, () => {
+						expired = true;
+						stop();
+						try {
+							controller.error(new Error("The Access session ended"));
+						} catch {
+							// over already
+						}
+					});
 				}
 				void produce();
 			},

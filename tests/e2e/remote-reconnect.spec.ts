@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ZipWriter } from "../../server/migrate/zip.ts";
 import { AUD, claims, EMAIL, type Jwks, makeKey, sign, startJwks, TEAM } from "../support/access-jwt.ts";
 import { ACCESS_COOKIE, type AccessTunnel, startAccessTunnel } from "../support/access-tunnel.ts";
+import { writeChatSession } from "../support/chat-session.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { type Browser, type BrowserContext, devices, expect, type Page, test, webkit } from "./fixtures.ts";
 
@@ -173,6 +175,36 @@ for (const kind of browsers) {
 		});
 	});
 }
+
+test("WebKit saves the whole ZIP linked in a reply through a month-long Access session", async () => {
+	const name = "Viewer-macOS-arm64.zip";
+	const original = join(server.work, name);
+	const zip = await ZipWriter.create(original);
+	await zip.add("Viewer/data.bin", Buffer.alloc(4 * 1024 * 1024, 0x5a), { compress: false });
+	await zip.finish();
+	const file = writeChatSession(server.agentDir, {
+		n: 0xd3,
+		title: "Download the build",
+		cwd: server.work,
+		turns: [{ prompt: "Where is the build?", reply: `[macOS ZIP](${name})` }],
+	});
+	const browser = await webkit.launch({ channel: undefined });
+	const w = await world(browser);
+	try {
+		await w.signIn(await mintToken({ exp: Math.floor(Date.now() / 1000) + 30 * 24 * 3600 }));
+		await w.page.goto(`${w.tunnel.url}/#/s/${encodeURIComponent(file)}`);
+		const link = w.page.getByTestId("msg-assistant").getByRole("button", { name: "macOS ZIP" });
+		const [download] = await Promise.all([w.page.waitForEvent("download"), link.click()]);
+		expect(download.suggestedFilename()).toBe(name);
+		const saved = join(root, name);
+		await download.saveAs(saved);
+		expect(readFileSync(saved).equals(readFileSync(original))).toBe(true);
+		await expect(link).toBeVisible();
+	} finally {
+		await browser.close();
+		await w.tunnel.stop();
+	}
+});
 
 test("a page frozen while its connection is cut (a tab put to sleep) reconnects when it wakes", async ({ browser }) => {
 	const w = await world(browser);

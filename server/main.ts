@@ -128,7 +128,7 @@ import { PrefsError, UiPrefs } from "./prefs.ts";
 import { PtyManager, terminalDir } from "./pty.ts";
 import type { PushHub } from "./push/hub.ts";
 import type { RemoteIdentity } from "./remote-auth.ts";
-import { remotePingMs } from "./remote-keepalive.ts";
+import { onAccessExpiry, remotePingMs } from "./remote-keepalive.ts";
 import { LazyRemote } from "./remote-lazy.ts";
 import type { RemoteFiles } from "./remote-run/files.ts";
 import { RemoteRun, RemoteRunError } from "./remote-run/service.ts";
@@ -371,8 +371,8 @@ interface WsData {
 	 * wherever the conversations are concerned, and is told nothing that is for the person at this computer.
 	 */
 	local: boolean;
-	/** Ends a remote page's socket when its Access token expires (see `watchAccess`). */
-	expiry: NodeJS.Timeout | undefined;
+	/** Stops watching the Access deadline when a remote page's socket closes (see `watchAccess`). */
+	cancelExpiry?: () => void;
 	/** Pings a remote page's socket so that Cloudflare's idle limit does not cut it (see `remote-keepalive.ts`). */
 	ping: NodeJS.Timeout | undefined;
 }
@@ -402,7 +402,7 @@ interface ScreenWsData {
 	client: ScreenClient | null;
 	inbox: string[];
 	closed: boolean;
-	expiry: NodeJS.Timeout | undefined;
+	cancelExpiry?: () => void;
 	ping: NodeJS.Timeout | undefined;
 }
 
@@ -1593,8 +1593,6 @@ function givesCookie(req: Request): boolean {
 
 /** The close code of a remote socket whose Access token has run out: the page connects again through Access. */
 const ACCESS_EXPIRED = 4401;
-/** The longest a timer may be set for (a larger delay fires at once). */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 /** How often a remote page's socket is pinged: well inside what Cloudflare tolerates of a silent one. */
 const remotePing = remotePingMs();
 
@@ -1607,16 +1605,9 @@ const remotePing = remotePingMs();
 function watchAccess<T extends WsData | ScreenWsData>(ws: Bun.ServerWebSocket<T>): void {
 	const remote = ws.data.remote;
 	if (!remote) return;
-	const check = () => {
-		const left = remote.validUntil - Date.now();
-		if (left <= 0) {
-			ws.data.expiry = undefined;
-			ws.close(ACCESS_EXPIRED, "Access session expired");
-			return;
-		}
-		ws.data.expiry = setTimeout(check, Math.min(left, MAX_TIMER_MS));
-	};
-	check();
+	ws.data.cancelExpiry = onAccessExpiry(remote.validUntil, Date.now, () => {
+		ws.close(ACCESS_EXPIRED, "Access session expired");
+	});
 }
 
 /** `path` with its links resolved; the path itself when it cannot be. */
@@ -3628,7 +3619,6 @@ async function route(req: Request, srv: Bun.Server<SocketData>): Promise<Respons
 			client: null,
 			inbox: [],
 			closed: false,
-			expiry: undefined,
 			ping: undefined,
 		};
 		if (srv.upgrade(req, { data })) return undefined;
@@ -3644,7 +3634,6 @@ async function route(req: Request, srv: Bun.Server<SocketData>): Promise<Respons
 			closed: false,
 			remote,
 			local,
-			expiry: undefined,
 			ping: undefined,
 		};
 		if (srv.upgrade(req, { data })) return undefined;
@@ -3875,7 +3864,7 @@ const listen = (hostname: string, port: number) =>
 					const data = socket.data;
 					data.closed = true;
 					screenSockets.delete(socket as Bun.ServerWebSocket<ScreenWsData>);
-					clearTimeout(data.expiry);
+					data.cancelExpiry?.();
 					clearInterval(data.ping);
 					data.client?.close();
 					data.out?.abandon();
@@ -3883,7 +3872,7 @@ const listen = (hostname: string, port: number) =>
 				}
 				const ws = socket as Bun.ServerWebSocket<WsData>;
 				ws.data.closed = true;
-				clearTimeout(ws.data.expiry);
+				ws.data.cancelExpiry?.();
 				clearInterval(ws.data.ping);
 				ws.data.out?.abandon();
 				sockets.delete(ws);

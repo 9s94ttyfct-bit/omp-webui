@@ -3,6 +3,7 @@ import { basename, dirname } from "node:path";
 import { audioTypeOf } from "../shared/folder.ts";
 import type { DownloadProgress } from "../shared/transfer.ts";
 import { holdsPrivateKey, type OpenHooks, openRegular, type Resolved } from "./folder.ts";
+import { onAccessExpiry } from "./remote-keepalive.ts";
 import {
 	busy,
 	conversationRoot,
@@ -112,12 +113,12 @@ function streamOf(s: Stream): ReadableStream<Uint8Array> {
 	let left = s.length;
 	let sent = 0;
 	let over = false;
-	let timer: ReturnType<typeof setTimeout> | undefined;
+	let cancelExpiry: (() => void) | undefined;
 	let tracker: Tracker | null = null;
 	const finish = async (status: DownloadProgress["state"]): Promise<void> => {
 		if (over) return;
 		over = true;
-		clearTimeout(timer);
+		cancelExpiry?.();
 		// The page that follows it learns at once that it is over (the file's close can take a moment).
 		tracker?.end(status);
 		await s.handle.close().catch(() => {});
@@ -133,14 +134,10 @@ function streamOf(s: Stream): ReadableStream<Uint8Array> {
 						void finish("aborted");
 					}) ?? null;
 				if (s.validUntil === undefined) return;
-				timer = setTimeout(
-					() => {
-						controller.error(new Error("The Access session ended"));
-						void finish("expired");
-					},
-					Math.max(0, s.validUntil - s.now()),
-				);
-				timer.unref();
+				cancelExpiry = onAccessExpiry(s.validUntil, s.now, () => {
+					controller.error(new Error("The Access session ended"));
+					void finish("expired");
+				});
 			},
 			async pull(controller) {
 				if (over) return;

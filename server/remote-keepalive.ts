@@ -1,3 +1,18 @@
+/** A longer delay overflows a timer and fires almost immediately. An Access session can last a month. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** End a remote stream at its Access deadline, rechecking after each bounded wait. Cancel when the stream ends first. */
+export function onAccessExpiry(validUntil: number, now: () => number, expire: () => void): () => void {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const check = () => {
+		const left = validUntil - now();
+		if (left <= 0) return expire();
+		timer = setTimeout(check, Math.min(left, MAX_TIMER_MS)).unref();
+	};
+	check();
+	return () => clearTimeout(timer);
+}
+
 /**
  * Cloudflare closes a WebSocket that has carried nothing, in either direction, for about 100 s. The server's own ping
  * (Bun's `sendPings`) goes out only after 104 s of silence, too late, and a page whose timers are not running (a hidden
@@ -11,5 +26,5 @@ export const REMOTE_PING_MS = 30_000;
 export function remotePingMs(env: Record<string, string | undefined> = process.env): number {
 	const set = Number(env.OMP_WEBUI_REMOTE_KEEPALIVE_MS ?? Number.NaN);
 	// At least 10 ms (a smaller interval fires every millisecond) and within what a timer can hold.
-	return Number.isFinite(set) && set >= 10 && set <= 2_147_483_647 ? set : REMOTE_PING_MS;
+	return Number.isFinite(set) && set >= 10 && set <= MAX_TIMER_MS ? set : REMOTE_PING_MS;
 }

@@ -504,6 +504,21 @@ const plan = async (w: ReturnType<typeof world>, path: string, extra: Record<str
 	return { r, plan: r.status === 200 ? ((await r.clone().json()) as ArchivePlan) : null };
 };
 
+test("a month-long Access session lets a file and a folder ZIP finish after the client pauses to choose Save", async () => {
+	const w = world();
+	const remote = w.env({ owner: true, validUntil: w.clock.now() + 30 * 24 * 3600_000 });
+	const text = "More than the stream queues before the reader starts.";
+	write(join(w.proj, "d", "notes.txt"), text);
+	const { plan: p } = await plan(w, "d", {}, remote);
+	const file = await dl(w, "d/notes.txt", remote);
+	const archive = await w.call(`archive/${p?.ticket}`, {}, remote);
+	// Both bodies are backpressured. An overflowing timeout would expire them on the next turn.
+	await Bun.sleep(20);
+	expect(await file.text()).toBe(text);
+	expect(await (await unzip(archive, w.top)).text("d/notes.txt")).toBe(text);
+	expect(w.log().map((entry) => entry.status)).toEqual(["ok", "ok"]);
+});
+
 describe("a folder as a ZIP", () => {
 	function tree() {
 		const w = world();

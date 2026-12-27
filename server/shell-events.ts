@@ -11,6 +11,7 @@ import {
 	workCounts,
 } from "../shared/attention.ts";
 import type { LiveInfo } from "../shared/protocol.ts";
+import { onAccessExpiry } from "./remote-keepalive.ts";
 
 /**
  * What the macOS app is told on its own (#627): the app shows its notifications itself, from here, and keeps a menu bar
@@ -103,8 +104,6 @@ const HEARTBEAT_MS = 15_000;
 const TITLE_WAIT_MS = 1500;
 /** Chunks a reader may be behind before it is let go (one that cannot keep up is not reading). */
 const MAX_BEHIND = 64;
-/** The longest a timer may be set for (a larger delay fires at once). */
-const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface ShellEventsDeps {
 	/** The processes the server holds now. */
@@ -129,8 +128,8 @@ interface Reader {
 	lastState: ShellState;
 	/** An app of another Mac (`NOTIFY_EVENTS_PATH`): it asked, so it is sent notices whatever Settings says here. */
 	remote: boolean;
-	/** Ends a remote reader when the Access token it came in with does. */
-	expiry?: NodeJS.Timeout;
+	/** Stops watching the Access deadline when a remote reader leaves. */
+	cancelExpiry?: () => void;
 }
 
 const encoder = new TextEncoder();
@@ -263,16 +262,14 @@ export class ShellEvents {
 				this.send(reader, { t: "state", epoch: this.epoch, ...lastState });
 				if (since !== null) for (const kept of this.recent) if (kept.seq > since) this.sendKept(reader, kept);
 				if (earlier) this.askingNow(reader);
-				if (remote) {
-					const ending = reader;
-					const left = Math.min(Math.max(0, remote.validUntil - Date.now()), MAX_TIMER_MS);
-					// A server that is stopping does not wait for it.
-					ending.expiry = setTimeout(() => this.drop(ending), left).unref();
-				}
 				// A process that was never announced has a baseline now: its next change is news, what it is now is not.
 				for (const info of this.deps.lives())
 					if (!info.exited && !this.known.has(info.liveId)) this.known.set(info.liveId, factsOf(info));
 				this.heartbeat ??= setInterval(() => this.beat(), this.deps.heartbeatMs ?? HEARTBEAT_MS);
+				if (remote) {
+					const ending = reader;
+					ending.cancelExpiry = onAccessExpiry(remote.validUntil, Date.now, () => this.drop(ending));
+				}
 			},
 			cancel: () => reader && this.drop(reader),
 		});
@@ -378,7 +375,7 @@ export class ShellEvents {
 
 	private drop(reader: Reader): void {
 		if (!this.readers.delete(reader)) return;
-		clearTimeout(reader.expiry);
+		reader.cancelExpiry?.();
 		try {
 			reader.controller.close();
 		} catch {
