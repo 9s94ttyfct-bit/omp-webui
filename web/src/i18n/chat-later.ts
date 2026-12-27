@@ -15,6 +15,15 @@ export const en = {
 	slashUnknownBody:
 		"This conversation's omp has no such command, so it would send the text to the model as an ordinary message.",
 	slashSendAnyway: "Send to model anyway",
+	// Queued messages (loaded when there is a queue)
+	composerChipSteer: "Steer",
+	composerChipQueued: "Queued",
+	composerSendNowSteer: "Send now (steer)",
+	composerRemoveQueued: "Remove queued message",
+	composerEditQueued: "Edit queued message",
+	queueEditSteer: "Editing a steering message",
+	queueEditFollowUp: "Editing a queued follow-up",
+	queueEditLocked: "omp already sent this into the running response, so it can no longer be changed or removed.",
 	// The editor of a queued message (loaded when it opens)
 	queueEditLabel: "Queued message text",
 	queueEditHint: "Enter saves · Shift+Enter new line · Esc cancels",

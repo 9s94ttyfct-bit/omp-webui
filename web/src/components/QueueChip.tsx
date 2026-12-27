@@ -1,6 +1,7 @@
 import * as Popover from "@radix-ui/react-popover";
 import { Lock, X, Zap } from "lucide-react";
 import { lazy, Suspense, useRef, useState } from "react";
+import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import type { CompletionSource } from "./Completion.tsx";
 import { cx, Tip } from "./ui.tsx";

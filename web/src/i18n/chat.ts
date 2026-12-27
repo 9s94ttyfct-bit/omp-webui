@@ -6,15 +6,7 @@
  */
 export const en = {
 	// Composer
-	composerChipSteer: "Steer",
-	composerChipQueued: "Queued",
-	composerSendNowSteer: "Send now (steer)",
 	composerSteerNow: "Steer now",
-	composerRemoveQueued: "Remove queued message",
-	composerEditQueued: "Edit queued message",
-	queueEditSteer: "Editing a steering message",
-	queueEditFollowUp: "Editing a queued follow-up",
-	queueEditLocked: "omp already sent this into the running response, so it can no longer be changed or removed.",
 	queueEditGone: "omp had already taken that message, so nothing was changed.",
 	composerCommandUnwrap: "Edit /{name} as text",
 	composerCommandArgs: "Arguments of /{name}",

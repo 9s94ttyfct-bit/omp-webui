@@ -11,7 +11,7 @@ import { Button, cx } from "./ui.tsx";
 
 /**
  * What the editor of a queued message holds (`QueueChip` draws its box, which Esc closes even before this has loaded):
- * the queue is on the first page, this is not. It is there while the editor is open, and starts from the message's text.
+ * it loads when the editor opens and starts from the message's text.
  * Its field completes omp's commands and files; a `/name` omp would not run is held back as the composer holds it.
  */
 export default function QueueEdit({
