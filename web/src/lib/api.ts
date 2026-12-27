@@ -51,8 +51,38 @@ async function fail(res: Response): Promise<never> {
 	throw new ApiError(body.error ?? httpText(res), res.status, body.code, body.params);
 }
 
-export async function get<T>(path: string): Promise<T> {
-	const res = await fetch(path);
+/** A read can lose its route before the socket does. Refusals (in particular, a lost login) are not outages. */
+export function interrupted(e: unknown): boolean {
+	return (
+		e instanceof TypeError ||
+		(e instanceof DOMException && e.name === "TimeoutError") ||
+		(e instanceof ApiError && [502, 503, 504].includes(e.status))
+	);
+}
+
+/** Don't queue fresh reads behind a request suspended by WebKit. Only for idempotent reads, never for sends. */
+export async function syncRead<T>(round: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+	round.throwIfAborted();
+	const control = new AbortController();
+	// IDB and a history prefetch started by the document cannot take this signal. Stop waiting for those too.
+	const stopped = Promise.withResolvers<never>();
+	const abort = (reason: DOMException) => {
+		control.abort(reason);
+		stopped.reject(reason);
+	};
+	const cancel = () => abort(round.reason);
+	round.addEventListener("abort", cancel);
+	const timer = setTimeout(() => abort(new DOMException("Timeout", "TimeoutError")), 30_000);
+	try {
+		return await Promise.race([read(control.signal), stopped.promise]);
+	} finally {
+		clearTimeout(timer);
+		round.removeEventListener("abort", cancel);
+	}
+}
+
+export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+	const res = await fetch(path, { signal });
 	if (!res.ok) return fail(res);
 	return res.json();
 }
@@ -139,7 +169,10 @@ function prefetchTail(file: string): void {
 	const known = tails.get(q.toString());
 	early = {
 		url,
-		res: fetch(url, { headers: known ? { "if-none-match": known.etag } : {} }).catch(() => null),
+		res: fetch(url, {
+			signal: AbortSignal.timeout(EARLY_MS),
+			headers: known ? { "if-none-match": known.etag } : {},
+		}).catch(() => null),
 		at: Date.now(),
 		known,
 	};
@@ -190,6 +223,7 @@ async function loadHistory(
 	const soon = key && remember ? takeEarly(url) : null;
 	if (soon) {
 		res = await soon.res;
+		signal?.throwIfAborted();
 		// What a 304 means is what the browser held when it asked, which is not always what is held now.
 		if (res && soon.known) known = soon.known;
 	}
@@ -204,6 +238,7 @@ async function loadHistory(
 	}
 	if (!res.ok) return fail(res);
 	const answer = answerOf(await res.json());
+	signal?.throwIfAborted();
 	const etag = res.headers.get("etag");
 	if (key) {
 		if (remember) {
@@ -349,7 +384,7 @@ export const api = {
 	 * (`store.loadSessions`), so the read lives here with the other reads the first page makes; changing them is
 	 * `lib/chat-projects.ts`'s.
 	 */
-	chatProjects: () => get<ChatProjects>("/api/chat-projects"),
+	chatProjects: (signal?: AbortSignal) => get<ChatProjects>("/api/chat-projects", signal),
 	diagnostics: () => get<Diagnostics>("/api/diagnostics"),
 	/** Whether the project repository is public (the server asks GitHub, cached); null when it cannot tell. */
 	repoPublic: () => get<{ public: boolean | null }>("/api/repo"),
@@ -357,8 +392,8 @@ export const api = {
 	 * The session list. With the cursor of an earlier answer the server sends only what changed since; an answer
 	 * without a cursor (or one that is a plain array, as from any server that does not know cursors) is the whole list.
 	 */
-	sessions: async (since: string | null = null): Promise<SessionsAnswer> => {
-		const res = await fetch("/api/sessions", since ? { headers: { "x-sessions-since": since } } : undefined);
+	sessions: async (since: string | null = null, signal?: AbortSignal): Promise<SessionsAnswer> => {
+		const res = await fetch("/api/sessions", { signal, headers: since ? { "x-sessions-since": since } : undefined });
 		if (!res.ok) return fail(res);
 		const body: SessionSummary[] | { changed?: SessionSummary[]; removed?: string[] } = await res.json();
 		const cursor = res.headers.get("x-sessions-cursor");
@@ -457,7 +492,7 @@ export async function post<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const sessionActions = {
-	pins: () => get<string[]>("/api/pins"),
+	pins: (signal?: AbortSignal) => get<string[]>("/api/pins", signal),
 	setPin: (file: string, pinned: boolean) => post<string[]>("/api/pins", { file, pinned }),
 	favoriteModels: () => get<string[]>("/api/favorite-models"),
 	setFavoriteModel: (model: string, on: boolean) => post<string[]>("/api/favorite-models", { model, on }),
@@ -504,7 +539,7 @@ export const sessionActions = {
 	/** omp's `/move` of a conversation (by its file, or its process when it has none yet) to `folder`; where it is now. */
 	move: (to: { file: string | null; liveId: string | null; folder: string }) =>
 		post<{ file: string | null; cwd: string }>("/api/session/move", to),
-	archived: () => get<string[]>("/api/archive"),
+	archived: (signal?: AbortSignal) => get<string[]>("/api/archive", signal),
 	setArchived: (files: string[], archived: boolean) => post<string[]>("/api/archive", { files, archived }),
 };
 

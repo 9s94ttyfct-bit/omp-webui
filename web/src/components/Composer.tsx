@@ -29,13 +29,14 @@ import { socket } from "../lib/ws.ts";
 import { useApp } from "../store/app.ts";
 import type { SlashCommand } from "../store/live.ts";
 import { type Suggestion, useCompletion } from "./Completion.tsx";
-import { QueueChip, type QueueKind } from "./QueueChip.tsx";
+import type { QueueKind } from "./QueueChip.tsx";
 import { cx, IconButton, Kbd, Tip } from "./ui.tsx";
 
 // The choice between attaching dropped files and inserting their paths, and the chips of the text files attached, are a
 // chunk of its own: only a drop (or a draft that holds a file) fetches it.
 const DropChoice = lazy(() => import("./DropChoice.tsx"));
 const AttachedFiles = lazy(() => import("./DropChoice.tsx").then((m) => ({ default: m.AttachedFiles })));
+const QueueChip = lazy(() => import("./QueueChip.tsx").then((m) => ({ default: m.QueueChip })));
 // The command and file menu, fetched the first time it has something to list; the notice of a command omp would not run.
 const CompletionMenu = lazy(() => import("./CompletionMenu.tsx"));
 const SlashNotice = lazy(() => import("./SlashNotice.tsx").then((m) => ({ default: m.SlashNotice })));
@@ -617,25 +618,27 @@ export function Composer({
 	return (
 		<div className="relative">
 			{chips.length ? (
-				<div className="mb-2 flex flex-wrap gap-1.5" data-testid="queue">
-					{chips.map((c) => (
-						<QueueChip
-							key={c.key}
-							kind={c.q}
-							text={c.text}
-							after={c.after}
-							locked={c.locked}
-							onPromote={onPromoteQueued ? () => onPromoteQueued(c.text) : undefined}
-							onRemove={onRemoveQueued ? () => onRemoveQueued(c.text, c.q) : undefined}
-							onEdit={onEditQueued ? (next) => onEditQueued(c.text, c.q, next) : undefined}
-							source={queueSource}
-							onEditing={(value) => {
-								if (value === null) editing.current.delete(c.key);
-								else editing.current.set(c.key, value);
-							}}
-						/>
-					))}
-				</div>
+				<Suspense fallback={null}>
+					<div className="mb-2 flex flex-wrap gap-1.5" data-testid="queue">
+						{chips.map((c) => (
+							<QueueChip
+								key={c.key}
+								kind={c.q}
+								text={c.text}
+								after={c.after}
+								locked={c.locked}
+								onPromote={onPromoteQueued ? () => onPromoteQueued(c.text) : undefined}
+								onRemove={onRemoveQueued ? () => onRemoveQueued(c.text, c.q) : undefined}
+								onEdit={onEditQueued ? (next) => onEditQueued(c.text, c.q, next) : undefined}
+								source={queueSource}
+								onEditing={(value) => {
+									if (value === null) editing.current.delete(c.key);
+									else editing.current.set(c.key, value);
+								}}
+							/>
+						))}
+					</div>
+				</Suspense>
 			) : null}
 			{notice ? (
 				<Suspense fallback={null}>

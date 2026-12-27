@@ -132,6 +132,8 @@ export interface ToolCardProps {
 	args: unknown;
 	result?: AgentMessage;
 	exec?: ToolExec;
+	/** This call's unfiltered arguments or output can contain private values. Draw only its status. */
+	hideContent?: boolean;
 	/** Nothing is running that could still start or answer the call (see `RowProps.idle`): without a result it was interrupted. */
 	idle?: boolean;
 	/**
@@ -156,6 +158,7 @@ export function ToolCard({
 	args,
 	result,
 	exec,
+	hideContent,
 	idle,
 	paused,
 	calledAt,
@@ -172,7 +175,7 @@ export function ToolCard({
 	// A call that has no result and is not over: running, or about to start. Frozen while the conversation is paused.
 	const unfinished = !result && !exec?.done;
 	const frozen = !!paused && !idle && unfinished;
-	const open = toolOpen(chosen, running || frozen);
+	const open = !hideContent && toolOpen(chosen, running || frozen);
 	const isError = result?.isError ?? exec?.isError ?? false;
 	const live = exec?.result ?? exec?.partial;
 	// A call that has neither result nor live record is about to start (between the model's call and the tool's first frame), unless nothing is running any more.
@@ -200,7 +203,7 @@ export function ToolCard({
 	const shown = device ? device.tool : name;
 	const shownArgs = device ? device.args : args;
 	const Icon = ICONS[shown] ?? Wrench;
-	const summary = argSummary(shownArgs) || exec?.intent || "";
+	const summary = hideContent ? "" : argSummary(shownArgs) || exec?.intent || "";
 	const view = useMemo(
 		() => (FILE_TOOLS[name] && !device ? fileViewOf(name, args, details) : null),
 		[name, args, details, device],
@@ -208,13 +211,15 @@ export function ToolCard({
 	const images = useMemo(
 		() =>
 			imagesOf(
-				result
-					? result.content
-					: typeof live === "object" && live !== null && "content" in live
-						? live.content
-						: undefined,
+				hideContent
+					? undefined
+					: result
+						? result.content
+						: typeof live === "object" && live !== null && "content" in live
+							? live.content
+							: undefined,
 			),
-		[result, live],
+		[hideContent, result, live],
 	);
 	const hasDiff = !isError && !!view?.rows.some((r) => r.length > 0);
 	// A structured view (diff / written content) replaces the raw JSON; anything else keeps the plain layout.
@@ -267,13 +272,17 @@ export function ToolCard({
 			<button
 				type="button"
 				className="flex w-full items-center gap-2 px-3 py-2 text-left"
-				aria-expanded={open}
+				disabled={hideContent}
+				aria-expanded={hideContent ? undefined : open}
 				onClick={() => {
 					rememberToolChoice(id, !open);
 					setChosen(!open);
 				}}
 			>
-				<ChevronRight size={14} className={cx("shrink-0 text-faint transition-transform", open && "rotate-90")} />
+				<ChevronRight
+					size={14}
+					className={cx("shrink-0 text-faint transition-transform", open && "rotate-90", hideContent && "invisible")}
+				/>
 				<Icon size={15} className="shrink-0 text-muted" />
 				<span className="shrink-0 font-medium">{shown}</span>
 				{view && firstPath ? (

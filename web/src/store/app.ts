@@ -20,7 +20,7 @@ import type {
 import { create } from "zustand";
 import { t } from "../i18n/index.ts";
 import { isAccountsHelper } from "../lib/accounts-helper.ts";
-import { api, type Meta, ownerPage, sessionActions } from "../lib/api.ts";
+import { api, interrupted, type Meta, ownerPage, sessionActions, syncRead } from "../lib/api.ts";
 import { loadCommandNotes, rememberCommandNotes } from "../lib/command-notes.ts";
 import { moveDraft } from "../lib/drafts.ts";
 import { whenFree } from "../lib/leave-guard.ts";
@@ -134,6 +134,8 @@ interface AppState {
 	meta: Meta | null;
 	connected: boolean;
 	online: boolean;
+	/** Replaced on reconnect or a confirmed wake, even when the socket never closed. */
+	syncSignal: AbortSignal;
 	sessions: SessionSummary[];
 	sessionsLoaded: boolean;
 	/** Why the first load of the list failed (`sessionsLoaded` stays false); null while it loads or once it has. */
@@ -217,10 +219,13 @@ function runToastClock(id: number): void {
 	}, clock.left);
 }
 
+let syncRound = new AbortController();
+
 export const useApp = create<AppState>((set, get) => ({
 	meta: null,
 	connected: false,
 	online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+	syncSignal: syncRound.signal,
 	sessions: [],
 	favoriteModels: [],
 	archived: [],
@@ -260,6 +265,7 @@ export const useApp = create<AppState>((set, get) => ({
 	async loadSessions() {
 		// One load at a time, in the order asked: each asks for what changed since the answer before it, and whoever
 		// awaits a load finds its answer in the list.
+		const { syncSignal } = get();
 		const turn = sessionsTurn;
 		const mine = Promise.withResolvers<void>();
 		sessionsTurn = mine.promise;
@@ -267,20 +273,24 @@ export const useApp = create<AppState>((set, get) => ({
 		if (get().sessionsError !== null) set({ sessionsError: null });
 		await turn;
 		try {
+			if (syncSignal.aborted) return;
+			clearTimeout(sessionsRetry);
 			// Once there is a list, the server is asked only for what changed since its last answer.
 			const since = get().sessionsLoaded ? sessionsCursor : null;
-			const [answer, pins, archived, projects] = await Promise.all([
-				api.sessions(since),
-				sessionActions.pins().catch(() => get().pins),
-				sessionActions.archived().catch(() => get().archived),
-				// The projects come with the list they group: one read for the sidebar's list and its projects. A server that
-				// does not know them (nothing that is a list) leaves them as they are: no page keeps a conversation from
-				// opening for want of a project.
-				api
-					.chatProjects()
-					.then((answer) => (Array.isArray(answer?.projects) ? answer : null))
-					.catch(() => null),
-			]);
+			const [answer, pins, archived, projects] = await syncRead(syncSignal, (signal) =>
+				Promise.all([
+					api.sessions(since, signal),
+					sessionActions.pins(signal).catch(() => get().pins),
+					sessionActions.archived(signal).catch(() => get().archived),
+					// An older server without projects must not keep a conversation from opening.
+					api
+						.chatProjects(signal)
+						.then((answer) => (Array.isArray(answer?.projects) ? answer : null))
+						.catch(() => null),
+				]),
+			);
+			if (syncSignal.aborted) return;
+			sessionsMisses = 0;
 			sessionsCursor = answer.cursor;
 			// Rows that did not change keep their objects (and an unchanged list its array), so only what changed renders again.
 			set({
@@ -299,6 +309,11 @@ export const useApp = create<AppState>((set, get) => ({
 				sessionsError: null,
 			});
 		} catch (e) {
+			if (syncSignal.aborted) return;
+			if (interrupted(e) && socket.connected && get().online && !get().locked) {
+				sessionsRetry = setTimeout(() => void get().loadSessions(), Math.min(30_000, 1000 * 2 ** sessionsMisses++));
+				if (get().sessionsLoaded) return;
+			}
 			const error = (e as Error).message;
 			// Without a first list the sidebar says what failed (with a Retry); once there is one, it stays and a toast says so.
 			if (get().sessionsLoaded) get().toast("error", t("shell.storeLoadSessionsFailed", { error }));
@@ -636,7 +651,9 @@ async function listHolds(file: string): Promise<boolean> {
 async function seedSavedEntries(file: string): Promise<void> {
 	if (!(await listHolds(file))) return;
 	try {
-		const answer = await api.history(file, { kind: "tail" });
+		const answer = await syncRead(useApp.getState().syncSignal, (signal) =>
+			api.history(file, { kind: "tail" }, signal),
+		);
 		const own = answer.members.find((m) => m.file === answer.file);
 		const { view } = answer;
 		if (own?.entries.length && !view.later && view.leaf === view.head) noteSavedEntries(file, own.entries);
@@ -993,11 +1010,11 @@ export async function attachLive(liveId: string, afterLoss = false): Promise<boo
  * The connection is back: attach again to every process the page was listening to, to resync what it missed. Answers once
  * each has (a process that ended while the page was away is found out here).
  */
-export async function resubscribe(): Promise<void> {
+export async function resubscribe(afterLoss = true): Promise<void> {
 	await Promise.all(
 		Object.entries(useApp.getState().lives)
 			.filter(([id, live]) => !live.info.exited && !detached.has(id))
-			.map(([id]) => attachLive(id, true)),
+			.map(([id]) => attachLive(id, afterLoss)),
 	);
 }
 
@@ -1007,10 +1024,9 @@ export async function resubscribe(): Promise<void> {
  * sidebar and Settings from the first load, with the dot they have. The page listens to one when it is shown, as it does
  * to any process it let go of.
  */
-export async function showLives(): Promise<void> {
-	let listed: LiveListing[];
+export async function showLives(listed?: LiveListing[]): Promise<LiveListing[] | undefined> {
 	try {
-		listed = await socket.request<LiveListing[]>({ t: "list_lives" });
+		listed ??= await socket.request<LiveListing[]>({ t: "list_lives" });
 	} catch {
 		return; // nothing is lost: opening the conversation finds its process as usual
 	}
@@ -1042,6 +1058,7 @@ export async function showLives(): Promise<void> {
 			patchLive(info.liveId, (s) => withWork(s, info));
 		}
 	}
+	return listed;
 }
 
 /**
@@ -1170,9 +1187,14 @@ function followToProcess(file: string, liveId: string): void {
 }
 
 /** The page shows a conversation it holds no process for: if one runs it, the page listens to it. */
-function followViewedFile(): void {
+function followViewedFile(listed?: LiveListing[]): void {
 	const file = viewedFile();
-	if (file) void attachLiveForFile(file);
+	if (!file) return;
+	const running = listed?.find((l) => !l.exited && l.sessionFile === file);
+	if (listed && !running) {
+		answered.add(file);
+		endFinding(file);
+	} else void attachLiveForFile(file, running?.liveId);
 }
 
 /**
@@ -1181,10 +1203,29 @@ function followViewedFile(): void {
  * what may have changed meanwhile. The conversation is looked for once the held processes have answered: the one the page
  * shows may have ended while it was away, and another one run it since.
  */
-export function onConnected(): void {
-	void resubscribe().then(followViewedFile);
+export function onConnected(listed?: LiveListing[], initial = false): void {
+	if (!initial) {
+		// Suspended HTTP requests can outlive their connection. Start at the last *applied* cursor, not
+		// behind the old queue, and ignore even a late success from the previous round.
+		syncRound.abort();
+		syncRound = new AbortController();
+		sessionsTurn = Promise.resolve();
+		sessionsMisses = 0;
+		if (sessionsReload) clearTimeout(sessionsReload);
+		sessionsReload = null;
+	}
+	const { signal } = syncRound;
+	useApp.setState({ connected: true, online: true, syncSignal: signal });
+	// A wake probe already returned the list. The same socket can continue from a matching revision;
+	// a replacement socket needs a full read even if the server saw no revision change.
+	const subscribed = resubscribe(!listed);
+	void showLives(listed).then(async (processes) => {
+		// Don't hold up a newly started conversation on a slow read of another conversation's process.
+		const file = viewedFile();
+		if (file && liveFor(file)) await subscribed;
+		if (!signal.aborted) followViewedFile(processes);
+	});
 	void useApp.getState().loadSessions();
-	void showLives();
 }
 
 export function closeLive(liveId: string): void {
@@ -1513,6 +1554,8 @@ let sessionsReloadedAt = 0;
 let sessionsCursor: string | null = null;
 /** Ends when the load that last asked for its turn is done (see `loadSessions`). */
 let sessionsTurn: Promise<void> = Promise.resolve();
+let sessionsRetry: ReturnType<typeof setTimeout> | undefined;
+let sessionsMisses = 0;
 
 /** A session file changed: reload the list now if it has been a while, otherwise once the wait is over (one reload for every change meanwhile). */
 function scheduleSessionsReload(): void {
@@ -1804,7 +1847,7 @@ let started = false;
 export async function startApp(): Promise<void> {
 	if (started) return;
 	started = true;
-	const metaPromise = fetch("/api/meta").catch(() => null);
+	const metaPromise = requestMeta();
 	const pwaDone = import("../lib/pwa-runtime.ts")
 		.then((m) =>
 			m.pwaStart(
@@ -1869,12 +1912,12 @@ export async function startApp(): Promise<void> {
 		}
 	});
 	let first = true;
+	socket.onResume(onConnected);
 	socket.onStatus((c) => {
-		useApp.setState({ connected: c });
-		if (!c) return;
+		if (!c) return useApp.setState({ connected: false });
 		// Re-subscribe so streams resume, and resync what may have changed while disconnected
 		// (or never loaded, when the page opened with the server down).
-		onConnected();
+		onConnected(undefined, first && !!useApp.getState().meta);
 		void sessionActions
 			.favoriteModels()
 			.then((favoriteModels) => useApp.setState({ favoriteModels }))
@@ -1885,7 +1928,7 @@ export async function startApp(): Promise<void> {
 		if (hasRemoteRoutes()) void remoteApi.load();
 		first = false;
 	});
-	if (res?.ok) useApp.setState({ meta: await res.json() });
+	if (res?.ok) await applyMeta(res);
 	if (!(await pwaDone)) {
 		// Before the page connects: whether omp is installed decides what it shows.
 		await ompApi.load().catch(() => {});
@@ -1895,7 +1938,16 @@ export async function startApp(): Promise<void> {
 	socket.connect();
 }
 
+function requestMeta(): Promise<Response | null> {
+	return fetch("/api/meta", { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+}
+
+async function applyMeta(res: Response): Promise<void> {
+	const meta = await res.json().catch(() => null);
+	if (meta) useApp.setState({ meta });
+}
+
 async function loadMeta(): Promise<void> {
-	const res = await fetch("/api/meta").catch(() => null);
-	if (res?.ok) useApp.setState({ meta: await res.json() });
+	const res = await requestMeta();
+	if (res?.ok) await applyMeta(res);
 }

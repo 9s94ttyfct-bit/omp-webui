@@ -1,8 +1,9 @@
 import type { ErrorParams } from "@shared/error-info.ts";
-import { type ClientMessage, MAX_WS_MESSAGE_BYTES, type ServerMessage } from "@shared/protocol.ts";
+import { type ClientMessage, type LiveListing, MAX_WS_MESSAGE_BYTES, type ServerMessage } from "@shared/protocol.ts";
 import { ReplyAssembler } from "@shared/reply-parts.ts";
 import { t } from "../i18n/index.ts";
 import { FrameBatcher } from "./frame-batch.ts";
+import { homeScreenApp } from "./save.ts";
 import { noteMessageSent } from "./usage-days.ts";
 
 type Listener = (msg: ServerMessage) => void;
@@ -16,6 +17,10 @@ export const PONG_MS = 10_000;
 export const CONNECT_MS = 10_000;
 /** How often the connection is looked at. */
 const LOOK_MS = 5_000;
+/** Allow ordinary timer jitter; a longer gap can be a suspension even if no lifecycle event came through. */
+const GAP_MS = LOOK_MS + 1_000;
+/** A fast reply can arrive between the lifecycle events for one return. */
+const RESUME_BURST_MS = 1_000;
 /**
  * How long a request of a kind that is answered at once waits for its answer. Past it the page stops waiting: Send
  * gets its draft back with an error, Stop says it failed, and nothing disables a button for good.
@@ -108,47 +113,76 @@ export class Socket {
 	private retry = 0;
 	connected = false;
 	private statusListeners = new Set<(c: boolean) => void>();
+	private resumeListeners = new Set<(listed: LiveListing[]) => void>();
 	/** Streamed tokens wait here for the next paint, so a burst of them is one store write (see `FrameBatcher`). */
 	private inbox = new FrameBatcher((msg) => this.dispatch(msg));
 	/** The parts of big replies that have come in, until their last one does. */
 	private parts = new ReplyAssembler();
 	private watching = false;
-	/** When something last came in on the connection (`Date.now()`). */
 	private heard = 0;
-	/** The question a quiet connection was asked, while it has not been answered. */
-	private asking = false;
+	private looked = 0;
+	private away = false;
+	private resumed = -Infinity;
+	private probe: { req: string; foreground: boolean; hiddenGrace?: boolean } | null = null;
+	/** Wall-clock deadline for whichever is pending: opening, retrying, or the liveness reply. */
+	private due = Infinity;
+	private timer?: ReturnType<typeof setTimeout>;
 	/** Whether the page is finding out if its sign-in has ended (see `signedOut`). */
 	private checking = false;
 
 	connect(): void {
-		if (!this.watching) {
-			this.watching = true;
-			setInterval(() => this.look(), LOOK_MS);
-			// A tab that is hidden never paints: what was held for the paint goes out the moment it is hidden or shown again.
-			// A page that was away (a laptop asleep) finds out at once whether its connection survived.
-			if (typeof document !== "undefined")
-				document.addEventListener("visibilitychange", () => {
-					this.inbox.flush();
-					if (document.visibilityState === "visible") this.look();
-				});
+		if (this.watching) return;
+		this.watching = true;
+		this.looked = Date.now();
+		setInterval(() => this.look(), LOOK_MS);
+		if (typeof document !== "undefined") {
+			this.away = !this.visible();
+			const away = () => {
+				this.away = true;
+				this.inbox.flush();
+			};
+			const wake = () => {
+				if (this.visible()) this.look(true);
+			};
+			document.addEventListener("visibilitychange", () => (this.visible() ? wake() : away()));
+			window.addEventListener("pagehide", away);
+			window.addEventListener("pageshow", (e) => {
+				if (e.persisted) wake();
+			});
+			window.addEventListener("online", wake);
+			window.addEventListener("focus", () => {
+				// iOS can send only focus on a short return. Ordinary desktop focus isn't a wake on its own.
+				if (this.away || Date.now() - this.looked > GAP_MS || homeScreenApp()) wake();
+			});
 		}
+		this.open();
+	}
+
+	private visible(): boolean {
+		return typeof document !== "undefined" && document.visibilityState === "visible";
+	}
+
+	private schedule(ms = 0): void {
+		clearTimeout(this.timer);
+		this.due = ms ? Date.now() + ms : Infinity;
+		if (ms) this.timer = setTimeout(() => this.look(), ms);
+	}
+
+	private open(): void {
 		const proto = location.protocol === "https:" ? "wss" : "ws";
 		const ws = new WebSocket(`${proto}://${location.host}/ws`);
-		let opened = false;
 		this.ws = ws;
-		// A socket whose handshake is lost neither opens nor closes: without this the page would wait for it for good.
-		const opening = setTimeout(() => {
-			if (this.ws === ws && !this.connected) this.giveUp(ws);
-		}, CONNECT_MS);
+		this.schedule(CONNECT_MS);
 		ws.onopen = () => {
-			opened = true;
-			clearTimeout(opening);
+			if (this.ws !== ws) return;
+			this.schedule();
 			this.retry = 0;
 			this.heard = Date.now();
 			this.setConnected(true);
 			for (const m of this.queue.splice(0)) ws.send(m.text);
 		};
 		ws.onmessage = (ev) => {
+			if (this.ws !== ws) return;
 			this.heard = Date.now();
 			// A part of a big reply is heard when it arrives, which is how a slow connection is told from a dead one.
 			const part = typeof ev.data === "string" ? this.parts.push(ev.data) : null;
@@ -166,18 +200,19 @@ export class Socket {
 			this.inbox.push(msg);
 		};
 		ws.onclose = (ev) => {
-			clearTimeout(opening);
 			if (this.ws !== ws) return;
 			// Through the tunnel the server ends the socket when the Cloudflare Access token has run out. Opening the socket
 			// again with that token is refused until Cloudflare issues a new one, which it does for a page load (or shows
 			// its sign-in): so the page is loaded again, not retried.
 			if (ev.code === ACCESS_EXPIRED_CLOSE) {
+				this.ws = null;
+				this.schedule();
 				location.reload();
 				return;
 			}
 			// A socket that never opened was refused, which behind Cloudflare Access is also what a sign-in that has ended
 			// looks like.
-			if (!opened) void this.signedOut();
+			if (!this.connected) void this.signedOut();
 			this.lost();
 		};
 	}
@@ -194,7 +229,12 @@ export class Socket {
 		if (this.checking) return;
 		this.checking = true;
 		try {
-			const answer = await fetch("/api/meta", { redirect: "manual", cache: "no-store" });
+			const answer = await fetch("/api/meta", {
+				redirect: "manual",
+				cache: "no-store",
+				signal: AbortSignal.timeout(CONNECT_MS),
+			});
+			if (this.connected) return;
 			if (answer.type === "opaqueredirect") location.reload();
 			else if (answer.status === 401 || answer.status === 403) window.dispatchEvent(new Event("ompw-unauthorized"));
 		} catch {
@@ -215,6 +255,9 @@ export class Socket {
 
 	/** The connection ended (or is given up on): everything that waited on it fails, and a new one is made. */
 	private lost(): void {
+		this.ws = null;
+		this.probe = null;
+		this.schedule(Math.min(10_000, 300 * 2 ** this.retry++));
 		// What the connection said before it closed is applied before anything reacts to it closing.
 		this.inbox.flush();
 		this.setConnected(false);
@@ -228,31 +271,85 @@ export class Socket {
 		this.queue = this.queue.filter((m) => !m.req || !this.pending.has(m.req));
 		this.pending.clear();
 		this.parts.clear();
-		this.asking = false;
-		const delay = Math.min(10_000, 300 * 2 ** this.retry++);
-		setTimeout(() => this.connect(), delay);
 	}
 
-	/**
-	 * A connection can be dead without saying so: a path that drops what it carries, a server that stopped answering, a
-	 * laptop that woke up elsewhere. Nothing then ever answers a request, and the page waits for good. So a connection
-	 * nothing has been heard on for `QUIET_MS` is asked something the server answers at once, and is given up on (as
-	 * if it had closed) when `PONG_MS` pass without the answer. Anything the server says counts as hearing from it.
-	 */
-	private look(): void {
+	private look(wake = false): void {
+		const now = Date.now();
+		const gap = now - this.looked > GAP_MS;
+		this.looked = now;
+		const foreground = (wake || gap) && this.visible();
+		const away = this.away;
+		if (foreground) {
+			this.away = false;
+			this.inbox.flush();
+		}
+
 		const ws = this.ws;
-		if (!ws || !this.connected || this.asking || Date.now() - this.heard < QUIET_MS) return;
-		this.asking = true;
-		this.request({ t: "list_lives" }, { reply: PONG_MS }).then(
-			() => {
-				this.asking = false;
+		const overdue = now >= this.due;
+		if (!ws || !this.connected) {
+			if (foreground) this.resumed = now;
+			if (overdue) {
+				if (ws) this.giveUp(ws);
+				else this.open();
+			}
+			return;
+		}
+		if (ws.readyState !== WebSocket.OPEN) {
+			// Give a closing handshake time to deliver its close code (which can require signing in again).
+			if (foreground) this.resumed = now;
+			if (overdue || ws.readyState === WebSocket.CLOSED) this.giveUp(ws);
+			else if (this.due === Infinity) this.schedule(PONG_MS);
+			return;
+		}
+
+		const probe = this.probe;
+		if (probe) {
+			// A reply buffered before sleep proves neither that the route still works nor which processes run now.
+			// Replace that probe once. Other events from this same return must not move its deadline.
+			if (foreground && (!probe.foreground || gap || away)) {
+				this.pending.delete(probe.req);
+				this.ask(ws, true);
+			} else if (overdue) {
+				// A suspended timer may be delivered before the browser reports that the page is visible again.
+				if (gap && !probe.hiddenGrace) {
+					probe.hiddenGrace = true;
+					this.schedule(PONG_MS);
+				} else {
+					if (probe.foreground) this.resumed = now;
+					this.giveUp(ws);
+				}
+			}
+		} else {
+			const resume = foreground && (away || gap || now - this.resumed >= RESUME_BURST_MS);
+			if (resume || now - this.heard >= QUIET_MS) this.ask(ws, resume);
+		}
+	}
+
+	/** Both quiet heartbeats and foreground probes ask the same cheap question. Only a foreground answer updates the UI. */
+	private ask(ws: WebSocket, foreground: boolean): void {
+		const req = `r${++this.seq}`;
+		const probe = { req, foreground };
+		this.probe = probe;
+		const done = () => {
+			if (this.probe !== probe) return;
+			this.probe = null;
+			this.schedule();
+		};
+		this.pending.set(req, {
+			resolve: (listed) => {
+				done();
+				if (probe.foreground && !this.away && this.visible()) {
+					this.resumed = Date.now();
+					for (const fn of this.resumeListeners) fn(listed as LiveListing[]);
+				}
 			},
-			(e: unknown) => {
-				// Only this connection's silence ends it: one that closed meanwhile has been dealt with.
-				if (e instanceof ReplyError && e.code === "timeout" && this.ws === ws) this.giveUp(ws);
-				this.asking = false;
+			reject: done,
+			progress: () => {
+				if (!probe.foreground) this.schedule(PONG_MS);
 			},
-		);
+		});
+		this.schedule(PONG_MS);
+		ws.send(JSON.stringify({ t: "list_lives", req }));
 	}
 
 	/** Stop using a connection that does not answer, whether or not it ever says it is closed. */
@@ -293,6 +390,11 @@ export class Socket {
 	onStatus(fn: (c: boolean) => void): () => void {
 		this.statusListeners.add(fn);
 		return () => this.statusListeners.delete(fn);
+	}
+
+	onResume(fn: (listed: LiveListing[]) => void): () => void {
+		this.resumeListeners.add(fn);
+		return () => this.resumeListeners.delete(fn);
 	}
 
 	on(fn: Listener): () => void {

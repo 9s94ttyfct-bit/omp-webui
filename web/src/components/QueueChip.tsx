@@ -7,7 +7,7 @@ import { cx, Tip } from "./ui.tsx";
 
 export type QueueKind = "steering" | "followUp";
 
-// The editor, with its `/` and `@` menu, is loaded when it opens: the queue is on the first page.
+// Only editing a queued message needs the editor and its `/` and `@` menu.
 const QueueEdit = lazy(() => import("./QueueEdit.tsx"));
 
 interface Props {

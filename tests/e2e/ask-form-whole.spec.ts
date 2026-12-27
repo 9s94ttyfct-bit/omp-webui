@@ -37,11 +37,20 @@ test("a whole ask form is drawn, checked on Submit, and answered with its data",
 	const tap = await tapSocket(page);
 	await page.goto("/");
 	const liveId = await startLive(page, tap, "Ask form whole", "ask-form-whole-1");
-	tap.push({
-		t: "frame",
-		liveId,
-		frame: { type: "extension_ui_request", id: "f-1", method: "form", html: FORM, timeout: 60_000 },
+	const frame = (data: Record<string, unknown>) => tap.push({ t: "frame", liveId, frame: data });
+	const toolCallId = "call-live-form";
+	frame({ type: "agent_start" });
+	frame({
+		type: "message_start",
+		messageId: "msg-live-form",
+		message: {
+			role: "assistant",
+			content: [{ type: "toolCall", name: "ask", id: toolCallId, arguments: { html: FORM } }],
+			timestamp: Date.now(),
+		},
 	});
+	frame({ type: "tool_execution_start", toolCallId, toolName: "ask", args: { html: FORM } });
+	frame({ type: "extension_ui_request", id: "f-1", method: "form", html: FORM, timeout: 60_000 });
 	const request = page.getByTestId("ui-request");
 	await expect(request).toHaveAttribute("data-method", "form");
 	await expect(request).toContainText("omp has a question");
@@ -71,6 +80,8 @@ test("a whole ask form is drawn, checked on Submit, and answered with its data",
 	await expect(form.getByRole("group", { name: "Session store" }).getByRole("radio")).toHaveCount(2);
 	await form.getByRole("textbox", { name: "Other answer for: What to watch" }).fill("Disk I/O");
 	await form.getByRole("spinbutton", { name: "Lifetime (days)" }).fill("7");
+	const exchange = page.getByTestId("transcript").getByTestId("ask-exchange");
+	await expect(exchange).toHaveCount(0);
 	await form.getByRole("button", { name: "Submit answers" }).click();
 	await expect(request).toHaveCount(0);
 	expect(sentResponses(tap.sent)).toEqual([
@@ -78,6 +89,34 @@ test("a whole ask form is drawn, checked on Submit, and answered with its data",
 			id: "f-1",
 			data: { store: "sqlite", watch: ["cpu", "net", "Disk I/O"], ttl: 7, owner: "ops", region: "eu" },
 		},
+	]);
+	// The tool's recorded result arrives before another assistant message or a refreshed transcript.
+	frame({
+		type: "tool_execution_end",
+		toolCallId,
+		toolName: "ask",
+		isError: false,
+		result: {
+			details: {
+				answers: [
+					{ name: "store", question: "Session store", answer: "SQLite: one file" },
+					{ name: "watch", question: "What to watch", answer: "CPU, Network, Other: Disk I/O" },
+					{ name: "ttl", question: "Lifetime (days)", answer: "7" },
+					{ name: "owner", question: "Owner", answer: "ops" },
+					{ name: "region", question: "Region", answer: "EU" },
+				],
+			},
+		},
+	});
+	await expect(exchange).toHaveCount(1);
+	await expect(exchange.getByText("Session store", { exact: true })).toBeVisible();
+	await expect(exchange.getByText("What to watch", { exact: true })).toHaveCount(1);
+	await expect(exchange.getByTestId("ask-answer")).toHaveText([
+		"SQLite: one file",
+		"CPU, Network, Other: Disk I/O",
+		"7",
+		"ops",
+		"EU",
 	]);
 });
 

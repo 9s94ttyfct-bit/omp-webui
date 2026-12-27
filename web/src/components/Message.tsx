@@ -17,10 +17,11 @@ import {
 	SquareTerminal,
 	Target,
 } from "lucide-react";
-import { memo, useId, useMemo, useState } from "react";
+import { Fragment, memo, useId, useMemo, useState } from "react";
 import "../i18n/later.ts";
 import "../lib/bash-times-live.ts";
 import { useT } from "../i18n/index.ts";
+import { answeredAsk } from "../lib/answered-ask.ts";
 import { useBashDuration } from "../lib/bash-times.ts";
 import { fmtBytes } from "../lib/files-rows.ts";
 import { fmtDuration, fmtTokens } from "../lib/format.ts";
@@ -43,6 +44,7 @@ import { useToolTimerMode } from "../lib/tool-timer.ts";
 import { editedMessage, userParts } from "../lib/user-message.ts";
 import { useApp } from "../store/app.ts";
 import type { ToolExec } from "../store/live.ts";
+import { AskExchange } from "./AskExchange.tsx";
 import { AssistantError, InterruptedCalls } from "./AssistantError.tsx";
 import { CompletingField, useCompletionSource } from "./CompletingField.tsx";
 import { CopyButton, Markdown } from "./Markdown.tsx";
@@ -523,23 +525,34 @@ function AssistantMessage({ entry, message, toolResults, tools, actions, streami
 				if (b.type === "text" && b.text)
 					return <Markdown key={key} text={b.text} caret={writing && i === lastBlock ? motion : null} />;
 				if (b.type === "toolCall" && b.id) {
+					const result = toolResults.get(b.id);
+					const exec = tools[b.id];
+					const ask = b.name === "ask" ? answeredAsk(b.arguments, result, exec) : null;
 					// Keyed by its place, like the other blocks: while the arguments stream the call has a stand-in id
-					// (`pending-<i>`, see `applyDelta`), and a key that changed with it would remount the running card,
-					// restarting its spinner and dropping a choice made on it (#708).
-					return (
+					// (`pending-<i>`, see `applyDelta`). An ask's raw card keeps that key next to its exchange.
+					const card = (
 						<ToolCard
 							key={key}
 							id={b.id}
 							name={b.name ?? "tool"}
 							args={b.arguments}
-							result={toolResults.get(b.id)}
-							exec={tools[b.id]}
+							result={result}
+							exec={exec}
 							idle={idle}
+							hideContent={ask?.hideToolContent}
 							calledAt={message.completedAt}
 							paused={actions.paused}
 							onOpenSubagent={actions.openSubagent}
 							subagentOwner={actions.subagentOwner}
 						/>
+					);
+					return ask ? (
+						<Fragment key={key}>
+							{ask.exchange ? <AskExchange exchange={ask.exchange} /> : null}
+							{!ask.exchange || !ask.hideToolContent ? card : null}
+						</Fragment>
+					) : (
+						card
 					);
 				}
 				return null;

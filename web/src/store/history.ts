@@ -2,7 +2,7 @@ import type { SessionEntry, SessionFileData } from "@shared/protocol.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import type { Answer } from "../lib/answer.ts";
-import { ApiError, api, type CacheHint, type HistoryRequest } from "../lib/api.ts";
+import { ApiError, api, type CacheHint, type HistoryRequest, interrupted, syncRead } from "../lib/api.ts";
 import type { Extras } from "../lib/family.ts";
 import {
 	figuresOf,
@@ -122,7 +122,8 @@ export function endFailure(
 export function useHistory(opts: HistoryOptions): History {
 	const { file, leaf, unwritten, missingOk, refetchKey, attempt } = opts;
 	const remote = inRemoteShell();
-	const disconnected = useApp((s) => remote && (!s.connected || !s.online));
+	const disconnected = useApp((s) => !s.connected || !s.online);
+	const syncSignal = useApp((s) => s.syncSignal);
 	// Synchronous, before the first render: even one layout without members shows the loading screen.
 	const visit = remote && file && !unwritten && !opts.at ? lastVisit(file, leaf) : undefined;
 	const [held, setHeld] = useState<Held | null>(() =>
@@ -130,20 +131,12 @@ export function useHistory(opts: HistoryOptions): History {
 	);
 	const [misses, setMisses] = useState(0);
 	const [retry, setRetry] = useState(0);
-	const wasDisconnected = useRef(disconnected);
 	useEffect(() => {
-		const reconnect = wasDisconnected.current && !disconnected;
-		wasDisconnected.current = disconnected;
-		if (!remote || disconnected || !file) return;
-		if (reconnect) {
-			setRetry((n) => n + 1);
-			return;
-		}
-		// The history request can lose the network without the socket noticing.
-		if (!misses) return;
+		// HTTP can lose its route even while the socket works, including in an installed web app.
+		if (disconnected || !file || !misses) return;
 		const timer = setTimeout(() => setRetry((n) => n + 1), Math.min(30_000, 1000 * 2 ** (misses - 1)));
 		return () => clearTimeout(timer);
-	}, [disconnected, remote, file, misses]);
+	}, [disconnected, file, misses]);
 	const [empty, setEmpty] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [gone, setGone] = useState(false);
@@ -170,7 +163,7 @@ export function useHistory(opts: HistoryOptions): History {
 	/** `focus`, for the effect that asks for the end first and the window around `resume` when the end does not have it. */
 	const focusRef = useRef<(id: string) => Promise<unknown>>(async () => null);
 	/** The triggers of the last asking: a branch the page was moved to by a window it holds is not a reason to ask again. */
-	const triggers = useRef({ refetchKey, attempt, retry });
+	const triggers = useRef({ refetchKey, attempt, retry, syncSignal });
 	/**
 	 * The newest question for the end: an answer is used only while it is still the newest one. A question that is already on
 	 * its way is the answer to a trigger that repeats (the session list arriving while the end is being fetched changes
@@ -226,8 +219,9 @@ export function useHistory(opts: HistoryOptions): History {
 		const asked =
 			(triggers.current.refetchKey !== null && triggers.current.refetchKey !== refetchKey) ||
 			triggers.current.attempt !== attempt ||
-			triggers.current.retry !== retry;
-		triggers.current = { refetchKey, attempt, retry };
+			triggers.current.retry !== retry ||
+			triggers.current.syncSignal !== syncSignal;
+		triggers.current = { refetchKey, attempt, retry, syncSignal };
 		// The branch was reached through a window the page holds (a search hit on another branch): it is what is shown.
 		// And the end that is on its way for this file and branch is the answer to this trigger too.
 		if (same && !asked && (heldRef.current || (pending.current && askedMissing.current === missingOk))) return;
@@ -239,10 +233,10 @@ export function useHistory(opts: HistoryOptions): History {
 		const around = !same && first.current ? first.current : null;
 		first.current = null;
 		let hydratedAnswer: Answer | null = null;
-		const ask = async (): Promise<Answer> => {
+		const ask = async (signal: AbortSignal): Promise<Answer> => {
 			if (around) {
 				try {
-					return await api.history(file, { kind: "around", at: around, leaf });
+					return await api.history(file, { kind: "around", at: around, leaf }, signal);
 				} catch (e) {
 					// The entry is not in the file any more: the end is what there is to show.
 					if (!(e instanceof ApiError && e.code === "unknown_entry")) throw e;
@@ -251,18 +245,18 @@ export function useHistory(opts: HistoryOptions): History {
 			let cacheHint: CacheHint | undefined;
 			if (offlineCacheEnabled()) {
 				const { getCachedConversation, putCachedConversation } = await import("../lib/offline-cache.ts");
-				const cached = await getCachedConversation(file, leaf);
+				// A wake revalidates the end already on screen. Do not wait on (or replace it with) an older IDB copy.
+				const cached = same ? null : await getCachedConversation(file, leaf);
+				signal.throwIfAborted();
 				if (token !== newest.current || mine !== epoch.current) {
 					throw new DOMException("Aborted", "AbortError");
 				}
-				if (cached) {
-					if (!heldRef.current || heldRef.current.file !== file || heldRef.current.asked !== leaf) {
-						hydratedAnswer = cached.answer;
-						lastAnswer.current = cached.answer;
-						const hydrated = heldFrom(cached.answer, leaf);
-						commit(cached.stats ? withStats(hydrated, cached.stats) : hydrated);
-						setError(null);
-					}
+				if (cached && (heldRef.current?.file !== file || heldRef.current.asked !== leaf)) {
+					hydratedAnswer = cached.answer;
+					lastAnswer.current = cached.answer;
+					const hydrated = heldFrom(cached.answer, leaf);
+					commit(cached.stats ? withStats(hydrated, cached.stats) : hydrated);
+					setError(null);
 				}
 				cacheHint = {
 					knownEtag: cached?.etag ?? null,
@@ -272,11 +266,11 @@ export function useHistory(opts: HistoryOptions): History {
 					},
 				};
 			}
-			return api.history(file, { kind: "tail", leaf }, undefined, cacheHint);
+			return api.history(file, { kind: "tail", leaf }, signal, cacheHint);
 		};
-		ask()
+		syncRead(syncSignal, ask)
 			.then((answer) => {
-				if (token !== newest.current || mine !== epoch.current) return;
+				if (syncSignal.aborted || token !== newest.current || mine !== epoch.current) return;
 				// The same answer again (a 304 or IDB-hydrated 304): nothing changed, nothing is drawn again.
 				const current = heldRef.current;
 				setMisses(0);
@@ -302,16 +296,16 @@ export function useHistory(opts: HistoryOptions): History {
 			.catch((e) => {
 				if (remote && e instanceof ApiError && (e.status === 403 || e.status === 404) && e.code !== "unknown_entry")
 					forgetVisits(file);
-				if (token !== newest.current || mine !== epoch.current) return;
-				if (remote) {
-					if (e instanceof TypeError && heldRef.current?.file === file && heldRef.current.asked === leaf) {
-						setMisses((n) => n + 1);
-						return;
-					}
-					// A server refusal (or an invalid reply) is not a network outage.
+				if (syncSignal.aborted || token !== newest.current || mine !== epoch.current) return;
+				if (interrupted(e)) {
+					setMisses((n) => n + 1);
+					if (!hydratedAnswer && heldRef.current?.file === file && heldRef.current.asked === leaf) return;
+				} else {
 					setMisses(0);
-					lastAnswer.current = null;
-					commit(null);
+					if (remote) {
+						lastAnswer.current = null;
+						commit(null);
+					}
 				}
 				const hydrated = hydratedAnswer !== null && heldRef.current?.file === file;
 				switch (endFailure(e, { missingOk, hydrated })) {
@@ -337,7 +331,7 @@ export function useHistory(opts: HistoryOptions): History {
 			.finally(() => {
 				if (token === newest.current) pending.current = false;
 			});
-	}, [file, leaf, refetchKey, unwritten, missingOk, attempt, retry, remote, commit]);
+	}, [file, leaf, refetchKey, unwritten, missingOk, attempt, retry, syncSignal, remote, commit]);
 
 	// The entries the figures of the file are added to: a process's when the page has any (it holds what the file has beyond
 	// the stretch), else the stretch's. The header's chip adds them up the same way (`figuresOf`), and uses what is here.

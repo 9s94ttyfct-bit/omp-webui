@@ -236,7 +236,9 @@ test("a process that attaches to a conversation the page holds none of, which th
 	await done;
 	attached.mockRestore();
 	expect(asked).toHaveBeenCalledTimes(1);
-	expect(asked.mock.calls[0]).toEqual(["/x/seed-held.jsonl", { kind: "tail" }]);
+	const [file, request] = asked.mock.calls[0];
+	expect(file).toBe("/x/seed-held.jsonl");
+	expect(request).toEqual({ kind: "tail" });
 	asked.mockRestore();
 	// Not the whole conversation over the socket: the process says what came after the end the page was given.
 	expect(entriesCalls()).toEqual([{ type: "get_entries", since: "b" }]);

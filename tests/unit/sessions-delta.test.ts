@@ -2,7 +2,7 @@ import "./browser-globals.ts";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { SessionSummary } from "../../shared/protocol.ts";
 import { applySessionChanges } from "../../web/src/lib/share.ts";
-import { useApp } from "../../web/src/store/app.ts";
+import { onConnected, useApp } from "../../web/src/store/app.ts";
 import { installGlobals, restoreGlobals } from "./browser-globals.ts";
 
 /**
@@ -118,6 +118,32 @@ test("a full list in answer to a cursor (the server forgot it) replaces the list
 	served.push({ since: "e2.0", answer: delta([], [], "e2.0") });
 	await useApp.getState().loadSessions();
 	expect(asked).toEqual([null, "e1.1", "e2.0"]);
+});
+
+test("a wake skips a stalled list and its queue, and a late response cannot roll back the rows or cursor", async () => {
+	served.push({ since: null, answer: full([summary(1)], "e1.1") });
+	await useApp.getState().loadSessions();
+	const slow = Promise.withResolvers<Response>();
+	const cursors: (string | null)[] = [];
+	fetchSpy?.mockRestore();
+	fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
+		if (String(input) !== "/api/sessions") return Response.json([]);
+		cursors.push(new Headers(init?.headers).get("x-sessions-since"));
+		if (cursors.length === 1) return slow.promise;
+		return delta([summary(3)], ["/sessions/1.jsonl"], "e1.3")();
+	}) as typeof fetch);
+	const old = useApp.getState().loadSessions();
+	const queued = useApp.getState().loadSessions();
+	await Promise.resolve();
+	onConnected([]);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	expect(files(useApp.getState().sessions)).toEqual(["/sessions/3.jsonl"]);
+	slow.resolve(full([summary(2)], "e1.2")());
+	await Promise.all([old, queued]);
+	await useApp.getState().loadSessions();
+	expect(cursors).toEqual(["e1.1", "e1.1", "e1.3"]);
+	expect(files(useApp.getState().sessions)).toEqual(["/sessions/3.jsonl"]);
+	expect(useApp.getState().toasts).toEqual([]);
 });
 
 test("overlapping loads run one after the other, each asking since the answer before it", async () => {

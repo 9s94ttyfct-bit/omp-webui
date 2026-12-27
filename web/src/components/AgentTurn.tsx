@@ -2,6 +2,7 @@ import { ChevronRight, CircleAlert, OctagonAlert, Wrench } from "lucide-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
+import { answeredAsk } from "../lib/answered-ask.ts";
 import { atEndOf } from "../lib/follow-end.ts";
 import { fmtDuration } from "../lib/format.ts";
 import { LiveKeys } from "../lib/live-keys.ts";
@@ -11,6 +12,7 @@ import { unresolvedStop } from "../lib/retry.ts";
 import type { AgentTurn } from "../lib/turns.ts";
 import { useApp } from "../store/app.ts";
 import type { OverlayMessage, ToolExec } from "../store/live.ts";
+import { AskExchange } from "./AskExchange.tsx";
 import { changedTools, EntryNote, type MessageActions, MessageRow, sameToolState, TurnFooter } from "./Message.tsx";
 import { cx } from "./ui.tsx";
 
@@ -331,9 +333,27 @@ export function AgentTurnBlock({
 	// Folded steps would hide their thinking from someone who asked to keep it expanded: open the turn instead.
 	const expanded = chosen ?? (held || (keepThinkingOpen && collapsible && thinksBeforeAnswer(turn, answerEntry?.id)));
 	const collapsed = collapsible && !expanded;
-	// The answer stays, and so does what the reader must not miss (a failed end, an advisor's blockers, a model fallback).
+	// Keep the answer and pinned notices whole. In otherwise folded steps, show only the questions the person answered.
+	// A whole step already draws its own exchanges, so the two paths never draw the same ask together.
+	let foldedAsks: Map<string, ReactNode[]> | undefined;
 	const visibleRows = collapsed
-		? turn.rows.filter((e) => e.id === answerEntry?.id || e.id === failedEntry?.id || isPinned(e))
+		? turn.rows.filter((e) => {
+				if (e.id === answerEntry?.id || e.id === failedEntry?.id || isPinned(e)) return true;
+				const m = messageOf(e);
+				if (m?.role !== "assistant") return false;
+				let exchanges: ReactNode[] | undefined;
+				for (const b of blocks(m)) {
+					if (b.type !== "toolCall" || b.name !== "ask" || !b.id) continue;
+					const { exchange } = answeredAsk(b.arguments, toolResults.get(b.id), tools[b.id]);
+					if (!exchange) continue;
+					exchanges ??= [];
+					exchanges.push(<AskExchange key={b.id} exchange={exchange} />);
+				}
+				if (!exchanges) return false;
+				foldedAsks ??= new Map();
+				foldedAsks.set(e.id, exchanges);
+				return true;
+			})
 		: turn.rows;
 
 	// A search hit in this turn: the turn opens, and the rows around the hit are drawn and stay so. The page clears its
@@ -462,6 +482,13 @@ export function AgentTurnBlock({
 			) : null}
 			{[
 				...visibleRows.slice(drawn.savedFrom, end).map((e) => {
+					const asks = foldedAsks?.get(e.id);
+					if (asks)
+						return (
+							<div key={keys.entry(e)} data-entry-id={e.id}>
+								{asks}
+							</div>
+						);
 					const m = messageOf(e);
 					if (!m) return <EntryNote key={e.id} entry={e} />;
 					return (

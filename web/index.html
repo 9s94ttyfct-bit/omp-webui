@@ -57,7 +57,8 @@
 					const at = /^#\/s\/([^/]+)$/.exec(location.hash);
 					if (!at) return;
 					const url = `/api/family?${new URLSearchParams({ file: decodeURIComponent(at[1]), view: "tail" })}`;
-					window.__ompwEarly = { url, res: fetch(url).catch(() => null), at: Date.now() };
+					const res = fetch(url, { signal: AbortSignal.timeout(30_000) }).catch(() => null);
+					window.__ompwEarly = { url, res, at: Date.now() };
 				} catch {
 					// An address that is not one: the application finds out for itself.
 				}

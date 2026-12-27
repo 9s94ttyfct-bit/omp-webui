@@ -81,7 +81,7 @@ async function request(path: string, body?: unknown): Promise<OmpSnapshot> {
 	const res = await fetch(
 		path,
 		body === undefined
-			? undefined
+			? { signal: AbortSignal.timeout(15_000) }
 			: {
 					method: "POST",
 					headers: { "content-type": "application/json", "x-omp-webui": "1" },

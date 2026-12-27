@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "bun:test";
+import { afterEach, beforeEach, expect, test, vi } from "bun:test";
+import type { LiveListing } from "../../shared/protocol.ts";
 import { replyMessages } from "../../shared/reply-parts.ts";
 import { CONNECT_MS, PONG_MS, QUIET_MS, REPLY_MS, ReplyError, Socket } from "../../web/src/lib/ws.ts";
 
@@ -12,6 +13,7 @@ import { CONNECT_MS, PONG_MS, QUIET_MS, REPLY_MS, ReplyError, Socket } from "../
 /** Minimal stand-in for the browser WebSocket: the test drives open/close/messages. */
 class FakeWS {
 	static OPEN = 1;
+	static CLOSING = 2;
 	static instances: FakeWS[] = [];
 	readyState = 0;
 	sent: { t?: string; req?: string; command?: { type?: string } }[] = [];
@@ -52,23 +54,74 @@ class FakeWS {
 
 const saved = {
 	WebSocket: globalThis.WebSocket,
+	document: globalThis.document,
 	fetch: globalThis.fetch,
-	location: (globalThis as { location?: unknown }).location,
+	location: globalThis.location,
+	window: globalThis.window,
 };
-beforeAll(() => {
-	Object.assign(globalThis, { WebSocket: FakeWS, location: { protocol: "http:", host: "127.0.0.1:1" } });
-});
-afterAll(() => {
-	Object.assign(globalThis, saved);
-});
+let restoreClock: (() => void) | undefined;
+let suspendedTime = 0;
 beforeEach(() => {
 	vi.useFakeTimers();
 	FakeWS.instances = [];
+	Object.assign(globalThis, {
+		WebSocket: FakeWS,
+		location: { protocol: "http:", host: "127.0.0.1:1", reload: vi.fn() },
+	});
 });
 afterEach(() => {
+	restoreClock?.();
+	restoreClock = undefined;
+	suspendedTime = 0;
 	vi.useRealTimers();
-	globalThis.fetch = saved.fetch;
+	Object.assign(globalThis, saved);
 });
+
+/** Wall time passed while the browser did not run any timer callbacks. */
+function suspendFor(ms: number): void {
+	if (!restoreClock) {
+		const now = Date.now;
+		const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + suspendedTime);
+		restoreClock = () => clock.mockRestore();
+	}
+	suspendedTime += ms;
+}
+
+function browserPage(visibilityState: DocumentVisibilityState = "visible") {
+	const doc = Object.assign(new EventTarget(), { visibilityState });
+	const win = new EventTarget();
+	Object.assign(globalThis, { document: doc, window: win });
+	return {
+		win,
+		doc,
+		visibility(state: DocumentVisibilityState) {
+			doc.visibilityState = state;
+			doc.dispatchEvent(new Event("visibilitychange"));
+		},
+		transition(type: "pagehide" | "pageshow", persisted = true) {
+			win.dispatchEvent(Object.assign(new Event(type), { persisted }));
+		},
+	};
+}
+
+const listed: LiveListing[] = [
+	{
+		liveId: "L1",
+		pid: 42,
+		cwd: "/tmp",
+		sessionFile: null,
+		sessionId: null,
+		args: [],
+		startedAt: 0,
+		pausedAt: null,
+		mode: "full",
+		streaming: false,
+		exited: false,
+		subscribers: 1,
+		busy: false,
+		holding: null,
+	},
+];
 
 /** A connected socket whose server answers whatever `answers` says it does. */
 function connected() {
@@ -103,19 +156,171 @@ const outcomeOf = (p: Promise<unknown>) =>
 		(e: ReplyError) => ({ failed: e.code }),
 	);
 
-test("a connection that says nothing for a while is asked something, and stays while it answers", async () => {
+test("a connection that says nothing for a while is asked something, and stays while it answers", () => {
 	const { ws, status } = connected();
 	vi.advanceTimersByTime(QUIET_MS + 6000);
 	expect(ws.pings()).toHaveLength(1);
 	ws.reply(lastReq(ws), []);
-	// Bun 1.5 advances timer callbacks without running the ping promise's continuation.
-	await Promise.resolve();
 	vi.advanceTimersByTime(QUIET_MS + 6000);
 	expect(ws.pings()).toHaveLength(2);
 	ws.reply(lastReq(ws), []);
 	vi.advanceTimersByTime(PONG_MS * 3);
 	expect(status).toEqual([true]);
 	expect(ws.closed).toBe(false);
+});
+
+test("a short background return flushes held tokens and refreshes a healthy socket once", () => {
+	const page = browserPage();
+	const { s, ws, status } = connected();
+	const resume = vi.fn();
+	const frame = vi.fn();
+	s.onResume(resume);
+	s.on(frame);
+	page.transition("pageshow", false);
+	page.win.dispatchEvent(new Event("focus"));
+	expect(ws.pings()).toHaveLength(0);
+
+	page.visibility("hidden");
+	ws.say({ t: "frame", liveId: "L1", frame: { type: "message_update" } });
+	expect(frame).not.toHaveBeenCalled();
+	page.visibility("visible");
+	expect(frame).toHaveBeenCalledTimes(1);
+	expect(ws.pings()).toHaveLength(1);
+	page.win.dispatchEvent(new Event("focus"));
+	ws.reply(lastReq(ws), listed);
+	// The online/pageshow part of the burst may not arrive until after the fast list reply.
+	page.win.dispatchEvent(new Event("online"));
+	page.transition("pageshow");
+	expect(ws.pings()).toHaveLength(1);
+	expect(resume.mock.calls).toEqual([[listed]]);
+	expect(status).toEqual([true]);
+	expect(ws.closed).toBe(false);
+	expect(FakeWS.instances).toEqual([ws]);
+
+	vi.advanceTimersByTime(QUIET_MS);
+	expect(ws.pings()).toHaveLength(2);
+	ws.reply(lastReq(ws), []);
+	expect(resume.mock.calls).toEqual([[listed]]);
+});
+
+test("persisted pageshow and focus recover even if the page forgot to send visibilitychange", () => {
+	const page = browserPage("hidden");
+	const { s, ws, status } = connected();
+	const resume = vi.fn();
+	s.onResume(resume);
+	page.win.dispatchEvent(new Event("focus"));
+	expect(ws.pings()).toHaveLength(0);
+
+	page.doc.visibilityState = "visible";
+	page.transition("pageshow");
+	expect(ws.pings()).toHaveLength(1);
+	ws.reply(lastReq(ws), listed);
+	page.transition("pagehide");
+	page.win.dispatchEvent(new Event("focus"));
+	expect(ws.pings()).toHaveLength(2);
+	ws.reply(lastReq(ws), []);
+	expect(resume.mock.calls).toEqual([[listed], [[]]]);
+	expect(status).toEqual([true]);
+});
+
+test("focus alone on the iOS Home Screen app can detect even a short return", () => {
+	const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+	Object.defineProperty(globalThis, "navigator", {
+		configurable: true,
+		value: { standalone: true, maxTouchPoints: 1 },
+	});
+	try {
+		const page = browserPage();
+		const { s, ws } = connected();
+		const resume = vi.fn();
+		s.onResume(resume);
+		page.win.dispatchEvent(new Event("focus"));
+		expect(ws.pings()).toHaveLength(1);
+		ws.reply(lastReq(ws), listed);
+		expect(resume.mock.calls).toEqual([[listed]]);
+	} finally {
+		if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor);
+	}
+});
+
+test("a reply buffered before sleep cannot certify a dead connection or supply the foreground listing", () => {
+	const page = browserPage();
+	const { s, ws, status } = connected();
+	const resume = vi.fn();
+	s.onResume(resume);
+	vi.advanceTimersByTime(QUIET_MS);
+	const stale = lastReq(ws);
+	page.visibility("hidden");
+	suspendFor(60_000);
+	page.visibility("visible");
+	ws.reply(stale, listed);
+	expect(resume).not.toHaveBeenCalled();
+	expect(ws.closed).toBe(false);
+
+	vi.advanceTimersByTime(PONG_MS - 100);
+	page.win.dispatchEvent(new Event("online"));
+	page.transition("pageshow");
+	page.win.dispatchEvent(new Event("focus"));
+	expect(ws.closed).toBe(false);
+	vi.advanceTimersByTime(100);
+	expect(ws.closed).toBe(true);
+	expect(status).toEqual([true, false]);
+	expect(resume).not.toHaveBeenCalled();
+
+	vi.advanceTimersByTime(300);
+	const next = FakeWS.instances.at(-1) as FakeWS;
+	next.open();
+	expect(FakeWS.instances).toHaveLength(2);
+	expect(next.pings()).toHaveLength(0);
+	expect(status).toEqual([true, false, true]);
+	expect(resume).not.toHaveBeenCalled();
+});
+
+test("a gap in timers detects suspension without lifecycle events or a quiet socket", () => {
+	browserPage();
+	const { s, ws, status } = connected();
+	const resume = vi.fn();
+	s.onResume(resume);
+	suspendFor(60_000);
+	ws.say({ t: "hello", ompVersion: "x", serverVersion: "y", time: 0 });
+	vi.advanceTimersByTime(5_000);
+	expect(ws.pings()).toHaveLength(1);
+	ws.reply(lastReq(ws), listed);
+	expect(resume.mock.calls).toEqual([[listed]]);
+	expect(status).toEqual([true]);
+});
+
+test("waking honors overdue handshake and retry deadlines without making duplicate sockets", () => {
+	const page = browserPage();
+	const s = new Socket();
+	const status: boolean[] = [];
+	const resume = vi.fn();
+	s.onStatus((c) => status.push(c));
+	s.onResume(resume);
+	s.connect();
+	const first = FakeWS.instances.at(-1) as FakeWS;
+	const staleOpen = first.onopen;
+	const staleClose = first.onclose;
+
+	suspendFor(CONNECT_MS + 1);
+	page.win.dispatchEvent(new Event("online"));
+	page.transition("pageshow");
+	expect(first.closed).toBe(true);
+	expect(FakeWS.instances).toEqual([first]);
+	suspendFor(300);
+	page.win.dispatchEvent(new Event("online"));
+	page.transition("pageshow");
+	vi.advanceTimersByTime(300);
+	expect(FakeWS.instances).toHaveLength(2);
+	const next = FakeWS.instances.at(-1) as FakeWS;
+	next.open();
+	page.transition("pageshow");
+	expect(next.pings()).toHaveLength(0);
+	staleOpen?.();
+	staleClose?.({ code: 4401 });
+	expect(location.reload).not.toHaveBeenCalled();
+	expect(status).toEqual([false, true]);
+	expect(resume).not.toHaveBeenCalled();
 });
 
 test("a connection that is heard from is not asked anything", () => {
@@ -281,6 +486,20 @@ test("a socket the server ended because the Cloudflare Access token ran out load
 	vi.advanceTimersByTime(QUIET_MS - 1000);
 	expect(FakeWS.instances).toHaveLength(1);
 	expect(status).toEqual([true]);
+});
+
+test("a return while the socket is closing still honors the Access expiry close code", () => {
+	const page = browserPage();
+	const { ws, status } = connected();
+	ws.readyState = FakeWS.CLOSING;
+	page.win.dispatchEvent(new Event("online"));
+	expect(ws.pings()).toHaveLength(0);
+	expect(ws.closed).toBe(false);
+	ws.onclose?.({ code: 4401 });
+	vi.advanceTimersByTime(PONG_MS);
+	expect(location.reload).toHaveBeenCalledTimes(1);
+	expect(status).toEqual([true]);
+	expect(FakeWS.instances).toEqual([ws]);
 });
 
 test("any other end of the connection is retried, not a reload", () => {
