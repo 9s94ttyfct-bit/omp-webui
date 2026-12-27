@@ -187,7 +187,8 @@ jobs:
   macos:
     name: macOS arm64
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
+    # GitHub's Apple silicon pool can expire in the queue. Xcode and Bun target arm64 explicitly.
+    runs-on: macos-26-intel
     timeout-minutes: 40
     env:
       OMPW_TEST_WORKERS: 2
@@ -198,7 +199,12 @@ jobs:
       - *omp
       - run: bun run test:mac
       - run: bun run app
-      - run: codesign --verify --deep --strict dist/omp-webui.app
+      - name: Verify Apple silicon binaries and bundle
+        run: |
+          app=dist/omp-webui.app
+          lipo "$app/Contents/MacOS/omp-webui" -verify_arch arm64
+          lipo "$app/Contents/Resources/omp-webui-server" -verify_arch arm64
+          codesign --verify --deep --strict "$app"
       - if: inputs.release == ''
         run: bun scripts/dmg.ts --plain
       - name: Preserve framework symlinks and executable modes
@@ -220,7 +226,7 @@ jobs:
       github.event_name == 'workflow_dispatch' && inputs.release != '' &&
       github.repository == '9s94ttyfct-bit/omp-webui' && github.ref == 'refs/heads/main'
     environment: macos-release
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     # Fresh VM: no dependency installs, tests or build processes have access to the signing key.
     steps:

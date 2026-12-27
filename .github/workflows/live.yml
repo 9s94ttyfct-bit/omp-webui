@@ -12,7 +12,7 @@ jobs:
   live:
     if: github.repository == '9s94ttyfct-bit/omp-webui' && github.ref == 'refs/heads/main'
     environment: live-tests
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - name: Require a dedicated test credential
