@@ -11,6 +11,8 @@ export const en = {
 	loading: "Loading…",
 	language: "Language",
 	connectionLost: "Connection lost",
+	sendRejected: "The server did not accept the message.",
+	sendUnconfirmed: "Delivery could not be confirmed. Your draft was kept. Check the conversation before resending.",
 	noAnswer: "No answer from the server in {s} s",
 	messageTooLarge:
 		"This message is too large to send ({size} MiB; the limit is {limit} MiB). Shorten it or attach fewer images.",

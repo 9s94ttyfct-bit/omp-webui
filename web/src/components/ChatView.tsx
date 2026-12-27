@@ -924,7 +924,8 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 				await fn();
 				return true;
 			} catch (e) {
-				toast("error", translate("chat.runError", { label, error: (e as Error).message }));
+				if (e instanceof ReplyError && e.code === "send-unconfirmed") toast("warning", e.message);
+				else toast("error", translate("chat.runError", { label, error: (e as Error).message }));
 				return false;
 			} finally {
 				setBusy(false);

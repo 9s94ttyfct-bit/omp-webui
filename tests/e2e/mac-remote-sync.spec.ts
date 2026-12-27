@@ -1,3 +1,5 @@
+import { solidPng } from "../support/chat-session.ts";
+import { attachPicked } from "../support/drop-files.ts";
 import * as omp from "../support/omp-frames.ts";
 import { show, startWorld } from "../support/two-pages.ts";
 import { expect, type Page, test, webkit } from "./fixtures.ts";
@@ -80,6 +82,58 @@ test("a Mac window catches up without a visibility event, and reconnects to a re
 		await expect(draft).toHaveValue("Only on the remote Mac");
 		await expect(mac.getByTestId("chat-title")).toHaveText(title);
 		expect(await mac.evaluate(() => window.macLink)).toContain("reconnecting");
+	} finally {
+		await safari.close();
+		await pages.close();
+		await world.stop();
+	}
+});
+
+test("the remote Mac loses the acknowledgement, not the send or the next draft", async ({ browser }) => {
+	const world = await startWorld();
+	const title = "Image delivery";
+	const file = world.seed(49, title);
+	const pages = await world.open(browser);
+	const safari = await webkit.launch({ channel: undefined });
+	try {
+		await show(pages.local, title);
+		await pages.local.getByTestId("composer").fill("Start the conversation");
+		await pages.local.getByTestId("send").click();
+		await world.finish(await world.turnOf(file));
+		await expect(pages.local.getByTestId("stop")).toHaveCount(0);
+
+		const mac = await safari.newPage({ storageState: await pages.remote.context().storageState() });
+		await macWindow(mac);
+		await mac.goto(`${world.tunnel.url}/#/s/${encodeURIComponent(file)}`);
+		await expect(mac.getByTestId("msg-user").last()).toContainText("Start the conversation");
+		await expect.poll(() => state(mac)).toBe("connected");
+		const composer = mac.getByTestId("composer");
+		const text = "Please check these four screenshots";
+		const pictures = [1, 2, 3, 4].map((i) => ({
+			name: `shot-${i}.png`,
+			mimeType: "image/png",
+			buffer: solidPng(100 + i, 80),
+		}));
+		await attachPicked(mac, pictures);
+		const thumbs = mac.getByRole("img", { name: /shot-\d\.png/ });
+		await expect(thumbs).toHaveCount(4);
+		await composer.fill(text);
+		world.tunnel.cutReplies();
+		await mac.getByTestId("send").click();
+		await expect(pages.local.getByTestId("msg-user").last()).toContainText(text);
+		await composer.fill("Keep this next draft");
+		await world.disconnect("remote", pages);
+		await expect.poll(() => state(mac)).toBe("reconnecting");
+		await world.reconnect("remote", pages);
+		await expect.poll(() => state(mac)).toBe("connected");
+		await expect(mac.getByTestId("msg-user").filter({ hasText: text })).toHaveCount(1);
+		await expect(mac.getByTestId("send")).toBeEnabled();
+		await expect(composer).toHaveValue("Keep this next draft");
+		await expect(thumbs).toHaveCount(0);
+		await expect(mac.getByTestId("toast").filter({ hasText: /Send failed|Delivery could not/ })).toHaveCount(0);
+		const sent = world.received().filter((c) => c.type === "prompt" && c.message === text);
+		expect(sent).toHaveLength(1);
+		expect(sent[0].images).toHaveLength(4);
 	} finally {
 		await safari.close();
 		await pages.close();

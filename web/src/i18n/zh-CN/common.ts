@@ -16,6 +16,8 @@ export const zh: Record<keyof typeof en, string> = {
 	showMore: "展开",
 	showLess: "收起",
 	connectionLost: "连接已断开",
+	sendRejected: "服务器未接受这条消息。",
+	sendUnconfirmed: "无法确认消息是否送达，已保留草稿。请先查看对话，再决定是否重发。",
 	noAnswer: "服务器 {s} 秒内没有响应",
 	messageTooLarge: "这条消息太大，无法发送（{size} MiB；上限是 {limit} MiB）。请缩短内容或少附几张图片。",
 	badReply: "无法读取服务器的回复",

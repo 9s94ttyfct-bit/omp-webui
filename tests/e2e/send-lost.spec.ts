@@ -1,3 +1,4 @@
+import { attachPicked, PIXEL_PNG } from "../support/drop-files.ts";
 import { ownSession, sessionRow } from "../support/live.ts";
 import { expect, test } from "./fixtures.ts";
 
@@ -44,4 +45,45 @@ test("a prompt acknowledged by the server and then cut off by the connection end
 	// The message is omp's now: the draft is not put back in the composer for a second send, and nothing says it failed.
 	await expect(composer).toHaveValue("");
 	await expect(page.getByText("Send failed")).toHaveCount(0);
+});
+
+test("a lost upload keeps the attachment and both drafts without resubmitting or claiming delivery", async ({
+	page,
+}) => {
+	const title = "Interrupted upload";
+	ownSession(0xe2, title);
+	let attempts = 0;
+	const resume = Promise.withResolvers<void>();
+	await page.routeWebSocket(/\/ws$/, (ws) => {
+		const server = ws.connectToServer();
+		ws.onMessage((raw) => {
+			const msg = JSON.parse(String(raw));
+			if (msg.t === "rpc" && msg.command?.type === "prompt") {
+				attempts++;
+				void server.close();
+				void ws.close();
+			} else if (msg.t === "send_status") {
+				void resume.promise.then(() => server.send(raw));
+			} else server.send(raw);
+		});
+		server.onMessage((raw) => ws.send(raw));
+	});
+	await page.goto("/");
+	await sessionRow(page, title).click();
+	await expect(page.getByTestId("chat-title")).toBeVisible();
+	const composer = page.getByTestId("composer");
+	await composer.fill("First draft");
+	await attachPicked(page, { name: "kept.png", mimeType: "image/png", buffer: Buffer.from(PIXEL_PNG) });
+	const thumb = page.getByRole("img", { name: "kept.png" });
+	await expect(thumb).toBeVisible();
+	await page.getByTestId("send").click();
+	await expect.poll(() => attempts).toBe(1);
+	await expect(thumb).toHaveCount(0);
+	await composer.fill("Next draft");
+	resume.resolve();
+	await expect(page.getByTestId("toast").filter({ hasText: "Delivery could not be confirmed" })).toBeVisible();
+	await expect(composer).toHaveValue("First draft\n\nNext draft");
+	await expect(thumb).toBeVisible();
+	await expect(page.getByTestId("send")).toBeEnabled();
+	expect(attempts).toBe(1);
 });

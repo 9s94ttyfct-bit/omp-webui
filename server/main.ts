@@ -135,6 +135,7 @@ import { RemoteRun, RemoteRunError } from "./remote-run/service.ts";
 import { RemoteSignIns } from "./remote-run/sign-ins.ts";
 import { SavedMacs, savedMacsPath } from "./saved-macs.ts";
 import type { SemanticService } from "./semantic/service.ts";
+import { SendReceipts } from "./send-receipts.ts";
 import {
 	ListPref,
 	SessionActions,
@@ -3090,8 +3091,14 @@ async function api(req: Request, url: URL, peer: string | undefined): Promise<Re
 
 // ------------------------------------------------------------------ websocket
 
-async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage): Promise<void> {
+const sendReceipts = new SendReceipts();
+const sender = ({ remote, local }: WsData) => (remote ? `access:${remote.email}` : local ? "local" : "network");
+
+async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage, record?: (accepted: boolean) => void) {
 	const reply = (m: ServerMessage): void => {
+		// Record the outcome even when the original socket's outbox has already been abandoned.
+		if (m.t === "ack") record?.(true);
+		else if (m.t === "reply") record?.(m.ok);
 		ws.data.out?.send(JSON.stringify(m));
 	};
 	const attach = (live: Live) => {
@@ -3225,6 +3232,10 @@ async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage): Prom
 			await pool.get(msg.liveId)?.end();
 			return reply({ t: "reply", req: msg.req, ok: true });
 		}
+		case "send_status": {
+			const data = await sendReceipts.lookup(msg.sendId, msg.liveId, sender(ws.data));
+			return reply({ t: "reply", req: msg.req, ok: true, data });
+		}
 		case "rpc": {
 			const live = pool.get(msg.liveId);
 			if (!live)
@@ -3293,6 +3304,7 @@ async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage): Prom
 			// parts, in one go: the page hears each as it arrives, which a connection that is slow to carry it needs to be
 			// taken for alive (see `shared/reply-parts.ts`), and nothing else is sent between them.
 			if (r.success && r.rawData !== undefined) {
+				record?.(true);
 				for (const part of replyMessages(msg.req, r.rawData)) ws.data.out?.send(part);
 				return;
 			}
@@ -3833,9 +3845,13 @@ const listen = (hostname: string, port: number) =>
 				} catch {
 					return;
 				}
+				let record: ((accepted: boolean) => void) | undefined;
 				try {
-					await handle(ws, msg);
+					if (msg.t === "rpc" && msg.ack === true && msg.sendId !== undefined)
+						record = sendReceipts.begin(msg.sendId, msg.liveId, sender(ws.data));
+					await handle(ws, msg, record);
 				} catch (e) {
+					record?.(false);
 					if ("req" in msg)
 						ws.data.out?.send(
 							JSON.stringify({

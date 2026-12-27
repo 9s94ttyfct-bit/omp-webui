@@ -71,6 +71,7 @@ test("a prompt sent during a compaction is acknowledged at once and answered whe
 		// The prompt, asking to be acknowledged as the page does, and what the connection says about it, in order.
 		const events: string[] = [];
 		const req = crypto.randomUUID();
+		const sendId = crypto.randomUUID();
 		void messageWhere(ws, (m) => m.t === "ack" && m.req === req).then(() => events.push("ack"));
 		const answered = messageWhere(ws, (m) => m.t === "reply" && m.req === req).then(() => events.push("reply"));
 		void compacted.then(() => events.push("compaction over"));
@@ -81,6 +82,7 @@ test("a prompt sent during a compaction is acknowledged at once and answered whe
 				liveId: info.liveId,
 				command: { type: "prompt", message: "while it compacts" },
 				ack: true,
+				sendId,
 			}),
 		);
 		// Not awaited for ever: a server that does not acknowledge fails here, not at the test's own deadline.
@@ -88,6 +90,15 @@ test("a prompt sent during a compaction is acknowledged at once and answered whe
 		// Acknowledged with the compaction still running (its summary is held until the test lets it go), so nothing for the
 		// page to bound but that.
 		expect(events).toEqual(["ack"]);
+		const next = await connect(s);
+		try {
+			const status = { t: "send_status", liveId: info.liveId, sendId };
+			expect(await request(next, { ...status, liveId: "L-other" })).toBeNull();
+			expect(await request(next, status)).toBe(true);
+			expect(await request(next, status)).toBe(true);
+		} finally {
+			next.close();
+		}
 		release();
 		await answered;
 		// omp held it: its answer came after the compaction, not before.

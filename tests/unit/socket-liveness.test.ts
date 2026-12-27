@@ -16,7 +16,7 @@ class FakeWS {
 	static CLOSING = 2;
 	static instances: FakeWS[] = [];
 	readyState = 0;
-	sent: { t?: string; req?: string; command?: { type?: string } }[] = [];
+	sent: { t?: string; req?: string; sendId?: string; command?: { type?: string } }[] = [];
 	closed = false;
 	onopen: (() => void) | null = null;
 	onclose: ((ev: { code: number }) => void) | null = null;
@@ -531,21 +531,59 @@ test("a prompt the server has handed to omp is not failed by a connection that e
 	expect(await goal).toEqual({ answer: undefined });
 });
 
-test("a prompt the server has not acknowledged when the connection ends is failed, and is not sent afterwards", async () => {
+test("after a disconnect only a receipt is requested; a confirmed refusal fails the send", async () => {
 	const { s, ws } = connected();
 	const prompt = outcomeOf(s.rpc("L1", { type: "prompt", message: "not taken yet" }));
 	const query = outcomeOf(s.rpc("L1", { type: "get_state" }));
 	const acked = outcomeOf(s.rpc("L1", { type: "prompt", message: "taken" }));
 	ws.say({ t: "ack", req: ws.sent[2]?.req });
 	ws.onclose?.({ code: 1006 });
-	expect(await prompt).toEqual({ failed: "connection-lost" });
 	expect(await query).toEqual({ failed: "connection-lost" });
 	expect(await acked).toEqual({ answer: undefined });
-	// The next connection sends none of them.
 	vi.advanceTimersByTime(1000);
 	const next = FakeWS.instances.at(-1) as FakeWS;
 	next.open();
-	expect(next.sent.filter((m) => m.t === "rpc")).toEqual([]);
+	const { req, sendId } = ws.sent[0];
+	expect(next.sent).toEqual([{ t: "send_status", liveId: "L1", req, sendId }]);
+	next.reply(lastReq(next), false);
+	expect(await prompt).toEqual({ failed: "send-rejected" });
+});
+
+test("lost acknowledgements are matched by send, not text, even when the first receipt check disconnects", async () => {
+	const { s, ws } = connected();
+	const first = outcomeOf(s.rpc("L1", { type: "prompt", message: "again" }));
+	const second = outcomeOf(s.rpc("L1", { type: "steer", message: "again" }));
+	expect(ws.sent[0].sendId).not.toBe(ws.sent[1].sendId);
+	let current = ws;
+	for (let i = 0; i < 2; i++) {
+		current.onclose?.({ code: 1006 });
+		vi.advanceTimersByTime(1000);
+		current = FakeWS.instances.at(-1) as FakeWS;
+		current.open();
+		expect(current.sent).toEqual(ws.sent.map(({ req, sendId }) => ({ t: "send_status", req, sendId, liveId: "L1" })));
+	}
+	current.reply(current.sent[1].req as string, null);
+	current.reply(current.sent[0].req as string, true);
+	expect(await first).toEqual({ answer: undefined });
+	expect(await second).toEqual({ failed: "send-unconfirmed" });
+});
+
+test("an unreachable receipt stays unconfirmed only until the original send deadline", async () => {
+	const { s, ws } = connected();
+	const sent = outcomeOf(s.rpc("L1", { type: "prompt", message: "did it arrive?" }));
+	passWhileAnswering(ws, REPLY_MS - 1000);
+	ws.onclose?.({ code: 1006 });
+	const queued = outcomeOf(s.rpc("L1", { type: "prompt", message: "not on the wire" }));
+	vi.advanceTimersByTime(500);
+	const next = FakeWS.instances.at(-1) as FakeWS;
+	next.onclose?.({ code: 1006 });
+	expect(await queued).toEqual({ failed: "connection-lost" });
+	vi.advanceTimersByTime(500);
+	expect(await sent).toEqual({ failed: "send-unconfirmed" });
+	vi.advanceTimersByTime(1000);
+	const final = FakeWS.instances.at(-1) as FakeWS;
+	final.open();
+	expect(final.sent).toEqual([]);
 });
 
 test("a socket the server ended because the Cloudflare Access token ran out loads the page again, and does not retry", () => {

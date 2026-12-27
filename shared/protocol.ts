@@ -410,6 +410,8 @@ export type ClientMessage =
 	| { t: "attach"; req: string; liveId: string }
 	| { t: "detach"; liveId: string }
 	| { t: "close"; req: string; liveId: string }
+	/** Look up a send after a disconnect without replaying it. True: handed over, false: refused, null: unknown. */
+	| { t: "send_status"; req: string; liveId: string; sendId: string }
 	/**
 	 * `user`: the command is the page's answer to a click, which a paused conversation answers (see `Live.rpc`).
 	 * `ack`: tell the page, by an `ack` message, as soon as the command is in omp's hands. For commands omp may hold
@@ -428,6 +430,8 @@ export type ClientMessage =
 			command: Record<string, unknown>;
 			user?: true;
 			ack?: true;
+			/** A fresh page-generated UUID for this send, valid across connections. Never forwarded to omp. */
+			sendId?: string;
 			slim?: true;
 			stop?: true;
 	  }

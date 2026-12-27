@@ -39,6 +39,8 @@ export interface AccessTunnel {
 	readonly sockets: TunnelSocket[];
 	/** How many upgrades reached the app, and with which Access token ("none": it was sent to sign in). */
 	readonly upgrades: { token: string | "none" }[];
+	/** The open sockets still carry uploads, but their acknowledgements and replies cannot reach the browser. */
+	cutReplies(): void;
 	/** The network goes away under every open WebSocket. */
 	drop(): void;
 	stop(): Promise<void>;
@@ -176,6 +178,9 @@ export async function startAccessTunnel(
 		holdUpgrades: false,
 		sockets,
 		upgrades,
+		cutReplies: () => {
+			for (const { origin, client } of live.values()) origin.unpipe(client);
+		},
 		drop: () => {
 			for (const record of [...live.keys()]) end(record, "dropped");
 		},
