@@ -41,14 +41,19 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
-      - run: bun scripts/check-personal.ts --range
-      - name: Scan commits for secrets and audit dependency changes
+      - name: Scan commits for personal data and secrets
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          # Lint scans the entire current tree. A release adds every change since the previous annotated version.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            BASE=$(git describe --first-parent --abbrev=0 --match 'v[0-9]*' "$HEAD^" 2>/dev/null) || BASE=
+          fi
           range="$HEAD"
           if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$BASE..$HEAD"; fi
+          echo "Scanning $range"
+          bun scripts/check-personal.ts --range "$range"
           case "$RUNNER_ARCH" in
             ARM64) arch=arm64; sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
             X64) arch=x64; sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
@@ -58,7 +63,7 @@ jobs:
           echo "$sha  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts="$range" .
-          if [ "$range" = "$HEAD" ] || ! git diff --quiet "$range" -- package.json bun.lock; then
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$range" = "$HEAD" ] || ! git diff --quiet "$range" -- package.json bun.lock; then
             bun audit --audit-level=moderate
           fi
       - run: bun run build
@@ -79,6 +84,7 @@ jobs:
           bun test --parallel=2 --timeout 30000 --timings=.bun-test-timings.json "${files[@]}" \
             tests/contract/{rpc,api-bad-requests,remote-auth,remote-shell,pty-background}.test.ts
       - name: Release smoke (Chromium and WebKit)
+        id: smoke
         if: github.event_name == 'workflow_dispatch'
         env:
           PLAYWRIGHT_CHANNEL: chromium
@@ -87,7 +93,7 @@ jobs:
           if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then bunx playwright install --with-deps chromium webkit; fi
           bunx playwright test auth.spec.ts first-run.spec.ts sessions.spec.ts new-chat-options.spec.ts \
             sidebar-chrome.spec.ts chat-back.spec.ts remote-reconnect.spec.ts offline.spec.ts shell-tab.spec.ts
-      - if: failure() && github.event_name == 'workflow_dispatch'
+      - if: failure() && steps.smoke.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-failure
