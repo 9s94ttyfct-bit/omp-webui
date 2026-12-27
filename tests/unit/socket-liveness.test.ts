@@ -16,7 +16,7 @@ class FakeWS {
 	static CLOSING = 2;
 	static instances: FakeWS[] = [];
 	readyState = 0;
-	sent: { t?: string; req?: string; sendId?: string; command?: { type?: string } }[] = [];
+	sent: { t?: string; req?: string; liveId?: string; sendId?: string; command?: { type?: string } }[] = [];
 	closed = false;
 	onopen: (() => void) | null = null;
 	onclose: ((ev: { code: number }) => void) | null = null;
