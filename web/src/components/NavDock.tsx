@@ -61,6 +61,7 @@ function Reserve(props: NavGroupProps) {
 		<div
 			aria-hidden
 			data-reserved="true"
+			data-nav-single={n === 1 || undefined}
 			data-testid={`nav-group-${props.surface}-${props.group}`}
 			style={{ height: n * row + (n - 1) * gap }}
 		/>

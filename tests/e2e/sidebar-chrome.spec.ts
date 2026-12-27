@@ -42,7 +42,10 @@ test.describe("at 1400 x 700", () => {
 		expect(select.x + select.width, "at its right edge").toBeGreaterThan(list.x + list.width - 24);
 		expect(select.height, "a target of at least 24px").toBeGreaterThanOrEqual(24);
 
-		// 286px before (204px once the mode switch was gone): New chat, the filter, a project row and a Select row each took a line.
+		const chat = await boxOf(page.getByTestId("new-chat"));
+		const terminal = await boxOf(page.getByTestId("nav-terminal"));
+		expect(terminal.x).toBeGreaterThanOrEqual(chat.x + chat.width);
+		expect(terminal.y + terminal.height).toBeLessThanOrEqual(chat.y + chat.height);
 		expect(row.y, "the first conversation starts at most 224px down").toBeLessThanOrEqual(224);
 	});
 

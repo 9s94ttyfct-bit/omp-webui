@@ -38,6 +38,7 @@ function Rows({ surface, group, notOwner }: Omit<NavGroupProps, "variant">) {
 	return (
 		<div
 			className="space-y-0.5"
+			data-nav-single={items.length === 1 || undefined}
 			data-nav-group-box={group}
 			data-nav-surface={surface}
 			data-hint={t("shell.navDropHere")}

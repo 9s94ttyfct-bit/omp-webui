@@ -558,26 +558,25 @@ export function Sidebar() {
 					<PanelLeftClose size={16} />
 				</IconButton>
 			</div>
-			<div className="px-3">
+			{/* A single top shortcut shares New chat's row when both labels fit. Keep a full row for a custom group. */}
+			<div className="flex flex-wrap items-center gap-x-1 px-3 [&>div]:w-full [&>div[data-nav-single]]:flex-[1_1_8.5rem]">
 				<button
 					type="button"
 					data-testid="new-chat"
-					className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium shadow-sm hover:bg-hover"
+					title={newChatHint || undefined}
+					className="@container flex flex-[1_1_7.5rem] items-center gap-2 whitespace-nowrap rounded-lg border border-border bg-surface px-2.5 py-2 text-sm font-medium shadow-sm hover:bg-hover"
 					onClick={() => setView({ kind: "new" })}
 				>
 					<MessageSquarePlus size={16} className="text-accent" /> {t("shell.sidebarNewChat")}
 					{newChatHint ? (
-						<span className="ml-auto">
+						<span className="ml-auto hidden @[180px]:block">
 							<Kbd>{newChatHint}</Kbd>
 						</span>
 					) : null}
 				</button>
-			</div>
-			<MachineChip />
-			{/* The pages at the top of the list (#654): Terminal by default. */}
-			<div className="px-3">
 				<NavGroup variant="rows" surface="sidebar" group="top" notOwner={notOwner} />
 			</div>
+			<MachineChip />
 			{/* The search bar, its strings and the scorer travel in a chunk of their own: the sidebar is the first page. Its
 			    place (`pt-2` and an `h-8` row) is kept while it comes, so the list never moves under a tap (#42). */}
 			<Suspense

@@ -8,7 +8,15 @@ service=dev.omp.webui.ci
 domain="gui/$(id -u)"
 base="$HOME/Library/Application Support/omp-webui-ci"
 plist="$HOME/Library/LaunchAgents/$service.plist"
-export DOCKER_CONTEXT=colima
+profile=omp-webui-ci
+export DOCKER_CONTEXT="colima-$profile"
+# Lima uses its own VM key. It must not wait for a desktop SSH agent at login.
+unset SSH_AUTH_SOCK
+
+# Browser jobs need their own memory budget, independent of services in the default Colima VM.
+start_vm() {
+  DOCKER_CONTEXT=default colima start "$profile" --activate=false --mount none --cpu 4 --memory 10 --disk 40 --runtime docker
+}
 
 build() (
   local source archive sum url
@@ -31,6 +39,7 @@ build() (
 
 case "${1:-}" in
   install)
+    start_vm
     build
     docker network inspect "$label" >/dev/null 2>&1 || docker network create "$label"
     mkdir -p "$base" "$(dirname "$plist")"
@@ -55,15 +64,16 @@ case "${1:-}" in
   listen)
     # launchd starts a fresh process after the single-use runner exits. Never pass host credentials or
     # the Docker socket to a job. Check the engine before requesting a new, short-lived registration.
+    docker info >/dev/null 2>&1 || start_vm
     docker image inspect "$label" >/dev/null
     # Match hosted Linux's checkout depth: setup-bun restores ~/.bun relative to the workspace.
     gh api --method POST "repos/$repo/actions/runners/generate-jitconfig" \
       -f name="$label-$(uuidgen)" -F runner_group_id=1 -f work_folder=/home/runner/work \
       -f 'labels[]=self-hosted' -f 'labels[]=Linux' -f 'labels[]=ARM64' -f "labels[]=$label" --jq .encoded_jit_config |
       docker run --rm -i --init --name "$label" --network "$label" \
-        --cpus=4 --memory=4g --memory-swap=4g --shm-size=1g --pids-limit=1024 \
+        --cpus=4 --memory=8g --memory-swap=8g --shm-size=1g --pids-limit=4096 \
         --security-opt=no-new-privileges --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \
-        --cap-add=SETPCAP --cap-add=NET_ADMIN "$label"
+        --cap-add=SETPCAP --cap-add=NET_ADMIN --cap-add=KILL "$label"
     ;;
   enable)
     gh api "repos/$repo/actions/runners" --jq '.runners[] | select(.status=="online") | .labels[].name' | grep -Fx "$label"
@@ -76,6 +86,7 @@ case "${1:-}" in
     fi
     launchctl bootout "$domain/$service"
     docker stop "$label" || true
+    DOCKER_CONTEXT=default colima stop "$profile"
     rm -f "$plist" "$base/runner.sh"
     ;;
   *) echo "usage: $0 install | enable | uninstall" >&2; exit 2 ;;
