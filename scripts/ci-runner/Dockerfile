@@ -8,8 +8,10 @@ RUN sed -i 's|http://azure.ports.ubuntu.com|https://ports.ubuntu.com|g; s/^Compo
     && useradd --create-home --shell /bin/bash runner
 # Keep omp and its native libraries in the immutable image, not a writable cache shared by jobs.
 COPY omp-version /opt/ci/omp-version
-RUN npm install -g --ignore-scripts --no-fund --no-audit --cache /tmp/omp-npm \
+# Keep /usr/bin a clean system PATH for tests that exercise a machine without omp.
+RUN npm install -g --prefix /opt/ci --ignore-scripts --no-fund --no-audit --cache /tmp/omp-npm \
     "@oh-my-pi/pi-coding-agent@$(cat /opt/ci/omp-version)" && rm -rf /tmp/omp-npm
+ENV PATH="/opt/ci/bin:${PATH}"
 WORKDIR /home/runner/actions-runner
 ADD --chown=runner:runner runner.tgz ./
 COPY start.sh guard.sh /opt/ci/
