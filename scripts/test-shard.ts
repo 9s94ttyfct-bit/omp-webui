@@ -1,8 +1,8 @@
 /**
- * The unit and contract test files one CI runner runs, split by how long each took (`.bun-test-timings.json`, which
- * `bun run test:timings` refreshes), one per line, for `bun test <files>`.
+ * Print the test files this platform supports, one per line, for `bun test <files>`. Only a requested split
+ * needs the timings from `bun run test:timings`.
  *
- *   bun scripts/test-shard.ts --shard <index>/<total> [dir…]   (dirs: tests/unit tests/contract)
+ *   bun scripts/test-shard.ts [--shard <index>/<total>] [dir…]   (dirs: tests/unit tests/contract)
  *
  * The files are what is in the folders now, so a file added since the timings were taken runs too (it weighs as a
  * usual one).
@@ -32,8 +32,8 @@ export function readBunTimings(text: string): Record<string, number> {
 if (import.meta.main) {
 	const args = process.argv.slice(2);
 	const at = args.indexOf("--shard");
-	const { index, total } = parseShard(at < 0 ? undefined : args[at + 1]);
-	const dirs = args.filter((_, i) => i !== at && i !== at + 1);
+	const shard = at < 0 ? null : parseShard(args[at + 1]);
+	const dirs = shard ? args.filter((_, i) => i !== at && i !== at + 1) : args;
 	const files: string[] = [];
 	for (const dir of dirs.length ? dirs : ["tests/unit", "tests/contract"])
 		for (const file of new Bun.Glob("**/*.test.{ts,tsx}").scanSync({ cwd: join(root, dir), absolute: true })) {
@@ -44,6 +44,8 @@ if (import.meta.main) {
 			else files.push(name);
 		}
 	files.sort();
-	const timings = readBunTimings(readFileSync(join(root, ".bun-test-timings.json"), "utf8"));
-	console.log(assignShards(weigh(files, timings), total)[index - 1].join("\n"));
+	if (shard) {
+		const timings = readBunTimings(readFileSync(join(root, ".bun-test-timings.json"), "utf8"));
+		console.log(assignShards(weigh(files, timings), shard.total)[shard.index - 1].join("\n"));
+	} else console.log(files.join("\n"));
 }

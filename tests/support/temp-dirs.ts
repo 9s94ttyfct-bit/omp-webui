@@ -11,9 +11,9 @@ import { removeScratch } from "./scratch.ts";
 
 const dirs = new Set<string>();
 
-/** A new directory `<tmpdir>/<prefix>XXXXXX`, removed at the end of the run (see above). Keep `prefix` short: socket paths. */
-export function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
+/** A tracked scratch directory. Keep `prefix` short: socket paths. */
+export function tempDir(prefix: string, parent = tmpdir()): string {
+	const dir = mkdtempSync(join(parent, prefix));
 	dirs.add(dir);
 	return dir;
 }

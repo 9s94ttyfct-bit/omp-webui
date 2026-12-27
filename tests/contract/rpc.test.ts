@@ -1,7 +1,7 @@
 /**
  * Contract tests: the omp public interfaces omp-webui depends on, exercised
- * against the installed `omp` binary without any model calls. CI runs these
- * against the latest published omp to catch breaking changes early.
+ * against the installed `omp` binary without any model calls. Release CI exercises
+ * the pinned version and the oldest supported one.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";

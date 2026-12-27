@@ -1,386 +1,103 @@
 name: CI
 
-# Ordinary code pushes and PRs run the checks, Linux unit + contract on latest omp, and Linux and Windows browser smoke.
-# Only a full run builds packages: release-local.ts cannot release a smoke run. Dispatch CI to qualify any other commit.
-# The daily run checks the latest published omp on both systems and dependency advisories, independently of pushes.
-# The Mac's disposable ARM64 container handles trusted main builds only. PRs, other refs and repos without
-# OMPW_CI_RUNNER use hosted runners. Keep routing and the final status independent of local availability.
+# A push or PR runs one check. Dispatch CI on the release commit to also test and package each native target.
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "17 6 * * *"
 
 concurrency:
-  # The daily run has a group of its own: a push to main does not cancel it, nor it a push's run.
-  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'schedule' && '-daily' || '' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
+# Keep ordinary checks reproducible when a new omp or Bun is published.
 env:
-  # No model login in CI: the live-model tests skip themselves, and nothing asks omp for a token.
   OMPW_E2E_OFFLINE: "1"
+  OMP_VERSION: 19.8.14
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  changes:
-    name: what changed
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # actions: read lets it ask whether CI passed on the commit before a push (below).
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      scope: ${{ steps.diff.outputs.scope }}
-      specs: ${{ steps.diff.outputs.specs }}
-      linux: &linux ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.OMPW_CI_RUNNER || 'ubuntu-latest' }}
+  check:
+    name: Check
+    # Never run PR code on the Mac. The runner also checks the event, repository, branch and workflow.
+    runs-on: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.OMPW_CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # A version bump is a package.json change. Packaging, compatibility and test infrastructure changes also
-      # qualify the commit for release. A docs-only push cannot stand in for an earlier failed or cancelled run.
-      - id: diff
-        env:
-          BEFORE: ${{ github.event.before }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            echo "scope=daily" >> "$GITHUB_OUTPUT"
-            exit 0
-          elif [ -n "$BASE" ]; then
-            range="$BASE...$HEAD"
-          elif [ "$GITHUB_EVENT_NAME" = push ] && [ -n "$BEFORE" ] && git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA" 2>/dev/null; then
-            range="$BEFORE..$GITHUB_SHA"
-          else
-            echo "scope=full" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # Read first, so that a failing git diff fails the step rather than reading as no files.
-          files=$(git diff --no-renames --name-only "$range")
-          scope=docs
-          specs=()
-          while IFS= read -r file; do
-            case "$file" in
-              package.json | bun.lock | .github/* | scripts/* | server/platform/* | shared/omp-install.ts | macos/* | \
-              playwright.config.ts | tests/support/* | tests/e2e/fixtures.ts | tests/e2e/global-setup.ts | \
-              tests/contract/launcher.test.ts | tests/contract/windows-update.test.ts | tests/contract/linux-install.test.ts)
-                scope=full; break ;;
-              tests/e2e/*.spec.ts)
-                scope=smoke
-                if [[ -f "$file" ]]; then
-                  # Long or unusual lists need the full suite's timing-based split. Pass only plain basenames.
-                  if [[ ! "$file" =~ ^tests/e2e/[a-zA-Z0-9_-]+\.spec\.ts$ || "$file" = tests/e2e/chat-follow.spec.ts || ${#specs[@]} -ge 4 ]]; then
-                    scope=full; break
-                  fi
-                  specs+=("${file##*/}")
-                fi ;;
-              docs/TECHNICAL.md | docs/agents/*) scope=smoke ;;
-              "" | README*.md | release-notes/* | docs/*) ;;
-              *) scope=smoke ;;
-            esac
-          done <<< "$files"
-          if [ "$scope" = docs ] && [ -z "$BASE" ]; then
-            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$BEFORE&status=success" \
-              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | length')
-            if [ "$passed" = 0 ]; then
-              echo "CI did not pass on $BEFORE: the tests run."
-              scope=full
-            fi
-          fi
-          echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
-          echo "specs=${specs[*]}" >> "$GITHUB_OUTPUT"
-
-  # The locked dependencies against published advisories (#307). It runs every day and by hand, not on a push: an advisory
-  # published today is no fault of the commit that happens to be pushed, and a failing run here says a dependency is to be
-  # upgraded (`bun audit fix`).
-  audit:
-    name: dependency advisories
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: *linux
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-      - run: bun audit --audit-level=moderate
-
-  checks:
-    name: typecheck, lint, privacy, build, parity
-    # What these check is the code, which the daily run does not change.
-    if: github.event_name != 'schedule'
-    runs-on: *linux
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+          persist-credentials: false
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          # The author and privacy checks read every commit of the push or pull request.
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+          bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      - name: Install latest omp
-        run: |
-          bun install -g @oh-my-pi/pi-coding-agent@latest
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-      - run: omp --version
       - run: bun run typecheck
       - run: bun run lint
-      # Lint read the tree as it is now; this reads what the push or pull request publishes: every file its commits add
-      # or change, and their names and messages (scripts/check-personal.ts --range; the commits: scripts/lib/push-range.ts).
       - run: bun scripts/check-personal.ts --range
-      - name: gitleaks over the commits of the push or pull request
+      - name: Scan commits for secrets and audit dependency changes
         env:
-          BEFORE: ${{ github.event.before }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
+          range="$HEAD"
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$BASE..$HEAD"; fi
           case "$RUNNER_ARCH" in
             ARM64) arch=arm64; sha=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
             X64) arch=x64; sha=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
             *) exit 1 ;;
           esac
-          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_$arch.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_$arch.tar.gz"
           echo "$sha  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-          if [ -n "$BASE" ]; then
-            range="$BASE..$HEAD"
-          elif [ -n "$BEFORE" ] && ! echo "$BEFORE" | grep -q '^0*$' && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            range="$BEFORE..$GITHUB_SHA"
-          else
-            # A new branch, a force push, or a run by hand: all of the commit's history.
-            range="$GITHUB_SHA"
-          fi
           "$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts="$range" .
-      # Builds, then fails when the first page load's JS is over its budget (scripts/check-entry-size.ts).
+          if [ "$range" = "$HEAD" ] || ! git diff --quiet "$range" -- package.json bun.lock; then
+            bun audit --audit-level=moderate
+          fi
       - run: bun run build
-      - run: bun run parity
-
-  tests:
-    name: unit + contract (omp ${{ matrix.omp }}, ${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.scope != 'docs'
-    runs-on: ${{ matrix.os == 'linux' && needs.changes.outputs.linux || matrix.os }}
-    timeout-minutes: 100
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.changes.outputs.scope == 'smoke' && '["linux"]' || '["linux", "windows-latest"]') }}
-        # The release gate tests OMP_COMPAT.min on Linux, and the latest omp on both systems.
-        omp: ${{ fromJSON(needs.changes.outputs.scope == 'full' && '["18.12.3", "latest"]' || '["latest"]') }}
-        exclude:
-          - { os: windows-latest, omp: 18.12.3 }
-    steps:
-      # Windows checks the files out as they are in the repository (LF, .gitattributes) and keeps Defender off the
-      # checkout, the temp folder and the home folder, where every test writes.
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:USERPROFILE
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # On Linux the temp folder is /tmp, which the guard's classifier counts as scratch space: nothing written there is
-      # "outside the project". The tests' own folders (and the home folders they give omp) stand for places outside it, as
-      # they are under macOS's per-user TMPDIR; here they go under the runner's temp folder, which is not /tmp.
-      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # Windows takes its temp folder from TEMP: the runner's, whose path has no 8.3 short names in it.
-      - if: runner.os == 'Windows'
-        run: printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - run: bun install --frozen-lockfile
-      - name: Install omp ${{ matrix.omp }}
+      - name: Install omp
         run: |
-          bun install -g "@oh-my-pi/pi-coding-agent@${{ matrix.omp }}"
+          bun install -g "@oh-my-pi/pi-coding-agent@$OMP_VERSION"
           echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
-      # Fails the job early when the release asked for is not the omp that runs.
-      - env:
-          WANT: ${{ matrix.omp }}
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - run: bun run parity
+      - name: Linux unit tests and core contracts
+        env:
+          # The Docker overlay is slow for SQLite fsyncs. Host monitoring still needs TMPDIR on a real disk.
+          OMPW_SQLITE_TMPDIR: ${{ runner.environment == 'self-hosted' && '/home/runner/test-tmp' || runner.temp }}
         run: |
-          omp --version
-          [ "$WANT" = latest ] || omp --version | grep -qF "$WANT"
-      # The built-in browser's engine tests run a real Chrome for Testing (tests/contract/browser-*.test.ts): the one
-      # Playwright installs. Windows skips them (they need a POSIX shell).
-      - if: runner.os == 'Linux'
-        run: bunx playwright install chromium
-      - if: runner.os == 'Linux' && runner.environment == 'github-hosted'
-        uses: ./.github/actions/playwright-deps
-        timeout-minutes: 15
-        with:
-          browsers: chromium
-      # Keep capability filtering, but run each OS/version in one checkout. A local container shares the host.
-      - run: |
-          list=$(bun scripts/test-shard.ts --shard 1/1)
+          list=$(bun scripts/test-shard.ts tests/unit)
           test -n "$list"
           mapfile -t files <<< "$list"
-          bun scripts/with-model-login.ts bun test --parallel="$WORKERS" --timeout 30000 --timings=.bun-test-timings.json "${files[@]}"
-        env:
-          WORKERS: ${{ runner.environment == 'self-hosted' && '2' || '4' }}
-          # The disposable runner's overlay filesystem serializes SQLite fsyncs. Use its bounded in-memory test folder.
-          TMPDIR: ${{ runner.environment == 'self-hosted' && '/home/runner/test-tmp' || runner.temp }}
-
-  e2e:
-    name: e2e ${{ matrix.shard }}
-    needs: changes
-    if: needs.changes.outputs.scope != 'docs' && github.event_name != 'schedule'
-    # Chrome for Testing publishes a Linux x64 installer, not an ARM64 one. Run its install spec on x64.
-    runs-on: ${{ (matrix.shard == '2/2' || (matrix.shard == 'smoke' && contains(needs.changes.outputs.specs, 'browser-settings.spec.ts'))) && 'ubuntu-latest' || needs.changes.outputs.linux }}
-    timeout-minutes: 210
-    # Run the two halves concurrently on ARM64 and x64. Each browser worker can start many omp processes.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.scope != 'full' && '["smoke"]' || needs.changes.outputs.linux == 'ubuntu-latest' && '["1/4","2/4","3/4","4/4"]' || '["1/2","2/2"]') }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - if: runner.environment == 'github-hosted'
-        run: echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TOOL_CACHE/ms-playwright" >> "$GITHUB_ENV"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
-      - name: Install latest omp
-        run: |
-          bun install -g @oh-my-pi/pi-coding-agent@latest
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-      # Chromium for most specs; WebKit for the iPhone, iPad and macOS-app ones, which launch it themselves. The browsers
-      # are kept between runs (their versions are bun.lock's Playwright's), per Ubuntu release of the runner's image
-      # (`ImageOS`): Playwright builds WebKit for each, and the one for 24.04 does not start on 26.04 (it needs libicu 74).
-      - id: image
-        if: runner.environment == 'github-hosted'
-        run: echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
-      - id: browsers
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.tool_cache }}/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ hashFiles('bun.lock') }}
-      - if: steps.browsers.outputs.cache-hit != 'true'
-        run: bunx playwright install chromium webkit
-      # The system libraries, from packages kept between runs: the mirror is slow at times (the action says how much).
-      - uses: ./.github/actions/playwright-deps
-        if: runner.environment == 'github-hosted'
-        timeout-minutes: 15
-        with:
-          browsers: chromium webkit
-      # The scripts omp's exports pin (its viewer, marked, highlight.js), kept between runs so that the export tests do not
-      # need the network (tests/support/export-viewer.ts fetches one it does not have, checks its hash and marks the folder).
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: tests/e2e/.cache/export-viewer
-          key: export-viewer-
-          restore-keys: export-viewer-
-      - name: Select browser tests
-        env:
-          SCOPE: ${{ needs.changes.outputs.scope }}
-          SPECS: ${{ needs.changes.outputs.specs }}
-        run: |
-          list="$RUNNER_TEMP/e2e-tests.txt"
-          if [ "$SCOPE" = full ]; then
-            bun scripts/e2e-shard.ts --shard ${{ matrix.shard }} --out "$list"
-            # Pin the installer spec to x64 even if updated timings would move it to the other half.
-            if [[ "${{ matrix.shard }}" == */2 ]]; then
-              sed -i '/^browser-settings\.spec\.ts\($\| \)/d' "$list"
-              if [ "${{ matrix.shard }}" = 2/2 ]; then echo browser-settings.spec.ts >> "$list"; fi
-            fi
-          else
-            # Chromium and WebKit: unlock, send, manage sessions, switch cached conversations, reconnect and render.
-            printf '%s.spec.ts\n' auth first-run sessions new-chat-options chat-back remote-reconnect render-notes offline shell-tab > "$list"
-            if [ -n "$SPECS" ]; then
-              tr ' ' '\n' <<< "$SPECS" >> "$list"
-              sort -u -o "$list" "$list"
-            fi
-            while IFS= read -r spec; do test -f "tests/e2e/$spec"; done < "$list"
-          fi
-      - run: bun run test:e2e --test-list "$RUNNER_TEMP/e2e-tests.txt"
+          bun test --parallel=2 --timeout 30000 --timings=.bun-test-timings.json "${files[@]}" \
+            tests/contract/{rpc,api-bad-requests,remote-auth,remote-shell,pty-background}.test.ts
+      - name: Release smoke (Chromium and WebKit)
+        if: github.event_name == 'workflow_dispatch'
         env:
           PLAYWRIGHT_CHANNEL: chromium
-          OMPW_E2E_JSON: ${{ runner.temp }}/e2e-report.json
           OMPW_E2E_WORKERS: 1
-      - if: always() && hashFiles('tests/e2e/.cache/export-viewer/fetched') != ''
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            tests/e2e/.cache/export-viewer
-            !tests/e2e/.cache/export-viewer/fetched
-          key: export-viewer-${{ hashFiles('tests/e2e/.cache/export-viewer/*.js') }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
-        with:
-          name: e2e-shard-${{ runner.arch }}-${{ strategy.job-index }}
-          # `test:e2e` writes each run's traces and report to `.tmp/e2e/<run>/results` and `/report` (scripts/e2e.ts).
-          path: |
-            .tmp/e2e/*/results
-            .tmp/e2e/*/report
-          include-hidden-files: true
-          retention-days: 7
-      # What each test took, for the next refresh of tests/e2e/timings.json.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && needs.changes.outputs.scope == 'full'
-        with:
-          name: e2e-report-${{ runner.arch }}-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/e2e-report.json
-          if-no-files-found: ignore
-          retention-days: 7
-
-  # Windows: a smoke set of the offline end-to-end specs (the page loads and unlocks, a first run, the sidebar, a
-  # conversation's rename, pin and delete through omp, New chat starting omp, Settings), on Chromium, against the latest
-  # omp. The whole suite runs on Linux.
-  e2e-windows:
-    name: e2e smoke (windows-latest)
-    needs: changes
-    if: needs.changes.outputs.scope != 'docs' && github.event_name != 'schedule'
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:USERPROFILE
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
-      - name: Install latest omp
         run: |
-          bun install -g @oh-my-pi/pi-coding-agent@latest
-          echo "$(bun pm bin -g)" >> "$GITHUB_PATH"
-      - run: omp --version
-      - run: bunx playwright install chromium
-      # Settings is settings-card-headers (every page of it, its cards from the server): settings-nav's scroll-position
-      # checks did not hold on the Windows runner in one run of two, and run on Linux.
-      - run: >-
-          bun run test:e2e auth.spec.ts first-run.spec.ts sidebar-chrome.spec.ts sessions.spec.ts
-          new-chat-options.spec.ts settings-card-headers.spec.ts theme.spec.ts
-        env:
-          PLAYWRIGHT_CHANNEL: chromium
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then bunx playwright install --with-deps chromium webkit; fi
+          bunx playwright test auth.spec.ts first-run.spec.ts sessions.spec.ts new-chat-options.spec.ts \
+            sidebar-chrome.spec.ts chat-back.spec.ts remote-reconnect.spec.ts offline.spec.ts shell-tab.spec.ts
+      - if: failure() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-smoke-windows
-          path: |
-            .tmp/e2e/*/results
-            .tmp/e2e/*/report
-          include-hidden-files: true
-          retention-days: 7
+          name: browser-failure
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 3
 
-  # The Windows launcher (scripts/windows-launcher.ts), per processor on a runner of its own (Bun writes the icon and the
-  # version details only when it compiles on Windows, so each is built natively): built, its contract test run against the
-  # built program, its update installed from a fake release (the same launcher built as 99.0.0 and zipped as a release is),
-  # and the folder zipped for a release (scripts/release-local.ts attaches the zips of the commit it releases).
   windows-launcher:
-    name: Windows launcher (${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    name: Windows ${{ matrix.arch }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -390,25 +107,18 @@ jobs:
           - { arch: x64, runner: windows-latest }
           - { arch: arm64, runner: windows-11-arm }
     steps:
-      - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:USERPROFILE
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # Bun has native Windows arm64 builds (and the bun-windows-arm64 target) from 1.3.10; pinned so that both launchers
-      # are compiled with the same Bun.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          bun-version: 1.4.5
-          no-cache: true
-      # The launcher is compiled for the processor the Bun that builds and tests it runs on: an x64 Bun emulated on Arm
-      # would build and test the wrong program.
-      - run: bun -e 'if (process.arch !== "${{ matrix.arch }}") throw new Error("this Bun is " + process.arch)'
+          persist-credentials: false
+      - *bun
+      - run: bun -e 'if (process.arch !== "${{ matrix.arch }}") throw new Error("Unexpected Bun architecture " + process.arch)'
       - run: bun install --frozen-lockfile
+      - run: printf 'TMPDIR=%s\nTEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bun scripts/windows-launcher.ts --arch ${{ matrix.arch }}
       - run: bun test --timeout 120000 tests/contract/launcher.test.ts
         env:
           OMPW_LAUNCHER_EXE: ${{ github.workspace }}\dist\omp-webui-windows-${{ matrix.arch }}\omp-webui.exe
-      # The next release for the updater's test: its folder is named as the release's is, so the zip has the same top folder.
       - run: bun scripts/windows-launcher.ts --arch ${{ matrix.arch }} --version 99.0.0 --out dist/next/omp-webui-windows-${{ matrix.arch }}
       - shell: pwsh
         run: Compress-Archive -Path dist/next/omp-webui-windows-${{ matrix.arch }} -DestinationPath dist/next/omp-webui-v99.0.0-windows-${{ matrix.arch }}.zip
@@ -418,60 +128,46 @@ jobs:
           OMPW_NEXT_ZIP: ${{ github.workspace }}\dist\next\omp-webui-v99.0.0-windows-${{ matrix.arch }}.zip
       - shell: pwsh
         run: Compress-Archive -Path dist/omp-webui-windows-${{ matrix.arch }} -DestinationPath dist/omp-webui-windows-${{ matrix.arch }}.zip
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omp-webui-windows-${{ matrix.arch }}
           path: dist/omp-webui-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
           retention-days: 7
 
-  # The Linux package (scripts/linux-package.ts), per processor on a runner of its own: built, the launcher's contract test
-  # run against the built program, its install.sh's contract test run against the built folder, and the folder packed as a
-  # tarball for a release (scripts/release-local.ts attaches the tarballs of the commit it releases).
   linux-package:
-    name: Linux package (${{ matrix.arch }})
-    needs: changes
-    if: needs.changes.outputs.scope == 'full'
+    name: Linux ${{ matrix.arch }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: ubuntu-latest }
+          - { arch: x64, runner: ubuntu-24.04 }
           - arch: arm64
-            runner: ${{ needs.changes.outputs.linux == 'ubuntu-latest' && 'ubuntu-24.04-arm' || needs.changes.outputs.linux }}
+            runner: ${{ github.ref == 'refs/heads/main' && vars.OMPW_CI_RUNNER || 'ubuntu-24.04-arm' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The tests' folders go under the runner's temp folder, not /tmp (see the unit + contract job).
-      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - *checkout
+      - *bun
       - run: bun install --frozen-lockfile
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: bun scripts/linux-package.ts --arch ${{ matrix.arch }} --tar
-      - run: bun test --timeout 120000 tests/contract/launcher.test.ts
+      - run: bun test --timeout 120000 tests/contract/launcher.test.ts tests/contract/linux-install.test.ts
         env:
           OMPW_LAUNCHER_EXE: ${{ github.workspace }}/dist/omp-webui-linux-${{ matrix.arch }}/omp-webui
-      - run: bun test tests/contract/linux-install.test.ts
-        env:
           OMPW_LINUX_PACKAGE: ${{ github.workspace }}/dist/omp-webui-linux-${{ matrix.arch }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: RPC compatibility with the oldest supported omp
+        if: matrix.arch == 'x64'
+        run: |
+          min=$(bun -e 'import { OMP_COMPAT } from "./shared/omp-install.ts"; console.log(OMP_COMPAT.min)')
+          bun install -g "@oh-my-pi/pi-coding-agent@$min"
+          export PATH="$(bun pm bin -g):$PATH"
+          omp --version | grep -F "$min"
+          bun test --timeout 30000 tests/contract/rpc.test.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: omp-webui-linux-${{ matrix.arch }}
           path: dist/omp-webui-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           retention-days: 7
-
-  # One check that says whether the run passed: every job did, or was not needed (documentation only; the daily run needs
-  # no checks or e2e). A matrix job's result is `failure` when any of its legs failed (any omp, any shard), so each counts.
-  ci-ok:
-    name: CI ok
-    if: always()
-    needs: [changes, audit, checks, tests, e2e, e2e-windows, windows-launcher, linux-package]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          case " $RESULTS " in *" failure "* | *" cancelled "*) exit 1 ;; esac

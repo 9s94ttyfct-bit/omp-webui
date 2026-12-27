@@ -1,17 +1,9 @@
 /**
- * Write `tests/e2e/timings.json` (what `scripts/e2e-shard.ts` splits CI's end-to-end runs by) from Playwright JSON
- * reports: the seconds each test took, by `file › describe › title`.
+ * Refresh the optional weights for `scripts/e2e-shard.ts` from Playwright reports on comparable machines.
+ * A test keeps the median of its samples, or its previous weight if it did not run. Removed tests drop out.
  *
- *   gh run download <run id> -p 'e2e-report-*' -D <dir>/<run id>     (for each of a few recent runs)
- *   bun scripts/e2e-timings.ts <dir>/*\/*\/e2e-report.json
- *
- * A test that several reports timed (the reports of several runs) is given the median of their times: one run's time of
- * a test is up to half again another's on CI's runners, and a split by one run's times is as uneven as that run was.
- * A test in no report (one that did not run) keeps the time it had; a time whose test is gone (renamed, removed) is
- * dropped, and a test that has no time yet is named, to be timed by a run of its own (`OMPW_E2E_JSON=<file>`). Take the
- * reports of whole runs (every shard), on the runners CI uses: a test timed on a Mac takes about a third of its time on
- * CI's, and the runner its file lands on runs that much longer than the others until the next refresh from CI.
- * `tests/unit/timings-coverage.test.ts` fails while a test has no time or a time has no test.
+ *   OMPW_E2E_JSON=report.json bun run test:e2e
+ *   bun scripts/e2e-timings.ts report.json
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { listedTests, listSuite, readReport, readTimings, TIMINGS } from "./e2e-shard.ts";

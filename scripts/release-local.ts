@@ -1,8 +1,8 @@
 /**
  * Release a version from this Mac (`bun scripts/release-local.ts vX.Y.Z`).
  *
- * Only full CI runs (.github/workflows/ci.yml, including version bumps and manual runs) test both omp versions,
- * run the full offline browser suite and build the packages. This script asks GitHub for CI runs of that exact commit
+ * Run `gh workflow run CI --ref main` for the release checks and native packages. Ordinary pushes build none.
+ * This script asks GitHub for CI runs of that exact commit
  * and stops, before anything is built, unless one of them (a push or a by-hand run, not a pull request's, which tests a
  * merge commit) succeeded and built the packages; a commit CI has not run
  * on, is still running on, or failed on is refused with the run's link.
@@ -22,7 +22,7 @@
  * the release is of the commit `main` is at on origin: this checkout must be at that commit with nothing uncommitted
  * (else it stops and says so), CI must have passed on it, the macOS tests, the live tests, the app and the dmg run on it,
  * and only then is the annotated tag made on that exact commit and pushed; the publishing follows. A step that fails
- * leaves no tag to delete: fix, push, wait for CI, run it again (#782). A tag that already exists (re-publishing it) must
+ * leaves no tag to delete: fix, push, dispatch CI and wait, run it again (#782). A tag that already exists (re-publishing it) must
  * point at the same commit here and on origin (the build is of the local one, the release is created against the remote
  * one); it is released as it is, wherever this checkout is, once CI passed on its commit. A tag on one side only, or on
  * two different commits, stops it: nothing is moved or deleted.
@@ -170,7 +170,7 @@ interface CiRun {
 /**
  * Stop unless CI succeeded on exactly `commit`: a run of the CI workflow for it, started by the push or by hand, that
  * completed with success and built the packages. A pull request's run does not count: it tested the merge of the pull
- * request into its base, not this commit. Nor does a run of a documentation-only push: its package jobs were skipped,
+ * request into its base, not this commit. Nor does an ordinary push: its package jobs were skipped,
  * so it has none of the packages the release attaches. One such success is enough (a run that failed and then passed
  * on a re-run, or a by-hand run after it). Returns that run: the Windows launchers' zips and the Linux packages'
  * tarballs are its artifacts. `ref` is the branch or tag a by-hand run on `commit` would be started on.
@@ -191,16 +191,15 @@ async function requireCi(commit: string, ref: string): Promise<CiRun> {
 			return ci;
 		}
 	}
-	const [newest] = passed;
-	if (newest) {
+	// A green push has no packages. Report the actual release run when it is pending or failed.
+	const latest = runs.find((ci) => ci.event === "workflow_dispatch") ?? runs[0];
+	const dispatch = `gh workflow run CI -R ${REPO} --ref ${ref}`;
+	if (!latest || (latest.status === "completed" && latest.conclusion === "success")) {
+		const why = latest
+			? `CI passed on ${commit} but built no packages (${latest.html_url})`
+			: `CI has not run on ${commit}`;
 		throw new Error(
-			`CI passed on ${commit} but built no packages (${newest.html_url}): run full CI by hand (gh workflow run CI -R ${REPO} --ref ${ref}), wait for it to pass, then run this again; nothing was built or tagged`,
-		);
-	}
-	const latest = runs[0];
-	if (!latest) {
-		throw new Error(
-			`CI has not run on ${commit}: push it to main and wait for CI to pass (gh run watch), then run this again; nothing was built or tagged`,
+			`${why}: start release CI (${dispatch}), wait for it to pass, then run this again; nothing was built or tagged`,
 		);
 	}
 	if (latest.status !== "completed") {
@@ -372,10 +371,7 @@ async function release(): Promise<void> {
 	if (fresh) await makeTag(commit);
 
 	// The release: the notes plus how to install the app (signed with a local certificate, not notarized), the Windows
-	// launcher (not signed) and the Linux packages. When the Release workflow was run by hand for this tag first, the
-	// release exists (notes and a line that there is no installer yet): its body is replaced, so that the page has the
-	// install steps and no longer says there is no installer. Otherwise it is created here, with the dmg, the zips and the
-	// tarballs.
+	// launcher (not signed) and the Linux packages. Re-publishing an existing tag replaces the notes and assets together.
 	const body = join(work, "body.md");
 	const notes = await Bun.file(join(tree, "release-notes", `${tag}.md`)).text();
 	const install = await Bun.file(join(tree, "release-notes", "_install.md")).text();

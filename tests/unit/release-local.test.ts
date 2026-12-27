@@ -85,12 +85,14 @@ case "$1 $2" in
   in_progress) runs=$(run "$sha" push in_progress null 2026-01-01T00:00:00Z 3) ;;
   rerun) runs="$(run "$sha" push completed '"failure"' 2026-01-01T00:00:00Z 4),$(run "$sha" workflow_dispatch completed '"success"' 2026-01-02T00:00:00Z 5)" ;;
   docs) runs=$(run "$sha" push completed '"success"' 2026-01-01T00:00:00Z 8) ;;
+  packaging) runs="$(run "$sha" push completed '"success"' 2026-01-01T00:00:00Z 8),$(run "$sha" workflow_dispatch in_progress null 2026-01-02T00:00:00Z 10)" ;;
+  packaging_failed) runs="$(run "$sha" push completed '"success"' 2026-01-01T00:00:00Z 8),$(run "$sha" workflow_dispatch completed '"failure"' 2026-01-02T00:00:00Z 11)" ;;
   docs_after_code) runs="$(run "$sha" workflow_dispatch completed '"success"' 2026-01-01T00:00:00Z 9),$(run "$sha" push completed '"success"' 2026-01-02T00:00:00Z 8)" ;;
   elsewhere) runs="$(run 0000000000000000000000000000000000000001 push completed '"success"' 2026-01-01T00:00:00Z 6),$(run "$sha" pull_request completed '"success"' 2026-01-01T00:00:00Z 7)" ;;
   esac
   printf '{"total_count":1,"workflow_runs":[%s]}\\n' "$runs" ;;
 "api repos/9s94ttyfct-bit/omp-webui/actions/runs/"*)
-  # The artifacts of a run: none for run 8 (a documentation-only push, whose package jobs were skipped); the four
+  # The artifacts of a run: none for run 8 (an ordinary push, whose package jobs were skipped); the four
   # packages otherwise, less those a test says the run has not (STUB_NO_WINDOWS and the like, as for run download).
   id=\${2#*/actions/runs/}; id=\${id%%/*}
   names=""
@@ -303,7 +305,21 @@ test("a run that failed and then passed by hand counts as passed", async () => {
 	expect(r.out).toContain("https://github.com/runs/5");
 });
 
-test("a passing run that built no packages (a documentation-only push) is refused with the remedy, before anything is built", async () => {
+test("a green push does not hide a pending or failed release run or suggest dispatching it again", async () => {
+	untag();
+	for (const [state, reason] of [
+		["packaging", "(in_progress, https://github.com/runs/10)"],
+		["packaging_failed", "(failure, https://github.com/runs/11)"],
+	] as const) {
+		const r = await finish(release([], { STUB_CI: state }, true));
+		expect(r.code).toBe(1);
+		expect(r.out).toContain(reason);
+		expect(r.out).not.toContain("gh workflow run CI");
+		expect(calls()).not.toContain("run download");
+	}
+});
+
+test("a passing run that built no packages is refused with the remedy, before anything is built", async () => {
 	untag();
 	const main = git("rev-parse", "HEAD");
 	const r = await finish(release([], { STUB_CI: "docs" }, true));
@@ -655,8 +671,7 @@ test("without the signing identity the release stops before anything is built, s
 	expect(worktrees()).toHaveLength(1);
 });
 
-test("a release Actions already made gets its body replaced by the notes and the install steps, and the dmg", async () => {
-	// What the workflow leaves: a release with the notes and "no installer yet" (see .github/workflows/release.yml).
+test("an existing release gets its body replaced by the notes and the install steps, and the dmg", async () => {
 	const r = await finish(release([], { STUB_RELEASE_EXISTS: "1" }));
 	expect(r.code).toBe(0);
 	const seen = calls();

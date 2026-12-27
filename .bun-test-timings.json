@@ -106,7 +106,6 @@
     "tests/contract/subagent-concurrency.test.ts": 4632,
     "tests/unit/update-windows.test.ts": 4632,
     "tests/contract/lan-local.test.ts": 4628,
-    "tests/unit/timings-coverage.test.ts": 4580,
     "tests/unit/macos-notify.test.ts": 4560,
     "tests/contract/exit-cause.test.ts": 4513,
     "tests/contract/migrate.test.ts": 4435,

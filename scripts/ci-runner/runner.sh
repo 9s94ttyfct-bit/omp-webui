@@ -16,6 +16,8 @@ unset SSH_AUTH_SOCK
 # Browser jobs need their own memory budget, independent of services in the default Colima VM.
 start_vm() {
   DOCKER_CONTEXT=default colima start "$profile" --activate=false --mount none --cpu 4 --memory 10 --disk 40 --runtime docker
+  # Lima already syncs with the Mac. A second clock via proxied NTP makes elapsed times jump backwards.
+  DOCKER_CONTEXT=default colima ssh --profile "$profile" -- sudo timedatectl set-ntp false
 }
 
 build() (

@@ -7,7 +7,7 @@
  * - rev-list arguments given (`origin/main..HEAD`): those.
  * - in GitHub Actions (`GITHUB_EVENT_PATH`): a push's commits (`before..after`; a new branch, or a `before` that is not
  *   in the clone after a force push, reads all of `after`'s history), a pull request's (`base..head`), and for any other
- *   event (a run by hand, the daily run) all of `GITHUB_SHA`'s history, so that a run started by hand on a commit checks
+ *   event all of `GITHUB_SHA`'s history, so that a run started by hand on a commit checks
  *   what a push's run would have. The checkout needs the history (`fetch-depth: 0`).
  * - otherwise: the commits of HEAD that no `origin` branch has yet (every commit, in a clone without `origin`).
  */

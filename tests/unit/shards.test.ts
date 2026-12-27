@@ -3,7 +3,7 @@ import { type ListSuite, listedTests, readTimings, runsApart, units } from "../.
 import { medianTimings, reportTimings } from "../../scripts/e2e-timings.ts";
 import { assignShards, parseShard, weigh } from "../../scripts/lib/shards.ts";
 
-/** CI's suites split between runners by how long their parts take (`scripts/e2e-shard.ts`, `scripts/test-shard.ts`). */
+/** Optional splits of full suites by how long their parts take (`scripts/e2e-shard.ts`, `scripts/test-shard.ts`). */
 
 describe("a split by weight", () => {
 	const parts = [

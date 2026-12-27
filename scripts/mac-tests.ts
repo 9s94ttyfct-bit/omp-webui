@@ -1,14 +1,14 @@
 /**
  * The unit and contract tests that only a Mac runs (`bun run test:mac`), run by scripts/release-local.ts before the live
- * tests. CI runs every one of these files on Linux, where what they test of macOS skips: the Swift harnesses of the app's
+ * tests. The Linux runner cannot exercise these cases: the Swift harnesses of the app's
  * shell (`macos-*`), signing, the disk image and the updater's install steps, and the cases of the server that take
  * macOS's own answer (folders, the host's readings, sleep). Without this step those cases ran only when someone ran the
  * whole suite on a Mac by hand.
  *
  * `MAC_TESTS` is the list, read from the tests themselves: a test file whose cases only a Mac runs gates them on a
  * capability macOS has and Linux has not (`MAC_ONLY`: `capabilities.appShell`, `appUpdate`, `openFiles`, `keepAwake`,
- * `gpuLoad`), as `capabilities.x`, `has.x` or a file's `// needs: x` line (tests/support/needs.ts, which Linux's shards
- * leave out), or, for a case about the system itself rather than a feature (BSD's `stat`, `~/Library`), on the darwin
+ * `gpuLoad`), as `capabilities.x`, `has.x` or a file's `// needs: x` line (tests/support/needs.ts), or, for a case
+ * about the system itself rather than a feature (BSD's `stat`, `~/Library`), on the darwin
  * adapter by its id (`platform.id === "darwin"`). tests/unit/mac-tests.test.ts holds the tests to that: none asks
  * `process.platform`. The tests that open real windows (`OMPW_GUI_TESTS=1`, tests/support/gui-tests.ts) still skip here:
  * they take the focus of whoever uses the Mac, and stay `bun run test:gui`, by hand.

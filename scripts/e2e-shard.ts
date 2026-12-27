@@ -1,5 +1,5 @@
 /**
- * The end-to-end tests one CI runner runs, split by how long they take (`tests/e2e/timings.json`), written as a
+ * Split a full end-to-end run by how long tests take (`tests/e2e/timings.json`), written as a
  * Playwright test list for `bun run test:e2e --test-list <file>`.
  *
  *   bun scripts/e2e-shard.ts --shard <index>/<total> --out <file>

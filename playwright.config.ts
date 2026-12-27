@@ -17,7 +17,7 @@ export default defineConfig({
 	reporter: [
 		["list"],
 		["html", { open: "never", outputFolder: process.env.OMPW_E2E_REPORT ?? "playwright-report" }],
-		// What each test took (CI keeps it: `scripts/e2e-timings.ts` makes the timings CI's runners are split by from it).
+		// Optional timings for splitting a full run by hand (`scripts/e2e-timings.ts`).
 		...(process.env.OMPW_E2E_JSON ? [["json", { outputFile: process.env.OMPW_E2E_JSON }] as const] : []),
 	],
 	use: {

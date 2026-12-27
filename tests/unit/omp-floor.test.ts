@@ -1,6 +1,4 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { APPROVAL_MODES, approvalModeNeeds } from "../../shared/approval.ts";
@@ -24,25 +22,6 @@ describe("the floor", () => {
 	test("OMP_COMPAT.min is at least the release of every feature the web UI offers", () => {
 		for (const [feature, since] of Object.entries(OMP_FEATURES))
 			expect({ feature, atLeast: compareVersions(OMP_COMPAT.min, since) >= 0 }).toEqual({ feature, atLeast: true });
-	});
-
-	test("CI tests unit + contract on OMP_COMPAT.min and the latest omp, and every day on the latest", () => {
-		const ci = Bun.YAML.parse(readFileSync(join(import.meta.dir, "../../.github/workflows/ci.yml"), "utf8")) as {
-			on: Record<string, unknown>;
-			jobs: Record<string, { if?: string; strategy?: { matrix: Record<string, unknown> }; steps: { run?: string }[] }>;
-		};
-		const matrix = ci.jobs.tests.strategy?.matrix.omp;
-		// The full release gate tests both versions. Routine and scheduled runs test the latest.
-		expect(typeof matrix).toBe("string");
-		const lists = [...String(matrix).matchAll(/'(\[[^']*\])'/g)].map((m) => JSON.parse(m[1]) as string[]);
-		expect(String(matrix)).toContain("needs.changes.outputs.scope == 'full'");
-		expect(lists).toEqual([[OMP_COMPAT.min, "latest"], ["latest"]]);
-		expect(ci.on).toHaveProperty("schedule");
-		// Each leg installs the omp of its own entry (a GitHub expression, `$` + `{{ matrix.omp }}`).
-		const install = `"@oh-my-pi/pi-coding-agent@$${"{{ matrix.omp }}"}"`;
-		expect(ci.jobs.tests.steps.some((s) => s.run?.includes(install))).toBe(true);
-		// The end-to-end suite is not part of the daily run.
-		expect(ci.jobs.e2e.if).toContain("github.event_name != 'schedule'");
 	});
 });
 
