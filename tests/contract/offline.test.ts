@@ -283,8 +283,14 @@ test("the user's AGENTS.md is loaded when asked for, and left out again when not
 		await chat.close();
 	}
 	expect((await postMode({ offline: { agentsMd: false } })).status).toBe(200);
-	await (await open({ kind: "new", cwd: s.work })).close();
-	expect(existsSync(join(offlineDir(), "AGENTS.md"))).toBe(false);
+	// The previous process can still touch its own directory. Check what the new conversation actually sent.
+	const without = await open({ kind: "new", cwd: s.work });
+	try {
+		await without.ask("Hello without instructions.", "alpha");
+		expect(JSON.stringify(conversation().body)).not.toContain("OFFLINE-AGENTS-MARKER");
+	} finally {
+		await without.close();
+	}
 }, 120_000);
 
 test("a conversation that used a cloud model is resumed on the oMLX model, not on the cloud model", async () => {

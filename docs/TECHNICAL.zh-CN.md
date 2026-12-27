@@ -813,10 +813,10 @@ bun run start          # http://127.0.0.1:7878
 
 - 纯文档变更只运行上述检查。测试或服务器会读取的 `docs/TECHNICAL.md` 和 `docs/agents/` 除外。上一次 CI 未通过时，纯文档推送也会运行完整 CI。
 - 日常代码变更在 Linux 上针对最新版 omp 跑单元和契约测试，在 Linux 和 Windows 上跑浏览器冒烟测试。Linux 覆盖远程会话缓存和重连（含 WebKit），并加跑改动的 Playwright 用例文件。
-- 版本、依赖、平台、打包、CI 或大批浏览器用例变更，以及手动触发（`gh workflow run CI --ref main`）运行完整 CI。额外在 Linux 上测试最低支持版本 `OMP_COMPAT.min`，在 Windows 上测试最新版 omp，并用 2 个本地分片（GitHub 托管的 Linux 用 4 个分片）跑全部离线浏览器测试。只有完整 CI 才生成发布该提交所需的四个安装包。真实模型测试在发布用的 Mac 上运行。
+- 版本、依赖、平台、打包、CI 或大批浏览器用例变更，以及手动触发（`gh workflow run CI --ref main`）运行完整 CI。额外在 Linux 上测试最低支持版本 `OMP_COMPAT.min`，在 Windows 上测试最新版 omp。全部离线浏览器测试由本地 ARM64 和 GitHub 托管的 x64 各跑一半（完全由 GitHub 托管时用 4 个分片）。只有完整 CI 才生成发布该提交所需的四个安装包。真实模型测试在发布用的 Mac 上运行。
 - 每天 UTC 06:17 独立运行最新版 omp 的双平台测试和依赖安全检查。
 
-**在 Apple 芯片 Mac 上运行本地 Linux CI。** 安装 Colima 和 Docker，用仓库管理员账号登录 `gh`，在可信的检出目录运行 `bash scripts/ci-runner/runner.sh install`。脚本会启动独立的 `omp-webui-ci` 虚拟机，分配 4 核、10 GiB 内存，不挂载宿主机目录。监听器连上后运行 `bash scripts/ci-runner/runner.sh enable`。登录后由 LaunchAgent 接单，每个任务使用独立的一次性容器，不挂载宿主机项目、Docker 套接字和钥匙串。请保持 Mac 在线。只有可信的 `main` 运行走本机，拉取请求、Windows、Linux x64 打包和状态汇总仍在 GitHub 上运行。删除仓库变量 `OMPW_CI_RUNNER` 可将新任务切回托管环境。空闲时执行 `bash scripts/ci-runner/runner.sh uninstall` 停用并停止服务；更新 runner 或浏览器镜像时卸载再安装。
+**在 Apple 芯片 Mac 上运行本地 Linux CI。** 安装 Colima 和 Docker，用仓库管理员账号登录 `gh`，在可信的检出目录运行 `bash scripts/ci-runner/runner.sh install`。脚本会启动独立的 `omp-webui-ci` 虚拟机，分配 4 核、10 GiB 内存，不挂载宿主机目录。监听器连上后运行 `bash scripts/ci-runner/runner.sh enable`。登录后由 LaunchAgent 接单，每个任务使用独立的一次性容器，不挂载宿主机项目、Docker 套接字和钥匙串。请保持 Mac 在线。只有可信的 `main` 运行走本机，拉取请求、Windows、Linux x64 打包、Chrome for Testing 安装测试（没有 Linux ARM64 版本）和状态汇总仍在 GitHub 上运行。删除仓库变量 `OMPW_CI_RUNNER` 可将新任务切回托管环境。空闲时执行 `bash scripts/ci-runner/runner.sh uninstall` 停用并停止服务；更新 runner 或浏览器镜像时卸载再安装。
 
 每个系统和 omp 版本组合只跑一个单元和契约任务，按平台能力筛选测试文件。`scripts/e2e-shard.ts` 按 `tests/e2e/timings.json` 分配浏览器测试，未声明并行的文件不拆分。完整测试的每个浏览器分片上传 `e2e-report-<os>-N`，`bun scripts/e2e-timings.ts <报告…>` 取近期耗时中位数。失败分片还上传追踪和 HTML 报告 `e2e-shard-<os>-N`。
 

@@ -93,9 +93,11 @@ S="@STATE@"
 echo "$*" >> "$S/brew-calls"
 if [ "$1 $2" != "install cloudflared" ]; then echo "Error: unexpected: $*" >&2; exit 1; fi
 if [ -s "$S/brew-fails" ]; then echo "Error: cloudflared: no available formula" >&2; exit 1; fi
+delay=$(cat "$S/brew-seconds" 2>/dev/null || echo 0)
 echo "==> Fetching cloudflared"
-sleep "$(cat "$S/brew-seconds" 2>/dev/null || echo 0)"
+sleep "$delay"
 echo "==> Pouring cloudflared--2026.10.0.arm64_sequoia.bottle.tar.gz"
+sleep "$delay"
 cp "@TEMPLATE@" "@TARGET@"
 chmod 755 "@TARGET@"
 echo "🍺  /opt/homebrew/Cellar/cloudflared/2026.10.0: 12 files"

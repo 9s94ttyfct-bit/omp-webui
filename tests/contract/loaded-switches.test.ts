@@ -72,7 +72,8 @@ async function open(target: object) {
 const omp = (args: string[], cwd: string) =>
 	Bun.spawnSync([process.env.OMP_BIN ?? "omp", ...args], {
 		cwd,
-		env: { ...process.env, HOME: s.home, PI_CODING_AGENT_DIR: s.agentDir },
+		// The CLI and its server must share only this test's plugin registry, including on Windows.
+		env: { ...process.env, HOME: s.home, USERPROFILE: s.home, PI_CODING_AGENT_DIR: s.agentDir },
 		stdout: "pipe",
 		stderr: "pipe",
 	});

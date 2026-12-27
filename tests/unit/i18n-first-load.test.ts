@@ -8,7 +8,7 @@ import { chain, HOME_CHUNKS, homeLoad, staticImports, WEB } from "../support/ent
 /**
  * The first page load carries the English strings its own modules ask for, and no others (`scripts/check-entry-size.ts`
  * keeps a budget on it). The first page is the modules of the first load and the chunks the home page fetches as its
- * process starts (`HOME_CHUNKS`: the pickers, the request cards, the quota meter): those are on screen within a second,
+ * process starts (`HOME_CHUNKS`: the sidebar prompt, pickers, request cards and quota meter): those load within a second,
  * and the later strings' module is 20 KiB, which a home page that fetched it would carry as well. A namespace that has
  * more keeps the rest in `<namespace>-later.ts`; `i18n/later.ts` registers all of those, and a module outside the first
  * page that uses one imports `later.ts`. Three things hold that together, and a new string breaks one of them when it
@@ -72,7 +72,7 @@ describe("the strings of the first page load", () => {
 		expect(FIRST_LOAD).toContain(join(WEB, "App.tsx"));
 		expect(FIRST_LOAD).toContain(join(WEB, "components", "Sidebar.tsx"));
 		expect(FIRST_LOAD).not.toContain(join(WEB, "components", "ChatView.tsx"));
-		// The home page's own chunks are in it (NewChat.tsx fetches them as its process starts), whole.
+		// The home page's own chunks, including the sidebar's, are in it whole.
 		for (const chunk of HOME_CHUNKS) expect(FIRST_LOAD).toContain(chunk);
 		expect(FIRST_LOAD).toContain(join(WEB, "components", "ModelPicker.tsx"));
 	});

@@ -51,18 +51,26 @@ export function chain(reached: Map<string, string>, file: string): string {
 }
 
 /**
- * The chunks the home page (New chat) fetches by itself, as soon as its process is starting (`NewChat.tsx` preloads
- * them): what it shows from them is there within the first second, so their strings travel with the first page too.
+ * Chunks that the sidebar mounts immediately or New chat preloads as its process starts. Their strings travel
+ * with the first page too, without pulling in the strings of the other pages.
  */
-export const HOME_CHUNKS = ["NewChatPickers", "UIRequests", "Quota"].map((name) =>
-	join(WEB, "components", `${name}.tsx`),
-);
+const components = join(WEB, "components");
+const homeChunks = new Map([
+	["StarPrompt", "Sidebar"],
+	["NewChatPickers", "NewChat"],
+	["UIRequests", "NewChat"],
+	["Quota", "NewChat"],
+]);
+export const HOME_CHUNKS = [...homeChunks.keys()].map((name) => join(components, `${name}.tsx`));
 
 /** `eager()` and, past it, every module the home page's own chunks import (a module is reached by the first import that finds it). */
 export function homeLoad(): Map<string, string> {
 	const reached = eager();
 	const queue = HOME_CHUNKS.filter((file) => !reached.has(file));
-	for (const file of queue) reached.set(file, join(WEB, "components", "NewChat.tsx"));
+	for (const [name, parent] of homeChunks) {
+		const file = join(components, `${name}.tsx`);
+		if (!reached.has(file)) reached.set(file, join(components, `${parent}.tsx`));
+	}
 	for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
 		for (const next of staticImports(file)) {
 			if (reached.has(next)) continue;

@@ -222,14 +222,17 @@ jobs:
           bun scripts/with-model-login.ts bun test --parallel="$WORKERS" --timeout 30000 --timings=.bun-test-timings.json "${files[@]}"
         env:
           WORKERS: ${{ runner.environment == 'self-hosted' && '2' || '4' }}
+          # The disposable runner's overlay filesystem serializes SQLite fsyncs. Use its bounded in-memory test folder.
+          TMPDIR: ${{ runner.environment == 'self-hosted' && '/home/runner/test-tmp' || runner.temp }}
 
   e2e:
-    name: e2e ${{ matrix.shard }} (${{ needs.changes.outputs.linux }})
+    name: e2e ${{ matrix.shard }}
     needs: changes
     if: needs.changes.outputs.scope != 'docs' && github.event_name != 'schedule'
-    runs-on: *linux
-    timeout-minutes: 150
-    # A single local runner cannot parallelize jobs. Split only to bound retries; run two isolated browsers per job.
+    # Chrome for Testing publishes a Linux x64 installer, not an ARM64 one. Run its install spec on x64.
+    runs-on: ${{ (matrix.shard == '2/2' || (matrix.shard == 'smoke' && contains(needs.changes.outputs.specs, 'browser-settings.spec.ts'))) && 'ubuntu-latest' || needs.changes.outputs.linux }}
+    timeout-minutes: 210
+    # Run the two halves concurrently on ARM64 and x64. Each browser worker can start many omp processes.
     strategy:
       fail-fast: false
       matrix:
@@ -283,6 +286,11 @@ jobs:
           list="$RUNNER_TEMP/e2e-tests.txt"
           if [ "$SCOPE" = full ]; then
             bun scripts/e2e-shard.ts --shard ${{ matrix.shard }} --out "$list"
+            # Pin the installer spec to x64 even if updated timings would move it to the other half.
+            if [[ "${{ matrix.shard }}" == */2 ]]; then
+              sed -i '/^browser-settings\.spec\.ts\($\| \)/d' "$list"
+              if [ "${{ matrix.shard }}" = 2/2 ]; then echo browser-settings.spec.ts >> "$list"; fi
+            fi
           else
             # Chromium and WebKit: unlock, send, manage sessions, switch cached conversations, reconnect and render.
             printf '%s.spec.ts\n' auth first-run sessions new-chat-options chat-back remote-reconnect render-notes offline shell-tab > "$list"
@@ -296,7 +304,7 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chromium
           OMPW_E2E_JSON: ${{ runner.temp }}/e2e-report.json
-          OMPW_E2E_WORKERS: ${{ runner.environment == 'self-hosted' && '2' || '1' }}
+          OMPW_E2E_WORKERS: 1
       - if: always() && hashFiles('tests/e2e/.cache/export-viewer/fetched') != ''
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

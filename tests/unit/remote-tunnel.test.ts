@@ -55,7 +55,7 @@ function world(o: { installed?: boolean; timings?: Partial<TunnelTimings>; port?
 				OMP_WEBUI_BREW: fake.brew,
 			},
 			home: fake.home,
-			onStatus: (status) => seen.push({ at: Date.now(), status }),
+			onStatus: (status) => seen.push({ at: performance.now(), status }),
 			timings: { ...FAST, ...o.timings },
 		});
 		tunnels.push(tunnel);

@@ -9,7 +9,7 @@ import { tempDirEnv, tmpBase } from "./tmp.ts";
  * Environment for an omp process that must not touch the user's ~/.omp.
  *
  * omp keeps some state at the config root (`~/.omp/stats.db`, run leases,
- * logs) regardless of PI_CODING_AGENT_DIR, so the process gets its own HOME.
+ * logs) regardless of PI_CODING_AGENT_DIR, so the process gets its own HOME and Windows user profile.
  * The selected provider's access token is passed through its OAuth environment variable
  * (never written to disk), so the isolated process cannot rotate the user's
  * stored refresh token. Native addons are reused read-only from the real
@@ -30,7 +30,12 @@ export async function isolatedEnv(root: string, opts: { login?: boolean } = {}):
 	const home = join(root, "home");
 	const agentDir = join(home, ".omp", "agent");
 	mkdirSync(agentDir, { recursive: true });
-	const env: Record<string, string> = { HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_NO_TITLE: "1" };
+	const env: Record<string, string> = {
+		HOME: home,
+		USERPROFILE: home,
+		PI_CODING_AGENT_DIR: agentDir,
+		PI_NO_TITLE: "1",
+	};
 	// The server keeps the overlay files of its conversations in the temp dir it is given, and it sweeps the overlay
 	// directories of the servers that are gone out of it. Two servers that share one temp dir can take each other's
 	// overlays away — a paused conversation loses the mode its overlay held (#461) — so the servers of a test get
