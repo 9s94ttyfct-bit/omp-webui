@@ -40,6 +40,11 @@ int main() {
   @autoreleasepool {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    // This command-line harness has no bundle icon. Give NSAlert the app's real icon instead of
+    // asking the hosted Mac's IconServices for a generic one over synchronous XPC.
+    __attribute__((objc_precise_lifetime)) NSImage* icon = [[NSImage alloc] initWithContentsOfFile:@"macos/icon.png"];
+    if (!icon) return 4;
+    [icon setName:NSImageNameApplicationIcon];
     NSWindow* first = host();
     NSWindow* second = host();
     NSMutableArray* replies = [NSMutableArray array];

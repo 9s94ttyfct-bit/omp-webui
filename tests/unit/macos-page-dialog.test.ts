@@ -33,7 +33,7 @@ test.skipIf(!mac)(
 				{ cwd: join(import.meta.dir, "../..") },
 			);
 			if (built.exitCode !== 0) throw new Error(built.stderr.toString());
-			const run = Bun.spawnSync([harness]);
+			const run = Bun.spawnSync([harness], { cwd: join(import.meta.dir, "../..") });
 			if (run.exitCode !== 0) throw new Error(run.stderr.toString());
 			expect(JSON.parse(run.stdout.toString())).toEqual([
 				["prompt", true, "edited"],
@@ -43,7 +43,6 @@ test.skipIf(!mac)(
 			rmSync(dir, { recursive: true, force: true });
 		}
 	},
-	// On a fresh hosted Mac, clang plus the first NSAlert's IconServices lookup can take over a minute.
-	// Each sheet transition still has its own three-second bound in page-dialog.mm.
+	// Includes a cold clang build. Each sheet transition has its own three-second bound in page-dialog.mm.
 	180_000,
 );

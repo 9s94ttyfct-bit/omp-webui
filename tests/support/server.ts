@@ -1,6 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -130,6 +130,14 @@ async function boot(
 ): Promise<TestServer> {
 	const env = await isolatedEnv(root, { ...opts, ...(process.env.OMPW_E2E_OFFLINE ? { login: false } : {}) });
 	const agentDir = env.PI_CODING_AGENT_DIR;
+	// Some package lookups still write to ~/.bun/install/cache, even with BUN_INSTALL_CACHE_DIR set.
+	// On the hosted runner give those writes the job's lifetime, not a scratch HOME torn down with the page.
+	const cache = process.env.OMPW_E2E_BUN_CACHE;
+	if (cache) {
+		const install = join(env.HOME, ".bun", "install");
+		mkdirSync(install, { recursive: true });
+		symlinkSync(cache, join(install, "cache"), "dir");
+	}
 	// Every role omp may use (titles use tiny/commit) points at the selected model.
 	// Word completion is pinned to the n-gram predictor: `auto` would also download and run SmolLM locally.
 	writeFileSync(
