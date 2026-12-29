@@ -97,13 +97,14 @@ test("Send here sends an edited prompt in the conversation's own file, in place 
 	await page.getByLabel("Edit message").fill("Second question, asked better");
 	await page.getByRole("button", { name: "Send here (keep the original as a branch)" }).click();
 
-	// The conversation stays in its own file, back to just before the edited prompt, and the edit is sent there.
+	// Switching files can briefly unmount the answer before navigation. Check the
+	// resulting conversation only once the replacement prompt has actually been sent.
+	await expect.poll(() => tap.commands("prompt").map((c) => c.message)).toEqual(["Second question, asked better"]);
 	await expect(page.getByText("Second answer", { exact: true })).toHaveCount(0);
 	await expect(page.getByText("First answer", { exact: true })).toBeVisible();
 	expect(tap.commands("fork")).toHaveLength(1);
 	expect(tap.commands("switch_session").map((c) => c.sessionPath)).toEqual([realpathSync(file)]);
 	expect(tap.commands("navigate_tree").map((c) => c.entryId)).toEqual(["t1p"]);
 	expect(tap.commands("branch")).toHaveLength(0);
-	await expect.poll(() => tap.commands("prompt").map((c) => c.message)).toEqual(["Second question, asked better"]);
 	await expect(sessionRow(page, title)).toHaveCount(2);
 });

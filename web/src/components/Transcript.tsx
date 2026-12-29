@@ -207,6 +207,7 @@ export function Transcript({
 	// from the start; undefined is before the first render) and `to` the last (null shows through the latest). A key
 	// that is not on the branch on screen any more starts over.
 	const revealFor = useRef<string | null>(null);
+	const [firstWanted, setFirstWanted] = useState(false);
 	const [from, setFrom] = useState<string | null | undefined>(restore?.from);
 	const [to, setTo] = useState<string | null>(restore?.to ?? null);
 	const total = keys.length;
@@ -225,8 +226,14 @@ export function Transcript({
 	// Two successive shifts before measurement would lose the original first step.
 	const revealing = !!revealFor.current && start > 0 && keys[start] === revealFor.current;
 	if (revealing) start = Math.max(0, start - EARLIER_STEP);
-	// A hit outside the reachable slice brings its own context, not the entire intervening history.
-	if (focusAt >= 0 && (focusAt < start || focusAt >= end)) {
+	// Commit the first window and its scroll command together. A walk may have evicted
+	// every old row, so there is no intermediate reading position to restore.
+	const jumpToStart = firstWanted && !earlierMore;
+	if (jumpToStart) {
+		start = 0;
+		end = Math.min(total, INITIAL_SEGMENTS);
+	} else if (focusAt >= 0 && (focusAt < start || focusAt >= end)) {
+		// A hit brings its own context, not the entire intervening history.
 		start = Math.max(0, focusAt - FOCUS_CONTEXT);
 		end = Math.min(total, focusAt + FOCUS_AFTER + 1);
 	}
@@ -239,13 +246,10 @@ export function Transcript({
 
 	const content = useRef<HTMLDivElement>(null);
 	const revealAfter = useRef<string | null>(null);
-	const firstWanted = useRef(false);
-	const toTop = useRef(false);
 	const forgetEdges = useCallback(() => {
 		revealFor.current = null;
 		revealAfter.current = null;
-		firstWanted.current = false;
-		toTop.current = false;
+		setFirstWanted(false);
 	}, []);
 	useLayoutEffect(() => {
 		if (focusId) forgetEdges();
@@ -299,33 +303,19 @@ export function Transcript({
 	useLayoutEffect(() => {
 		if (revealFor.current && keys[start] !== revealFor.current) revealFor.current = null;
 	});
-	// A conversation of thousands of messages is not read back thirty at a time: the first ones are one click away.
-	const jumpToFirst = () => {
-		toTop.current = true;
-		setFrom(null);
-		setTo(total > INITIAL_SEGMENTS ? keys[INITIAL_SEGMENTS - 1] : null);
-	};
-	/** The way to the first message is being loaded: the jump is made when the start of the conversation is held. */
 	const showFirst = () => {
 		onBrowse();
-		forgetEdges();
-		if (!earlierMore) return jumpToFirst();
-		firstWanted.current = true;
+		revealFor.current = null;
+		revealAfter.current = null;
+		setFirstWanted(true);
+		if (!earlierMore) return;
 		void history?.loadFirst().then((reached) => {
-			if (!reached) firstWanted.current = false;
+			if (!reached) setFirstWanted(false);
 		});
 	};
 	useLayoutEffect(() => {
-		if (!firstWanted.current || earlierMore) return;
-		firstWanted.current = false;
-		jumpToFirst();
-	});
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the window moving is the trigger.
-	useLayoutEffect(() => {
-		if (!toTop.current) return;
-		toTop.current = false;
-		if (scroller.current) scroller.current.scrollTop = 0;
-	}, [start, end, scroller]);
+		if (jumpToStart) setFirstWanted(false);
+	}, [jumpToStart]);
 	// Later messages are added below the reader, which moves nothing.
 	const showLater = () => {
 		const next = Math.min(total, end + LATER_STEP);
@@ -491,6 +481,7 @@ export function Transcript({
 				overlay={pendingOverlay}
 				streaming={endShown && streaming}
 				following={following && endShown}
+				jumpToStart={jumpToStart}
 				target={target}
 				restoring={!focusId && !!restoreId}
 			/>

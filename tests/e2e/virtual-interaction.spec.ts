@@ -108,6 +108,9 @@ test("an open prompt editor keeps an unsent change even when focus and the viewp
 	await expect(editor).not.toBeInViewport();
 	await view.getByTestId("show-first").click();
 	await expect(view.locator('[data-entry-id="u0"]')).toBeInViewport();
+	// Late measurements of the previous viewport must not undo the jump.
+	await settleTranscript(view);
+	expect(await view.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(1);
 	await expect(editor).toHaveCount(0);
 	await page.getByRole("button", { name: "Scroll to bottom" }).click();
 	await expect(editor).toBeInViewport();

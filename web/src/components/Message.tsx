@@ -284,7 +284,7 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 						</p>
 					)}
 					{files.length ? <FileChips files={files} spaced /> : null}
-					<div className="mt-2 flex justify-end gap-2">
+					<div className="mt-2 flex flex-wrap justify-end gap-2 [&>button]:h-auto [&>button]:min-h-7 [&>button]:max-w-full [&>button]:py-1 [&>button]:whitespace-normal">
 						<Button
 							size="sm"
 							variant="ghost"

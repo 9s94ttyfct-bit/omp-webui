@@ -42,6 +42,7 @@ interface Props extends Shared {
 	streaming: boolean;
 	overlay: OverlayMessage[];
 	following: boolean;
+	jumpToStart: boolean;
 	/** A search or restoration target must be mounted before the parent positions the view. */
 	target: string | null;
 	restoring: boolean;
@@ -274,7 +275,14 @@ export function VirtualMessages(props: Props) {
 		order.current = overlay.map((o) => keys.overlay(o));
 	}
 	const pending = order.current;
-	const { onPin, rangeExtractor } = useRange(scroller, blocks, pending, target, following);
+	const { jumpToStart } = props;
+	const { onPin, rangeExtractor } = useRange(
+		scroller,
+		blocks,
+		pending,
+		jumpToStart ? (blocks[0]?.id ?? null) : target,
+		following,
+	);
 	const leading = blocks[0]?.group;
 	const prelude = useRef<HTMLDivElement>(null);
 	const [paddingStart, setPaddingStart] = useState(24);
@@ -308,7 +316,7 @@ export function VirtualMessages(props: Props) {
 			scroller.current ?? prelude.current?.closest<HTMLDivElement>('[data-testid="transcript"]') ?? null,
 		estimateSize: (i) => (blocks[i]?.prompt ? 96 : 108),
 		initialRect: { width: 0, height: 800 },
-		anchorTo: following ? "start" : "end",
+		anchorTo: following || jumpToStart ? "start" : "end",
 		measureElement: (el, entry) => entry?.borderBoxSize[0]?.blockSize ?? el.getBoundingClientRect().height,
 		// Only the chat's follow controller can decide whether the end of this slice is the actual end.
 		scrollEndThreshold: -1,
@@ -316,8 +324,14 @@ export function VirtualMessages(props: Props) {
 		overscan: 9,
 		rangeExtractor,
 	});
+	// A raw scrollTop write would leave the virtualizer compensating for rows above
+	// the *old* viewport until the browser delivers the next scroll event.
+	useLayoutEffect(() => {
+		if (jumpToStart) list.scrollToOffset(0);
+	}, [jumpToStart, list]);
 	list.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, v) =>
 		!following &&
+		!jumpToStart &&
 		(item.end <= (v.scrollOffset ?? 0) + 1 ||
 			(item.index < prepend.current.before &&
 				!v.itemSizeCache.has(item.key) &&
