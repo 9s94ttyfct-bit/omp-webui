@@ -21,7 +21,7 @@ import {
 	statSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import pkg from "../package.json";
 import { isShuttingDown, killTree, onShutdown } from "./lib/shutdown.ts";
 import { designatedRequirementOf } from "./signing-identity.ts";
@@ -66,15 +66,29 @@ async function run(cmd: string[], retries = 0): Promise<string> {
 	}
 }
 
-/** Detach the image mounted at `mount`; `force` (a signal ended the build) does not wait for a busy volume. */
+/** Each image mounts on an empty directory in our staging tree, on a different device from its parent. */
+function isMounted(path: string): boolean {
+	const volume = statSync(path, { throwIfNoEntry: false });
+	return volume !== undefined && volume.dev !== statSync(dirname(path)).dev;
+}
+
+/** A failed eject can already have unmounted the volume. Don't keep ejecting the empty directory. */
 async function detach(mount: string, force = false): Promise<void> {
-	for (let attempt = 0; attempt < 6; attempt++) {
-		const last = force || attempt === 5;
-		const r = Bun.spawnSync(["hdiutil", "detach", mount, last ? "-force" : "-quiet"]);
-		if (r.exitCode === 0) return;
+	for (let attempt = 0; ; attempt++) {
+		const last = attempt === 5;
+		const args = ["hdiutil", "detach", mount];
+		if (force || last) args.push("-force");
+		const { code, out, err } = await exec(args);
+		if (code === 0) return;
+		const reason = `hdiutil detach ${mount} exited with ${code}: ${(err || out).trim()}`;
+		if (!isMounted(mount)) {
+			console.warn(`${reason} (volume already unmounted)`);
+			return;
+		}
+		if (last) throw new Error(reason);
+		console.warn(reason);
 		await Bun.sleep(1000 * (attempt + 1));
 	}
-	throw new Error(`could not detach ${mount}`);
 }
 
 /**
@@ -183,12 +197,6 @@ function layoutProblems(ds: Buffer): string[] {
 		}
 	}
 	return problems;
-}
-
-/** Whether something is mounted at `path` (what is mounted is the truth, not what this script thinks it did). */
-function isMounted(path: string): boolean {
-	const table = Bun.spawnSync(["mount"]).stdout.toString();
-	return table.includes(` on ${realpathSync(path)} (`);
 }
 
 /** Mount the finished image read-only and check what a user would find. */
