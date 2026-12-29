@@ -18,6 +18,7 @@ async function wire(page: Page) {
 		dead: false,
 		refuse: false,
 		swallowPrompts: false,
+		swallowed: 0,
 		/** A prompt is acknowledged as the server does once omp has it, and not answered until `answerHeld`. */
 		holdPrompts: false,
 		/** The page's request for the prompt that is held, and what answers it. */
@@ -33,7 +34,10 @@ async function wire(page: Page) {
 			if (state.dead) return;
 			const msg = JSON.parse(String(raw));
 			// Never reaches omp, so nothing calls a model; and nobody answers it.
-			if (state.swallowPrompts && msg.t === "rpc" && msg.command?.type === "prompt") return;
+			if (state.swallowPrompts && msg.t === "rpc" && msg.command?.type === "prompt") {
+				state.swallowed++;
+				return;
+			}
 			if (state.holdPrompts && msg.t === "rpc" && msg.command?.type === "prompt") {
 				// What omp does with a prompt behind a compaction: the server has it in omp's hands at once (only when asked to
 				// say so, as the page does), omp answers when the compaction is over.
@@ -62,7 +66,8 @@ test.beforeEach(async ({ e2eServer }) => {
 	await endAllLives(e2eServer);
 });
 
-test("a reply that never comes ends in an error, the draft comes back and Send works again", async ({ page }) => {
+test("a missing reply is checked, then kept for explicit recovery without sending a second copy", async ({ page }) => {
+	await page.clock.install();
 	const sock = await wire(page);
 	await openAlpha(page);
 	sock.swallowPrompts = true;
@@ -71,11 +76,25 @@ test("a reply that never comes ends in an error, the draft comes back and Send w
 	await composer.press("Enter");
 	await expect(page.getByText(/Working…/)).toBeVisible();
 	await expect(page.getByTestId("send")).toBeDisabled();
-	// 45 s without an answer to a message omp answers at once.
-	await expect(page.getByText(/Send failed: No answer from the server/)).toBeVisible({ timeout: 70_000 });
+	// Starting omp has its own deadline. Advance time only once the prompt has left the page.
+	await expect.poll(() => sock.swallowed, { timeout: 30_000 }).toBe(1);
+	const pending = page.getByTestId("pending-send");
+	await page.clock.fastForward(46_000);
+	await expect(pending.getByRole("status")).toHaveText("Checking delivery…");
+	await expect(page.getByText(/Working…/)).toBeVisible();
+
+	// There is no receipt. Even after the late-reply window this is not a rejection.
+	await page.clock.fastForward(46_000);
+	await expect(pending.getByRole("status")).toContainText("Delivery could not be confirmed");
+	await expect(pending).toContainText("hello?");
+	await expect(page.getByText(/Send failed/)).toHaveCount(0);
 	await expect(page.getByText(/Working…/)).toHaveCount(0);
+	await expect(composer).toHaveValue("");
+	await pending.getByRole("button", { name: "Restore to draft" }).click();
+	await expect(pending).toHaveCount(0);
 	await expect(composer).toHaveValue("hello?");
 	await expect(page.getByTestId("send")).toBeEnabled();
+	expect(sock.swallowed).toBe(1);
 });
 
 test("a message omp holds (behind a compaction) is not reported as failed once the server has handed it over", async ({
