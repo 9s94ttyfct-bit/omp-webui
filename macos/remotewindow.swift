@@ -31,6 +31,9 @@ final class RemoteStrip: NSView {
 	private let tagLabel = NSTextField(labelWithString: "")
 	private let who = NSTextField(labelWithString: "")
 	private let state = NSTextField(labelWithString: "")
+	private let details = NSButton(title: "", target: nil, action: nil)
+	private let popover = NSPopover()
+	private let readings = NSTextField(wrappingLabelWithString: "")
 	private let button = NSButton(title: "", target: nil, action: nil)
 	private let sync = NSButton(title: "", target: nil, action: nil)
 	private let line = NSBox()
@@ -62,13 +65,38 @@ final class RemoteStrip: NSView {
 		sync.action = #selector(syncPressed)
 		button.action = #selector(disconnectPressed)
 		line.boxType = .separator
-		for view in [icon, tagLabel, who, state, sync, button, line] as [NSView] { addSubview(view) }
+		details.isBordered = false
+		details.target = self
+		details.action = #selector(showQuality)
+		details.isHidden = true
+		popover.behavior = .transient
+		for view in [icon, tagLabel, who, state, sync, button, line, details] as [NSView] { addSubview(view) }
 	}
 
 	required init?(coder: NSCoder) { fatalError("not from a nib") }
 
 	@objc private func disconnectPressed() { onDisconnect?() }
 	@objc private func syncPressed() { onSync?() }
+
+	@objc private func showQuality() {
+		if popover.isShown { popover.close(); return }
+		let panel = NSViewController()
+		panel.view = NSView(frame: NSRect(origin: .zero, size: popover.contentSize))
+		panel.view.addSubview(readings)
+		popover.contentViewController = panel
+		popover.show(relativeTo: details.bounds, of: details, preferredEdge: .minY)
+	}
+
+	func setQuality(_ text: String) {
+		details.isHidden = text.isEmpty
+		if text.isEmpty { popover.close(); return }
+		details.toolTip = text
+		details.setAccessibilityLabel(state.stringValue)
+		details.setAccessibilityHelp(text)
+		readings.stringValue = text
+		readings.frame = NSRect(x: 14, y: 12, width: 270, height: readings.sizeThatFits(NSSize(width: 270, height: 320)).height)
+		popover.contentSize = NSSize(width: 298, height: readings.frame.height + 24)
+	}
 
 	func set(
 		parts: (tag: String, who: String, status: String, statusFull: String), disconnect: String, accessibility: String,
@@ -150,6 +178,7 @@ final class RemoteStrip: NSView {
 		who.frame = NSRect(x: x, y: y, width: used, height: labelHeight)
 		x += used + (showWho ? gap : 0)
 		state.frame = NSRect(x: x, y: y, width: min(stateWidth, max(0, right - x)), height: labelHeight)
+		details.frame = state.frame
 		line.frame = NSRect(x: 0, y: 0, width: w, height: 1)
 	}
 }
@@ -248,6 +277,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	}
 	var phase: RemotePhase { navigator.phase }
 	private(set) var status = RemoteStatus.connecting
+	private var quality: RemoteQuality?
 	/// The app page being navigated to, never an Access or identity-provider URL.
 	private var destination: URL?
 	private var retryWork: DispatchWorkItem?
@@ -354,9 +384,12 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 			arguments: ["detail": reason.rawValue], in: nil, in: .page, completionHandler: nil)
 	}
 
-	func connectionChanged(_ link: RemoteLink) {
+	func connectionChanged(_ link: RemoteLink, quality: RemoteQuality? = nil) {
 		guard phase == .connected, remoteIsOwn(web.url, site: site), web.url?.path == "/" else { return }
-		setStatus(.link(link))
+		let changed = self.quality != quality
+		self.quality = quality
+		if status != .link(link) { setStatus(.link(link)) }
+		else if changed, let session { content.strip.setQuality(quality.map(RemoteWords(session.language()).quality) ?? "") }
 	}
 
 	// MARK: Label
@@ -374,6 +407,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 			parts: remoteStripParts(name: session.mac.name, host: session.mac.host, status: status, language: language),
 			disconnect: w.disconnect, accessibility: w.accessibility(name: session.mac.name, host: session.mac.host, status: status),
 			syncNow: status.canSync ? w.syncNow : nil)
+		content.strip.setQuality(quality.map(w.quality) ?? "")
 	}
 
 	private func setStatus(_ next: RemoteStatus) {
@@ -531,6 +565,8 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	}
 
 	func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+		quality = nil
+		content.strip.setQuality("")
 		// A page is committed: the one before it is gone, and so is what it said of what it shows.
 		shown = nil
 		pageUp = false
@@ -788,6 +824,12 @@ final class RemoteMacSession: NSObject {
 				alert.beginSheetModal(for: anchor)
 			}
 		}, language: language,
+		mayResume: { [weak self] download, error in
+			guard let self, let web = download.webView, remoteIsOwn(web.url, site: self.site),
+				self.windows.contains(where: { $0.web === web && $0.phase == .connected }),
+				download.originalRequest?.httpMethod == "GET" else { return false }
+			return remoteMayResume(download.originalRequest?.url, error: error, site: self.site)
+		},
 		report: { [weak self] download, stage in
 			guard let self, let web = download.webView, remoteIsOwn(download.originalRequest?.url, site: self.site) else { return }
 			self.windows.first(where: { $0.web === web })?.downloads.note(download, stage: stage)
@@ -874,7 +916,7 @@ final class RemoteMacSession: NSObject {
 			else { return }
 			window.window.toggleFullScreen(nil)
 		case "ompwView":
-			if let link = RemoteLink(message: message.body) { return window.connectionChanged(link) }
+			if let link = RemoteLink(message: message.body) { return window.connectionChanged(link, quality: RemoteQuality(message: message.body)) }
 			// What the page shows, and that it is up: what a notification of this Mac needs to be wanted only when nobody is looking, and a
 			// click on one to be handed over.
 			guard case .viewing(let nowShown)? = parseNotifyRequest(message.body) else { return }

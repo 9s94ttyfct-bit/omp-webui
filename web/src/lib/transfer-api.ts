@@ -12,6 +12,8 @@ import {
 import { keyOf } from "../store/files.ts";
 import { followDownload } from "./download-progress.ts";
 import type { FolderScope } from "./folder-api.ts";
+import { remotePath } from "./remote-path.ts";
+import { remoteUpload } from "./remote-sync.ts";
 import { startSave } from "./save.ts";
 import {
 	backoffMs,
@@ -191,6 +193,7 @@ export interface PieceParams {
 	size: number;
 	id?: string;
 	offset?: number;
+	pipeline?: true;
 	exists?: "keep";
 	replace?: string;
 	/**
@@ -209,6 +212,7 @@ export function uploadUrl(scope: FolderScope, p: PieceParams): string {
 	const parts = [...scopeParts(scope), `dir=${enc(p.dir)}`, `name=${enc(p.name)}`, `size=${p.size}`];
 	if (p.id !== undefined) parts.push(`id=${enc(p.id)}`, `offset=${p.offset ?? 0}`);
 	else if (p.key !== undefined) parts.push(`key=${enc(p.key)}`);
+	if (p.pipeline) parts.push("pipeline=1");
 	if (p.exists) parts.push("exists=keep");
 	if (p.replace !== undefined) parts.push(`replace=${enc(p.replace)}`);
 	return `/api/folder/upload?${parts.join("&")}`;
@@ -231,28 +235,36 @@ const networkFailure = (): TransferError => new TransferError("The connection fa
 /**
  * Ask whether a file can be downloaded before it is: a download is started as a link the browser follows, and the page
  * cannot see how that ended (a refusal would be a page of JSON where the file should be). The refusal's code is in the
- * answer's `ERROR_HEADER`, a `HEAD` having no body. Throws a `TransferError` when it is refused; answers the file's size
- * (null when the answer did not say it).
+ * answer's `ERROR_HEADER`, a `HEAD` having no body. Pin the GET and any resumed GET to this file version.
  */
-export async function statDownload(scope: FolderScope, path: string, signal?: AbortSignal): Promise<number | null> {
+async function statDownload(scope: FolderScope, path: string, signal?: AbortSignal) {
 	let res: Response;
 	try {
 		// The server asks the header of everything that is not a GET (a HEAD included).
-		res = await fetch(downloadUrl(scope, path), { method: "HEAD", headers: { [CSRF_HEADER]: "1" }, signal });
+		res = await fetch(downloadUrl(scope, path), {
+			method: "HEAD",
+			headers: { [CSRF_HEADER]: "1" },
+			signal,
+			redirect: "error",
+		});
 	} catch (e) {
 		if (isAbort(e)) throw e;
 		throw networkFailure();
 	}
 	if (!res.ok) throw failureOf({ status: res.status, text: "", code: res.headers.get(ERROR_HEADER), retryAfterMs: 0 });
 	const size = Number(res.headers.get("content-length"));
-	return res.headers.has("content-length") && Number.isFinite(size) ? size : null;
+	return {
+		size: res.headers.has("content-length") && Number.isFinite(size) ? size : null,
+		version: res.headers.get("etag"),
+	};
 }
 
 /** Download one file: check that it may be, then start it, followed for the Files tab to show (`followDownload`). */
 export async function downloadFile(scope: FolderScope, path: string): Promise<void> {
-	const size = await statDownload(scope, path);
+	const { size, version } = await statDownload(scope, path);
 	const name = baseName(path);
-	startSave(followDownload(keyOf(scope), downloadUrl(scope, path), name, size), name);
+	const url = downloadUrl(scope, path) + (version ? `&version=${enc(version)}` : "");
+	startSave(followDownload(keyOf(scope), url, name, size), name);
 }
 
 /** Download a folder's ZIP by its plan, followed as a file is (its size is not known before it is made). */
@@ -310,13 +322,7 @@ export interface Transport {
 }
 
 /** One piece, as an `XMLHttpRequest` (`fetch` reports no progress of what it sends). A failure to connect is an answer of status 0. */
-function sendPiece(
-	scope: FolderScope,
-	params: PieceParams,
-	body: Blob,
-	signal: AbortSignal,
-	onBytes: (sent: number) => void,
-): Promise<Reply> {
+function postBytes(url: string, body: Blob, signal: AbortSignal, onBytes: (sent: number) => void): Promise<Reply> {
 	const { promise, resolve, reject } = Promise.withResolvers<Reply>();
 	if (signal.aborted) {
 		reject(abortError());
@@ -324,11 +330,24 @@ function sendPiece(
 	}
 	const request = new XMLHttpRequest();
 	const stop = () => request.abort();
-	const finish = () => signal.removeEventListener("abort", stop);
-	request.open("POST", uploadUrl(scope, params));
+	const finish = () => {
+		signal.removeEventListener("abort", stop);
+		remoteUpload(request, null);
+	};
+	request.open("POST", remotePath().data(url));
 	request.setRequestHeader(CSRF_HEADER, "1");
 	request.setRequestHeader("content-type", "application/octet-stream");
-	request.upload.onprogress = (e) => onBytes(e.loaded);
+	let last = performance.now();
+	let bytes = 0;
+	request.upload.onprogress = (e) => {
+		onBytes(e.loaded);
+		const now = performance.now();
+		if (now - last >= 500) {
+			remoteUpload(request, ((e.loaded - bytes) * 1000) / (now - last));
+			last = now;
+			bytes = e.loaded;
+		}
+	};
 	request.onload = () => {
 		finish();
 		resolve({
@@ -352,10 +371,10 @@ function sendPiece(
 }
 
 export const browserTransport: Transport = {
-	piece: sendPiece,
+	piece: (scope, params, body, signal, onBytes) => postBytes(uploadUrl(scope, params), body, signal, onBytes),
 	async state(id, signal) {
 		try {
-			return await replyOf(await fetch(stateUrl(id), { signal }));
+			return await replyOf(await fetch(stateUrl(id), { signal, redirect: "error" }));
 		} catch (e) {
 			if (isAbort(e)) throw e;
 			return { status: 0, text: "", code: null, retryAfterMs: 0 };
@@ -424,7 +443,7 @@ const isProgress = (v: Record<string, unknown> | null): v is Record<string, unkn
 	v !== null && typeof v.id === "string" && typeof v.received === "number";
 
 /**
- * Upload one file: a file of at most one piece is one request; a bigger one is sent a piece at a time, the first answered
+ * Upload one file: a file of at most one piece is one request; a bigger one uses a negotiated window, the first answered
  * with where the upload is (202) and the last with where the file is (200). A piece that fails (no answer, 408, 429, 5xx) is
  * sent again after asking where the upload stands, five tries in all; an upload the server lost (`gone`) begins again from
  * the start, once. `signal` stops it, and the server is told to throw away what arrived. Resolves to where it was saved;
@@ -440,6 +459,8 @@ export async function uploadOne(
 	const sleep = options.sleep ?? waitFor;
 	let id: string | undefined;
 	let received = 0;
+	let width = 1;
+	let previousRate = 0;
 	let restarted = false;
 	let failures = 0;
 	// Named once for the whole try, so that a first piece sent again, or the file begun over, never makes a second file (#241).
@@ -450,36 +471,58 @@ export async function uploadOne(
 	};
 	for (;;) {
 		if (signal.aborted) return settle(abortError());
-		const { offset, end } = nextPiece(received, item.size);
-		const params: PieceParams = {
-			dir: item.dir,
-			name: item.name,
-			size: item.size,
-			...(id === undefined ? { key } : { id, offset }),
-			...(options.exists ? { exists: options.exists } : {}),
-			...(options.replace === undefined ? {} : { replace: options.replace }),
-		};
-		let reply: Reply;
-		try {
-			reply = await transport.piece(scope, params, item.file.slice(offset, end), signal, (n) =>
-				options.onProgress?.(Math.min(item.size, offset + n)),
+		const started = performance.now();
+		const pending: Promise<Reply>[] = [];
+		let cursor = received;
+		let sent = 0;
+		do {
+			const { offset, end } = nextPiece(cursor, item.size);
+			const params: PieceParams = {
+				dir: item.dir,
+				name: item.name,
+				size: item.size,
+				...(id === undefined ? { key } : { id, offset }),
+				...(width > 1 && { pipeline: true }),
+				...(options.exists ? { exists: options.exists } : {}),
+				...(options.replace === undefined ? {} : { replace: options.replace }),
+			};
+			let moved = 0;
+			pending.push(
+				transport.piece(scope, params, item.file.slice(offset, end), signal, (n) => {
+					sent += n - moved;
+					moved = n;
+					options.onProgress?.(Math.min(item.size, received + sent));
+				}),
 			);
+			cursor = end;
+		} while (cursor < item.size && pending.length < width);
+		let replies: Reply[];
+		try {
+			replies = await Promise.all(pending);
 		} catch (e) {
 			return settle(e);
 		}
+		// Commit order is authoritative, not response arrival order. A later success proves the earlier bytes arrived.
+		const reply = replies[replies.length - 1];
 		const body = parseJson(reply.text);
 		if (reply.status === 200 && isSaved(body)) {
 			options.onProgress?.(item.size);
 			return body;
 		}
 		if (reply.status === 202 && isProgress(body)) {
+			const rate = (body.received - received) / Math.max(1, performance.now() - started);
+			const cap = Math.min(3, body.window ?? 1);
+			width = Math.min(cap, previousRate && rate < previousRate * 0.75 ? Math.max(1, width - 1) : width + 1);
+			previousRate = rate;
 			id = body.id;
 			received = body.received;
 			failures = 0;
 			options.onProgress?.(Math.min(item.size, received));
 			continue;
 		}
-		const failure = failureOf(reply);
+		width = 1;
+		previousRate = 0;
+		const failure = failureOf(replies.find((r) => r.status !== 202) ?? reply);
 		if (failure.code === "gone" && id !== undefined) {
 			if (restarted) throw failure;
 			restarted = true;
@@ -495,9 +538,9 @@ export async function uploadOne(
 			received = Math.min(item.size, failure.received);
 			continue;
 		}
-		if (reply.status === 429 && id === undefined && failure.code === "busy" && options.yieldWhenBusy?.())
+		if (failure.status === 429 && id === undefined && failure.code === "busy" && options.yieldWhenBusy?.())
 			throw new Busy();
-		if (!isRetryable(reply.status) || ++failures >= MAX_TRIES) throw failure;
+		if (!isRetryable(failure.status) || ++failures >= MAX_TRIES) throw failure;
 		try {
 			await sleep(backoffMs(failures, failure.retryAfterMs), signal);
 		} catch (e) {

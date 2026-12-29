@@ -16,7 +16,7 @@ import { t, useLang } from "../i18n/index.ts";
 import { answerDialog, continueConversation, noteGoal, refreshState, useApp } from "../store/app.ts";
 import type { LiveState } from "../store/live.ts";
 import { summarizeTodos } from "./todos.ts";
-import { socket } from "./ws.ts";
+import { ReplyError, socket } from "./ws.ts";
 
 /**
  * Goal mode from the page: set directly, or by letting omp interview the user first (shared/guided-goal.ts).
@@ -153,6 +153,7 @@ export async function startGuidedGoal(
 				...(options.queue ? { streamingBehavior: "followUp" } : {}),
 			});
 		} catch (e) {
+			if (e instanceof ReplyError && e.code === "send-unconfirmed") throw e;
 			// Without its first message there is no interview; the tool would only sit there.
 			await endGuidedGoal(liveId).catch(() => {});
 			throw e;

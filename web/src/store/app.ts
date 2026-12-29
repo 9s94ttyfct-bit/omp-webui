@@ -608,6 +608,7 @@ function releaseExited(): void {
 
 /** One queue per attached conversation. A late answer from a previous attachment must not empty a new queue. */
 interface EntryReads {
+	failed?: boolean;
 	signal: AbortSignal;
 	running?: Promise<void>;
 	next?: { full: boolean; done: Promise<void> };
@@ -787,9 +788,11 @@ async function pullEntries(
 			if (savedEntries.get(file)?.at(-1)?.id === last) savedEntries.delete(file);
 			return pullEntries(liveId, reads, false, reset ? "uncursored" : "reseed");
 		}
+		reads.failed = true;
 		return;
 	}
 	if (!currentRead()) return;
+	reads.failed = false;
 	patchLive(liveId, (s) => {
 		// A stale replay must not truncate the tail that was already on screen.
 		const previous = held?.at(-1);
@@ -857,7 +860,9 @@ export function noteThinking(liveId: string, thinking: string): void {
 export function refreshState(liveId: string, user = false): Promise<RpcState | null> {
 	const running = stateReading.get(liveId);
 	if (!running) {
-		const p = readState(liveId, user).finally(() => stateReading.delete(liveId));
+		const p = readState(liveId, user).finally(() => {
+			if (stateReading.get(liveId) === p) stateReading.delete(liveId);
+		});
 		stateReading.set(liveId, p);
 		return p;
 	}
@@ -867,6 +872,7 @@ export function refreshState(liveId: string, user = false): Promise<RpcState | n
 		return queued.done;
 	}
 	const go = (): Promise<RpcState | null> => {
+		if (stateNext.get(liveId) !== next) return Promise.resolve(null);
 		stateNext.delete(liveId);
 		return refreshState(liveId, next.user);
 	};
@@ -881,10 +887,14 @@ async function readState(liveId: string, user: boolean): Promise<RpcState | null
 		// A turn that starts or ends while the read is on its way is newer than its answer: omp can answer a read it had
 		// before its `agent_end` after that frame, and an answer that says a turn runs would then bring back a turn that is
 		// over, for good (#680). Such an answer does not touch whether a turn runs, nor whether omp is settled.
-		const { turnMarks: marks, queue } = useApp.getState().lives[liveId] ?? {};
+		const { syncSignal, lives } = useApp.getState();
+		const { turnMarks: marks, queue, info } = lives[liveId] ?? {};
 		const state = await (user
 			? socket.act<RpcState>(liveId, command, true)
 			: socket.rpc<RpcState>(liveId, command, true));
+		const currentInfo = useApp.getState().lives[liveId]?.info;
+		if (syncSignal.aborted || !currentInfo || currentInfo.exited || (info && switchedFile(info, currentInfo)))
+			return null;
 		patchLive(liveId, (s) => {
 			const current = s.turnMarks === marks;
 			return {
@@ -892,7 +902,13 @@ async function readState(liveId: string, user: boolean): Promise<RpcState | null
 				state,
 				planMode: state.planModeEnabled ?? s.planMode,
 				// A queue_update received during this read already has the newer positions and attachment ids.
-				queue: s.queue === queue ? (state.queuedMessages ?? s.queue) : s.queue,
+				queue:
+					s.queue !== queue
+						? s.queue
+						: (state.queuedMessages ??
+							(state.queuedMessageCount === 0 && (s.queue.steering.length || s.queue.followUp.length)
+								? { steering: [], followUp: [] }
+								: s.queue)),
 				streaming: current ? state.isStreaming || s.streaming : s.streaming,
 				// omp's own word that nothing will wake the session (same predicate as its `session_settled` frame). Only ever
 				// set from here: a turn that starts clears it (`agent_start`), and an answer that was on its way meanwhile is older.
@@ -989,8 +1005,9 @@ async function hydrate(
 	afterLoss = false,
 	subagents?: unknown[],
 	panel?: PanelState,
-): Promise<void> {
+): Promise<boolean> {
 	const id = info.liveId;
+	let stateRead = false;
 	// Turn boundaries may have passed unseen; frames that arrive from here on start the clock again.
 	clearTurnClock(id);
 	// Entries the page pulled itself mean it was attached before, and a page that was away missed frames: omp rewrites
@@ -1032,6 +1049,7 @@ async function hydrate(
 		(async () => {
 			const marks = useApp.getState().lives[id]?.turnMarks;
 			const state = await refreshState(id);
+			stateRead = !!state;
 			if (state) patchLive(id, (s) => (s.turnMarks === marks ? { ...s, streaming: Boolean(state.isStreaming) } : s));
 		})(),
 		readGoal(id),
@@ -1044,6 +1062,7 @@ async function hydrate(
 		const now = useApp.getState().lives[id];
 		seedTurnClock(id, info.turnStartedAt - serverOffsetMs(), info.turnStartedAt, now?.entries ?? []);
 	}
+	return info.pausedAt !== null || (stateRead && !refreshing.get(id)?.failed);
 }
 
 /**
@@ -1097,11 +1116,16 @@ export async function openLive(target: OpenTarget): Promise<string> {
 	return info.liveId;
 }
 
-export async function attachLive(liveId: string, afterLoss = false): Promise<boolean> {
+export async function attachLive(liveId: string, afterLoss = false, onDelayed?: () => void): Promise<boolean> {
 	detached.delete(liveId);
 	const { syncSignal } = useApp.getState();
 	try {
-		const { goal, subagents, state, ...info } = await socket.request<LiveAttached>({ t: "attach", liveId });
+		const cursor = useApp.getState().lives[liveId] && socket.cursor(liveId);
+		const { goal, subagents, state, delta, ...info } = await socket.request<LiveAttached & { delta?: true }>({
+			t: "attach",
+			liveId,
+			...(cursor && { cursor }),
+		});
 		if (syncSignal.aborted || detached.has(liveId)) return false;
 		// The process has ended and the server still knows how: the idle reaper closes the processes nobody watches,
 		// so the frame that says so reached no page, and this is where the page learns it (#515).
@@ -1111,8 +1135,11 @@ export async function attachLive(liveId: string, afterLoss = false): Promise<boo
 			return false;
 		}
 		register(info);
-		await hydrate(info, goal ?? null, afterLoss, subagents, state);
-		return true;
+		// In-flight deltas can be resumed without replaying 200 saved entries. Idle processes can have
+		// silent in-place rewrites (#473), so keep their history reconciliation even on a cursor hit.
+		const full = afterLoss && !(cursor && delta && info.streaming);
+		if (!(await hydrate(info, goal ?? null, full, subagents, state))) onDelayed?.();
+		return !syncSignal.aborted;
 	} catch (e) {
 		// The server no longer has the process and does not remember how it ended (it was restarted, or the end has
 		// been forgotten): the conversation is simply not running any more, and the page says so without blaming
@@ -1131,12 +1158,28 @@ export async function attachLive(liveId: string, afterLoss = false): Promise<boo
  * The connection is back: attach again to every process the page was listening to, to resync what it missed. Answers once
  * each has (a process that ended while the page was away is found out here).
  */
-export async function resubscribe(afterLoss = true): Promise<void> {
-	await Promise.all(
-		Object.entries(useApp.getState().lives)
-			.filter(([id, live]) => !live.info.exited && !detached.has(id))
-			.map(([id]) => attachLive(id, afterLoss)),
-	);
+export async function resubscribe(afterLoss = true): Promise<boolean> {
+	const { lives, syncSignal } = useApp.getState();
+	const ids = Object.keys(lives).filter((id) => !lives[id].info.exited && !detached.has(id));
+	const front = listenedLiveId();
+	let ok = true;
+	const resume = async (id: string) => {
+		if (syncSignal.aborted || detached.has(id)) return;
+		const attached = await attachLive(id, afterLoss, () => {
+			ok = false;
+		});
+		if (!attached && !detached.has(id) && !useApp.getState().lives[id]?.info.exited) ok = false;
+	};
+	if (front && ids.includes(front)) await resume(front);
+	let next = 0;
+	const background = async () => {
+		while (!syncSignal.aborted && next < ids.length) {
+			const id = ids[next++];
+			if (id && id !== front) await resume(id);
+		}
+	};
+	await Promise.all([background(), background()]);
+	return ok && !syncSignal.aborted;
 }
 
 /**
@@ -1331,6 +1374,8 @@ export function onConnected(listed?: LiveListing[], initial = false): void {
 		// behind the old queue, and ignore even a late success from the previous round.
 		syncRound.abort();
 		syncRound = new AbortController();
+		stateReading.clear();
+		stateNext.clear();
 		sessionsTurn = Promise.resolve();
 		sessionsMisses = 0;
 		if (sessionsReload) clearTimeout(sessionsReload);
@@ -1350,8 +1395,8 @@ export function onConnected(listed?: LiveListing[], initial = false): void {
 		if (file && liveFor(file)) await subscribed;
 		if (signal.aborted) return;
 		await followViewedFile(processes);
-		await subscribed;
-		if (!signal.aborted) remoteState("lives", processes ? "connected" : "delayed");
+		const ready = await subscribed;
+		if (!signal.aborted) remoteState("lives", processes && ready ? "connected" : "delayed");
 	});
 	void useApp.getState().loadSessions();
 }

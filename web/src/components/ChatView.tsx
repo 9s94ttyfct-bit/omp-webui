@@ -931,7 +931,11 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 				await fn();
 				return true;
 			} catch (e) {
-				if (e instanceof ReplyError && e.code === "send-unconfirmed") toast("warning", e.message);
+				if (e instanceof ReplyError && e.code === "send-unconfirmed") {
+					toast("warning", e.message);
+					return true; // In the outbox. Returning false would give the user a second copy to send.
+				}
+				if (e instanceof ReplyError && e.code === "send-cancelled") toast("info", e.message);
 				else toast("error", translate("chat.runError", { label, error: (e as Error).message }));
 				return false;
 			} finally {
@@ -1187,7 +1191,12 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 					streamingBehavior: queue === "steering" ? "steer" : "followUp",
 				});
 			} catch (e) {
-				toast("error", translate("chat.errQueueEdit", { error: (e as Error).message }));
+				if (e instanceof ReplyError && e.code === "send-unconfirmed") {
+					toast("warning", e.message);
+					return;
+				}
+				if (e instanceof ReplyError && e.code === "send-cancelled") toast("info", e.message);
+				else toast("error", translate("chat.errQueueEdit", { error: (e as Error).message }));
 				giveBack(toDraft(next, images));
 				return;
 			}

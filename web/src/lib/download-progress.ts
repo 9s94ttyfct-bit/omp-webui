@@ -1,5 +1,6 @@
 import { CSRF_HEADER, type DownloadProgress } from "@shared/transfer.ts";
 import { create } from "zustand";
+import { remoteSample } from "./remote-sync.ts";
 import { homeScreenApp } from "./save.ts";
 
 /**
@@ -32,6 +33,11 @@ const STALL_MS = 4_000;
 const UNHEARD_MS = 20_000;
 
 export const useDownloads = create<{ rows: DownloadRow[] }>(() => ({ rows: [] }));
+useDownloads.subscribe(({ rows }) => {
+	let down = 0;
+	for (const row of rows) if (row.state === "running") down += row.speed ?? 0;
+	remoteSample({ down: Math.round(down) });
+});
 
 const EMPTY: DownloadRow[] = [];
 

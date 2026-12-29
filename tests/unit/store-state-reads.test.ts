@@ -165,6 +165,21 @@ test("an answer to a read asked during a turn that comes after its end does not 
 	expect(useApp.getState().lives[L]?.streaming).toBe(false);
 });
 
+test("a zero count clears a missed dequeue, never a queue event received during that read", async () => {
+	frame({ type: "queue_update", steering: [], followUp: ["already delivered"] });
+	const before = refreshState(L);
+	await settle();
+	pending[0].answer(state({ queuedMessageCount: 0 }));
+	await before;
+	expect(useApp.getState().lives[L]?.queue.followUp).toEqual([]);
+	const during = refreshState(L);
+	await settle();
+	frame({ type: "queue_update", steering: [], followUp: ["new message"] });
+	pending[1].answer(state({ queuedMessageCount: 0 }));
+	await during;
+	expect(useApp.getState().lives[L]?.queue.followUp).toEqual(["new message"]);
+});
+
 test("an answer with no turn boundary since it was asked shows a turn the page missed the start of (#680)", async () => {
 	const started = refreshState(L);
 	await settle();

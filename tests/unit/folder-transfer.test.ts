@@ -273,6 +273,9 @@ describe("downloading a file", () => {
 		expect(part.headers.get("content-range")).toBe("bytes 3-6/10");
 		expect((await body(part)).toString()).toBe("3456");
 		const etag = part.headers.get("etag") as string;
+		const pinned = `download?path=f.txt&version=${encodeURIComponent(etag)}`;
+		expect((await w.call(pinned, { headers: { range: "bytes=8-" } })).status).toBe(206);
+		expect((await w.call("download?path=f.txt&version=stale", { headers: { range: "bytes=8-" } })).status).toBe(412);
 		expect((await dl(w, "f.txt", w.env(), { range: "bytes=8-", "if-range": etag })).status).toBe(206);
 		const changed = await dl(w, "f.txt", w.env(), { range: "bytes=8-", "if-range": '"1-1-1"' });
 		expect(changed.status).toBe(200);
@@ -840,6 +843,35 @@ describe("uploading a file", () => {
 		expect(staged(w.proj)).toEqual([]);
 		// The upload is over: it is not known any more.
 		expect((await w.call(`upload/state?id=${progress.id}`)).status).toBe(404);
+	});
+
+	test("a lost first response reuses the staged file; a lost last one reuses the published file", async () => {
+		const w = world();
+		const first = { name: "one.txt", size: 6, body: "abc", extra: `&key=${"a".repeat(32)}&exists=keep` };
+		const start = (await (await up(w, first)).json()) as UploadProgress;
+		expect(await (await up(w, first)).json()).toMatchObject({ id: start.id, received: 3 });
+		const done = await saved(await up(w, { ...first, id: start.id, offset: 3, body: "def" }));
+		expect(await saved(await up(w, first))).toEqual(done);
+		expect(readFileSync(join(w.proj, "one.txt"), "utf8")).toBe("abcdef");
+		expect(staged(w.proj)).toEqual([]);
+	});
+
+	test("a later piece can arrive first without publishing a hole, and cancellation releases a waiter", async () => {
+		const w = world();
+		const file = { name: "ordered.bin", size: 12 };
+		const start = async () => (await (await up(w, { ...file, body: "abcd" })).json()) as UploadProgress;
+		const first = await start();
+		const last = (id: string) => up(w, { ...file, id, offset: 8, body: "ijkl", extra: "&pipeline=1" });
+		const cancelled = last(first.id);
+		await w.call("upload/cancel", { method: "POST", body: JSON.stringify({ id: first.id }) });
+		expect((await cancelled).status).toBe(404);
+		const next = await start();
+		expect(next.window).toBe(3);
+		const done = last(next.id);
+		const middle = await up(w, { ...file, id: next.id, offset: 4, body: "efgh", extra: "&pipeline=1" });
+		expect(middle.status).toBe(202);
+		expect((await saved(await done)).sha256).toBe(sha("abcdefghijkl"));
+		expect(readFileSync(join(w.proj, file.name), "utf8")).toBe("abcdefghijkl");
 	});
 
 	test("a piece that comes up short is taken back, and sent again from the same place; the SHA-256 is of what is kept", async () => {

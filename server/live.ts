@@ -72,6 +72,7 @@ import { formQuestions } from "./ask-form.ts";
 import { AutoTitle } from "./auto-title.ts";
 import { SubagentCoalescer } from "./coalesce.ts";
 import type { Config } from "./config.ts";
+import { EventWindow } from "./event-window.ts";
 import { envFor, findIsolatedRoot, worktreeToAdopt } from "./isolated-env.ts";
 import { FULL, type Launcher, type LaunchPlan } from "./offline/index.ts";
 import {
@@ -169,6 +170,7 @@ const SESSION_CHANGING: Record<string, true> = {
 
 export interface Subscriber {
 	send(msg: unknown): void;
+	sendRaw?(text: string): void;
 }
 
 /** extension_ui_request methods that block omp until answered; `form` is the `ask` tool's whole HTML form (omp 19.1.0). */
@@ -389,6 +391,7 @@ export class Live {
 	readonly info: LiveInfo;
 	readonly client: RpcClient;
 	readonly subscribers = new Set<Subscriber>();
+	readonly events = new EventWindow();
 	lastActivity = Date.now();
 	/** Dialog requests omp is still waiting on, by request id (replayed to tabs that attach later). */
 	private readonly pendingUI = new Map<string, OmpFrame>();
@@ -1804,6 +1807,7 @@ export class Live {
 		// omp 18.12 reports the file of a relative `--session-dir` relative to the folder it runs in (18.14 reports it absolute).
 		this.info.sessionFile = s.sessionFile ? sessionKey(resolve(this.info.cwd, s.sessionFile)) : null;
 		this.info.sessionId = s.sessionId ?? null;
+		if (from !== this.info.sessionFile || fromId !== this.info.sessionId) this.events.invalidate();
 		this.info.streaming = Boolean(s.isStreaming);
 		this.unsettled = s.isSettled === false || s.hasPendingAsyncWork === true || s.isCompacting === true;
 		// omp says it is done (its `session_settled` frame, or this answer: not streaming, nothing queued, no goal turn about to
@@ -2553,17 +2557,22 @@ export class Live {
 	 * the tab drops what it still holds beyond it (a dialog settled while it was away). Call right after the attach
 	 * reply: the tab must hear nothing in between.
 	 */
-	resync(sub: Subscriber): void {
+	resync(sub: Subscriber, delta?: string[] | null): void {
 		const liveId = this.info.liveId;
-		for (const frame of this.pendingUI.values()) sub.send({ t: "frame", liveId, frame });
-		for (const frame of this.writing.replay()) sub.send({ t: "frame", liveId, frame });
-		for (const frame of this.running.replay()) sub.send({ t: "frame", liveId, frame });
-		for (const frame of this.held.replay()) sub.send({ t: "frame", liveId, frame });
-		const queue = this.info.pausedAt !== null && this.queueImages.replay();
-		if (queue) sub.send({ t: "frame", liveId, frame: queue });
+		if (delta && sub.sendRaw) {
+			for (const text of delta) sub.sendRaw(text);
+		} else {
+			for (const frame of this.pendingUI.values()) sub.send({ t: "frame", liveId, frame });
+			for (const frame of this.writing.replay()) sub.send({ t: "frame", liveId, frame });
+			for (const frame of this.running.replay()) sub.send({ t: "frame", liveId, frame });
+			for (const frame of this.held.replay()) sub.send({ t: "frame", liveId, frame });
+			const queue = this.info.pausedAt !== null && this.queueImages.replay();
+			if (queue) sub.send({ t: "frame", liveId, frame: queue });
+		}
 		sub.send({
 			t: "attached",
 			liveId,
+			...(sub.sendRaw && { cursor: this.events.cursor() }),
 			dialogs: [...this.pendingUI.keys()],
 			message: this.writing.messageId,
 			held: this.held.hold(),
@@ -3640,7 +3649,11 @@ export class Live {
 	}
 
 	broadcast(msg: unknown): void {
-		for (const s of this.subscribers) s.send(msg);
+		const text = isRecord(msg) && msg.t === "frame" ? this.events.add(msg as { frame: OmpFrame }) : null;
+		for (const s of this.subscribers) {
+			if (text && s.sendRaw) s.sendRaw(text);
+			else s.send(msg);
+		}
 	}
 
 	/**

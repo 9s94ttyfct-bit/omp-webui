@@ -1,10 +1,17 @@
 import type { ErrorParams } from "@shared/error-info.ts";
-import { type ClientMessage, type LiveListing, MAX_WS_MESSAGE_BYTES, type ServerMessage } from "@shared/protocol.ts";
+import {
+	type ClientMessage,
+	type EventCursor,
+	type LiveListing,
+	MAX_WS_MESSAGE_BYTES,
+	type ServerMessage,
+} from "@shared/protocol.ts";
 import { ReplyAssembler } from "@shared/reply-parts.ts";
 import { t } from "../i18n/index.ts";
 import { FrameBatcher } from "./frame-batch.ts";
 import { randomId } from "./random-id.ts";
-import { remoteState } from "./remote-sync.ts";
+import { remotePath } from "./remote-path.ts";
+import { remoteSample, remoteState } from "./remote-sync.ts";
 import { homeScreenApp } from "./save.ts";
 import { inRemoteShell } from "./shell-notify.ts";
 import { noteMessageSent } from "./usage-days.ts";
@@ -25,8 +32,7 @@ const GAP_MS = LOOK_MS + 1_000;
 /** A fast reply can arrive between the lifecycle events for one return. */
 const RESUME_BURST_MS = 1_000;
 /**
- * How long a request of a kind that is answered at once waits for its answer. Past it the page stops waiting: Send
- * gets its draft back with an error, Stop says it failed, and nothing disables a button for good.
+ * How long a quick request waits. An unacknowledged send is checked separately before reporting uncertainty.
  */
 export const REPLY_MS = 45_000;
 /** Starting a process (a resume restores a model, reads a conversation) takes longer than a click's request. */
@@ -67,7 +73,7 @@ export interface Bound {
  * done, `retry_now` when omp has redone the turn: no bound. A prompt (and a steer) is answered when omp has taken it
  * in, which is at once unless omp holds it: behind a compaction or a handoff for minutes, and for other reasons that are
  * omp's to add. So only the server's acknowledgement is bounded, which says the message is where it can be answered;
- * a server that never took it still ends in an error, and Send gets its draft back. A slash command is acknowledged too:
+ * a missed acknowledgement triggers a receipt check, not another send. A slash command is acknowledged too:
  * one that omp is running when the connection drops is not given back to be run twice. Starting a goal is answered at
  * once, but it is what the user typed too, so it is acknowledged as well.
  */
@@ -112,7 +118,15 @@ const unconfirmed = () => new ReplyError(t("common.sendUnconfirmed"), "send-unco
 /** Reconnecting WebSocket with request/reply correlation. */
 export class Socket {
 	private ws: WebSocket | null = null;
+	private owner = "";
+	private chatUpload = false;
+	private deliveries?: typeof import("./delivery.ts");
 	private seq = 0;
+	private readonly cursors = new Map<string, EventCursor>();
+
+	cursor(liveId: string): EventCursor | undefined {
+		return this.cursors.get(liveId);
+	}
 	private pending = new Map<string, Pending>();
 	private listeners = new Set<Listener>();
 	/** Sent on the next open; `req` marks requests, which are dropped once rejected. */
@@ -167,6 +181,8 @@ export class Socket {
 			if (remote) {
 				// A refused window is locked until sign-in. A route change must not redial with the old login.
 				window.addEventListener("ompw-unauthorized", () => {
+					this.owner = "";
+					void this.deliveries?.recoverDeliveries("");
 					if (this.ws) this.giveUp(this.ws);
 					this.schedule();
 				});
@@ -195,8 +211,7 @@ export class Socket {
 	}
 
 	private open(): void {
-		const proto = location.protocol === "https:" ? "wss" : "ws";
-		const ws = new WebSocket(`${proto}://${location.host}/ws`);
+		const ws = new WebSocket(remotePath().control);
 		this.ws = ws;
 		this.schedule(CONNECT_MS);
 		ws.onopen = () => {
@@ -207,7 +222,15 @@ export class Socket {
 			for (const [req, { delivery }] of this.pending) {
 				if (!delivery?.checking) continue;
 				const { liveId, sendId } = delivery;
-				ws.send(JSON.stringify({ t: "send_status", req, liveId, sendId } satisfies ClientMessage));
+				ws.send(
+					JSON.stringify({
+						t: "send_status",
+						req,
+						liveId,
+						sendId,
+						...(this.owner && { observe: true }),
+					} satisfies ClientMessage),
+				);
 			}
 			this.setConnected(true);
 			for (const m of this.queue.splice(0)) ws.send(m.text);
@@ -228,6 +251,24 @@ export class Socket {
 			} catch {
 				return;
 			}
+			// Count before batching: a rendered delta can contain several wire events. A partial snapshot is not a cursor.
+			if (msg.t === "attached") {
+				if (msg.cursor) this.cursors.set(msg.liveId, msg.cursor);
+				else this.cursors.delete(msg.liveId);
+			} else if (msg.t === "live_exit" || (msg.t === "frame" && msg.seq === undefined)) {
+				this.cursors.delete(msg.liveId);
+			} else if (msg.t === "frame" && msg.seq !== undefined) {
+				const previous = this.cursors.get(msg.liveId);
+				if (previous) {
+					if (msg.seq <= previous.seq) return;
+					if (msg.seq !== previous.seq + 1) {
+						this.cursors.delete(msg.liveId);
+						this.giveUp(ws, "gap");
+						return;
+					}
+					previous.seq = msg.seq;
+				}
+			}
 			this.inbox.push(msg);
 		};
 		ws.onclose = (ev) => {
@@ -244,7 +285,7 @@ export class Socket {
 			// A socket that never opened was refused, which behind Cloudflare Access is also what a sign-in that has ended
 			// looks like.
 			if (!this.connected) void this.signedOut();
-			this.lost();
+			this.lost("closed");
 		};
 	}
 
@@ -285,13 +326,14 @@ export class Socket {
 	}
 
 	/** The connection ended. Keep only sends whose acknowledgement may have been lost, with their original deadline. */
-	private lost(): void {
+	private lost(reason: "closed" | "timeout" | "gap"): void {
 		this.ws = null;
 		this.probe = null;
 		this.schedule(Math.min(10_000, 300 * 2 ** this.retry++));
 		// What the connection said before it closed is applied before anything reacts to it closing.
 		this.inbox.flush();
 		this.setConnected(false);
+		remoteSample({ reason });
 		for (const [req, p] of this.pending) {
 			if (p.delivery && !p.handedOver && !this.queue.some((m) => m.req === req)) {
 				p.delivery.checking = true;
@@ -300,8 +342,10 @@ export class Socket {
 			clearTimeout(p.timer);
 			this.pending.delete(req);
 			// What the server handed to omp is not "not sent": see `Bound`.
-			if (p.handedOver) p.resolve(undefined);
-			else p.reject(new ReplyError(t("common.connectionLost"), "connection-lost"));
+			if (p.handedOver) {
+				if (p.delivery) this.deliveries?.watchHandoff(p.delivery.sendId);
+				p.resolve(undefined);
+			} else p.reject(new ReplyError(t("common.connectionLost"), "connection-lost"));
 		}
 		// A queued request never reached the wire and was rejected above. Don't send it on the next connection.
 		this.queue = this.queue.filter((m) => !m.req);
@@ -365,6 +409,7 @@ export class Socket {
 	/** Both quiet heartbeats and foreground probes ask the same cheap question. Only a foreground answer updates the UI. */
 	private ask(ws: WebSocket, foreground: boolean): void {
 		const req = `r${++this.seq}`;
+		const started = performance.now();
 		const probe = { req, foreground };
 		this.probe = probe;
 		if (foreground) remoteState("socket", "syncing");
@@ -376,6 +421,7 @@ export class Socket {
 		this.pending.set(req, {
 			resolve: (listed) => {
 				done();
+				remoteSample({ rtt: Math.round(performance.now() - started) });
 				if (!probe.foreground) return;
 				if (!this.away && this.visible()) {
 					this.resumed = Date.now();
@@ -396,18 +442,27 @@ export class Socket {
 	}
 
 	/** Stop using a connection that does not answer, whether or not it ever says it is closed. */
-	private giveUp(ws: WebSocket): void {
+	private giveUp(ws: WebSocket, reason: "timeout" | "gap" = "timeout"): void {
 		ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
 		try {
 			ws.close();
 		} catch {
 			// a socket that cannot be closed is as good as closed
 		}
-		this.lost();
+		this.lost(reason);
 	}
 
 	/** Hand one message from the server to whoever waits for it: the caller of a request, or the listeners. */
 	private dispatch(msg: ServerMessage): void {
+		if (msg.t === "hello" && typeof window !== "undefined") {
+			this.owner = msg.deliveryScope ?? "";
+			this.chatUpload = msg.chatUpload === true;
+			if (this.owner || this.deliveries)
+				void import("./delivery.ts").then((delivery) => {
+					this.deliveries = delivery;
+					void delivery.recoverDeliveries(this.owner);
+				});
+		}
 		if (msg.t === "ack") {
 			this.pending.get(msg.req)?.acked?.();
 			return;
@@ -417,10 +472,17 @@ export class Socket {
 			if (p) {
 				clearTimeout(p.timer);
 				this.pending.delete(msg.req);
-				if (!msg.ok) p.reject(new ReplyError(msg.error, msg.code, msg.params));
+				if (!msg.ok)
+					p.reject(
+						msg.code === "send-unconfirmed" || p.delivery?.checking
+							? unconfirmed()
+							: new ReplyError(msg.error, msg.code, msg.params),
+					);
 				else if (!p.delivery?.checking) p.resolve(msg.data);
-				else if (msg.data === true) p.resolve(undefined);
-				else if (msg.data === false) p.reject(new ReplyError(t("common.sendRejected"), "send-rejected"));
+				else if (msg.data === true || msg.data === "handed") {
+					if (msg.data === "handed") this.deliveries?.watchHandoff(p.delivery.sendId);
+					p.resolve(undefined);
+				} else if (msg.data === false) p.reject(new ReplyError(t("common.sendRejected"), "send-rejected"));
 				else p.reject(unconfirmed());
 			}
 			return;
@@ -455,6 +517,7 @@ export class Socket {
 
 	/** Fire-and-forget message (no reply expected). */
 	post(msg: Exclude<ClientMessage, { req: string }>): void {
+		if (msg.t === "detach") this.cursors.delete(msg.liveId);
 		const text = JSON.stringify(msg);
 		// The server closes the whole socket on a message over its limit, and every request on it fails with it.
 		if (oversize(text) !== null) return;
@@ -467,6 +530,16 @@ export class Socket {
 	 * the server say when it has handed the command to omp: until then the wait is `ack`, after it `reply`.
 	 */
 	request<T = unknown>(msg: Outgoing, bound: Bound = replyBound(msg)): Promise<T> {
+		if (msg.t === "rpc" && bound.ack !== undefined && this.owner) {
+			const owner = this.owner;
+			return import("./delivery.ts").then(({ deliver }) =>
+				deliver<T>(owner, msg, (prepared) => this.transmit<T>(prepared, bound), this.chatUpload),
+			);
+		}
+		return this.transmit<T>(msg, bound);
+	}
+
+	private transmit<T>(msg: Outgoing, bound: Bound): Promise<T> {
 		const req = `r${++this.seq}`;
 		const { promise, resolve, reject } = Promise.withResolvers<T>();
 		const entry: Pending = { resolve: resolve as (v: unknown) => void, reject };
@@ -479,15 +552,37 @@ export class Socket {
 			entry.timer = undefined;
 			if (ms === null) return;
 			entry.timer = setTimeout(() => {
+				const delivery = entry.delivery;
+				const queued = this.queue.some((m) => m.req === req);
+				if (delivery && !queued && !delivery.checking && !entry.handedOver && this.connected) {
+					// Keep the original correlation alive: either its late reply or a separate observation can win.
+					const { liveId, sendId } = delivery;
+					this.deliveries?.deliveryPhase(sendId, "checking");
+					entry.timer = setTimeout(() => {
+						this.pending.delete(req);
+						reject(unconfirmed());
+					}, REPLY_MS);
+					void this.request<boolean | "handed" | null>({ t: "send_status", liveId, sendId, observe: true }).then(
+						(answer) => {
+							if (this.pending.get(req) !== entry || entry.handedOver || answer === null) return;
+							if (answer === "handed") return entry.acked?.();
+							this.pending.delete(req);
+							clearTimeout(entry.timer);
+							if (answer === true) entry.resolve(undefined);
+							else reject(new ReplyError(t("common.sendRejected"), "send-rejected"));
+						},
+						() => {},
+					);
+					return;
+				}
 				this.pending.delete(req);
-				// Not sent after all, if the connection never came back to send it.
-				this.queue = this.queue.filter((m) => m.req !== req);
-				if (entry.delivery?.checking) reject(unconfirmed());
+				if (queued) this.queue = this.queue.filter((m) => m.req !== req);
+				if (delivery && !queued) reject(unconfirmed());
 				else reject(new ReplyError(t("common.noAnswer", { s: Math.round(ms / 1000) }), "timeout"));
 			}, ms);
 		};
 		const asked = bound.ack !== undefined && msg.t === "rpc";
-		if (asked) entry.delivery = { liveId: msg.liveId, sendId: randomId(), checking: false };
+		if (asked) entry.delivery = { liveId: msg.liveId, sendId: msg.sendId ?? randomId(), checking: false };
 		const text = JSON.stringify({ ...msg, ...(asked ? { ack: true, sendId: entry.delivery?.sendId } : {}), req });
 		// Over the server's limit the whole socket would be closed (code 1009), not just this message: the person is told
 		// what is too large, and the other requests on the page go on (#381).
@@ -505,6 +600,7 @@ export class Socket {
 		if (asked) {
 			entry.acked = () => {
 				entry.handedOver = true;
+				if (entry.delivery) this.deliveries?.deliveryPhase(entry.delivery.sendId, "handed");
 				wait(bound.reply);
 			};
 		}

@@ -561,41 +561,44 @@ test.describe("progress, cancel and files that are there", () => {
 	test("a big file goes in pieces with a progress bar, and Cancel stops it and the server throws away what arrived", async ({
 		page,
 	}) => {
-		const pieces: { url: string }[] = [];
-		let release: () => void = () => {};
-		const held = new Promise<void>((resolve) => {
-			release = resolve;
-		});
+		const held = Promise.withResolvers<void>();
+		const offsets: number[] = [];
 		await page.route("**/api/folder/upload?**", async (route) => {
-			pieces.push({ url: route.request().url() });
-			// The first piece goes through (and gives the upload its id); the second waits, so that the file is under way.
-			if (pieces.length === 2) await held;
+			const offset = Number(new URL(route.request().url()).searchParams.get("offset"));
+			offsets.push(offset);
+			// Hold the middle piece, not the second arrival: the tail can already be waiting on the server.
+			if (offset === 8 * 1024 * 1024) await held.promise;
 			await route.continue();
 		});
 		await openFiles(page);
 		await drop(page, rowSel("cancelled"), [{ name: "big.bin", size: 20 * 1024 * 1024 }]);
 		const big = page.locator('[data-testid="transfer-row"][data-name="big.bin"]');
-		await expect(big).toHaveAttribute("data-state", "sending");
-		await expect.poll(() => pieces.length).toBe(2);
-		const bar = big.getByTestId("transfer-row-bar");
-		await expect(bar).toHaveAttribute("role", "progressbar");
-		await expect.poll(async () => Number(await bar.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
-		await expect(page.getByTestId("transfer-overall-bar")).toHaveAttribute("aria-valuenow", /\d+/);
-		expect(new URL(pieces[1]?.url ?? "", s.url).searchParams.get("offset")).toBe(String(8 * 1024 * 1024));
-		const cancelled = page.waitForRequest((r) => r.url().includes("/api/folder/upload/cancel"));
-		await big.getByTestId("transfer-row-cancel").click();
-		await cancelled;
-		await expect(big).toHaveAttribute("data-state", "cancelled");
-		release();
+		try {
+			await expect(big).toHaveAttribute("data-state", "sending");
+			await expect.poll(() => offsets).toEqual(expect.arrayContaining([8 * 1024 * 1024, 16 * 1024 * 1024]));
+			const bar = big.getByTestId("transfer-row-bar");
+			await expect(bar).toHaveAttribute("role", "progressbar");
+			await expect.poll(async () => Number(await bar.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+			await expect(page.getByTestId("transfer-overall-bar")).toHaveAttribute("aria-valuenow", /\d+/);
+			const cancelled = page.waitForRequest((r) => r.url().includes("/api/folder/upload/cancel"));
+			await big.getByTestId("transfer-row-cancel").click();
+			await cancelled;
+			await expect(big).toHaveAttribute("data-state", "cancelled");
+		} finally {
+			held.resolve();
+		}
 		await expect(page.getByTestId("transfer-clear")).toBeVisible();
 		expect(readdirSync(join(proj, "cancelled"))).toEqual([]);
 	});
 
 	test("a big file that is let through arrives whole", async ({ page }) => {
 		await openFiles(page);
-		await drop(page, rowSel("landing"), [{ name: "whole.bin", size: 9 * 1024 * 1024 }]);
+		const size = 17 * 1024 * 1024;
+		await drop(page, rowSel("landing"), [{ name: "whole.bin", size }]);
 		await finished(page, 1);
-		expect(readFileSync(join(proj, "landing/whole.bin")).length).toBe(9 * 1024 * 1024);
+		const saved = readFileSync(join(proj, "landing/whole.bin"));
+		expect(saved.length).toBe(size);
+		expect(saved.every((byte) => byte === 0)).toBe(true);
 	});
 
 	test("a name that is taken waits for the others, and one question is asked for all: Keep both", async ({ page }) => {

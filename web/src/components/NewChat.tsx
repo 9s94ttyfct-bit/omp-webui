@@ -631,7 +631,10 @@ export function NewChat({ cwd: openedIn, project }: { cwd?: string; project?: st
 			open();
 			return true;
 		} catch (e) {
-			if (e instanceof ReplyError && e.code === "send-unconfirmed") toast("warning", e.message);
+			if (e instanceof ReplyError && e.code === "send-unconfirmed") {
+				toast("warning", e.message);
+				open();
+			} else if (e instanceof ReplyError && e.code === "send-cancelled") toast("info", e.message);
 			else toast("error", (e as Error).message);
 			return sent.current;
 		}

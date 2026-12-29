@@ -898,6 +898,8 @@ func pure(directory: URL) -> [String: Any] {
 		["type": "connection", "state": 1], ["type": "connection", "state": "Connected · Another Mac"],
 	]
 	report["links"] = links.compactMap { RemoteLink(message: $0)?.rawValue }
+	let quality = RemoteQuality(message: ["quality": ["rtt": 42, "pending": 2, "reason": "private", "path": "private"]])
+	report["quality"] = [ShellLanguage.en, .zh].map { RemoteWords($0).quality(quality) }
 	let routes = [
 		"https://omp.example.com/?code=private#/s/%2Ffolder%2Fa%20b/agent/child", "https://omp.example.com/#/live/123",
 		"https://omp.example.com/#/terminal", "https://omp.example.com/?token=private#not-a-route",
@@ -1059,6 +1061,15 @@ func pure(directory: URL) -> [String: Any] {
 
 	// An answer that says it is to be saved is one, whatever its type; a plain one, or one that only mentions the word, is not.
 	let saveUrl = URL(string: "https://omp.example.com/api/folder/download")!
+	let pinnedDownload = "https://omp.example.com/api/folder/download?path=a&version=%22v%22"
+	report["resumable"] = [
+		(pinnedDownload, NSURLErrorNetworkConnectionLost), (pinnedDownload, NSURLErrorTimedOut), (pinnedDownload, NSURLErrorCancelled),
+		(pinnedDownload, NSURLErrorUserAuthenticationRequired), (saveUrl.absoluteString, NSURLErrorNetworkConnectionLost),
+		("https://other.example.com/api/folder/download?version=v", NSURLErrorNetworkConnectionLost),
+		("https://omp.example.com/api/folder/archive/a?version=v", NSURLErrorNetworkConnectionLost),
+	].map { url, code in
+		remoteMayResume(URL(string: url), error: NSError(domain: NSURLErrorDomain, code: code), site: site)
+	}
 	func saveAnswer(_ disposition: String?) -> URLResponse {
 		HTTPURLResponse(
 			url: saveUrl, statusCode: 200, httpVersion: "HTTP/1.1",

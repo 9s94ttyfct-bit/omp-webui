@@ -1,5 +1,5 @@
 /**
- * What the server sends a page over its WebSocket, in order and without loss.
+ * What the server sends a page over its WebSocket, in order per lane and without loss.
  *
  * Bun's `ServerWebSocket.send` keeps what the connection cannot take yet, up to `backpressureLimit` (16 MiB), and above
  * that throws the message away: it returns 0, the connection stays open, and nobody is told. One large answer is enough to
@@ -41,6 +41,9 @@ export class WsOutbox {
 	/** Held messages are `queue[head..]`: taking one from the front moves `head`, not the whole array. */
 	private queue: string[] = [];
 	private head = 0;
+	/** Multipart RPC replies are independently correlated. Control and live events may pass them. */
+	private bulk: string[] = [];
+	private burst = 0;
 	private queued = 0;
 	private dead = false;
 	private readonly highWater: number;
@@ -59,18 +62,16 @@ export class WsOutbox {
 		return this.queued;
 	}
 
-	/** Send `text` after everything sent before it. */
-	send(text: string): void {
+	/** Only separately correlated data replies may opt into the lower-priority lane. */
+	send(text: string, bulk = false): void {
 		if (this.dead) return;
-		// Bun's `drain` is what normally empties the queue; looking here too means a message is never stuck behind a drain that was missed.
-		this.flush();
-		if (this.dead) return;
-		if (this.queue.length === this.head && this.socket.getBufferedAmount() < this.highWater) {
+		if (!this.queued && this.socket.getBufferedAmount() < this.highWater) {
 			this.transmit(text);
 			return;
 		}
-		this.queue.push(text);
+		(bulk ? this.bulk : this.queue).push(text);
 		this.queued += text.length;
+		this.flush();
 		if (this.queued > this.maxQueued) {
 			this.abandon();
 			this.socket.close(TOO_SLOW, "Too slow to keep up");
@@ -86,13 +87,20 @@ export class WsOutbox {
 	abandon(): void {
 		this.dead = true;
 		this.queue = [];
+		this.bulk = [];
 		this.head = 0;
 		this.queued = 0;
 	}
 
 	private flush(): void {
-		while (!this.dead && this.head < this.queue.length && this.socket.getBufferedAmount() < this.highWater) {
-			const text = this.queue[this.head++] as string;
+		while (
+			!this.dead &&
+			(this.head < this.queue.length || this.bulk.length) &&
+			this.socket.getBufferedAmount() < this.highWater
+		) {
+			const data = this.bulk.length && (this.head === this.queue.length || this.burst >= 8);
+			const text = (data ? this.bulk.shift() : this.queue[this.head++]) as string;
+			this.burst = data || !this.bulk.length ? 0 : this.burst + 1;
 			this.queued -= text.length;
 			this.transmit(text);
 		}

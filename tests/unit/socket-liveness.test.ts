@@ -135,6 +135,24 @@ function connected() {
 }
 const lastReq = (ws: FakeWS) => ws.sent.at(-1)?.req as string;
 
+test("duplicate replay is ignored and a missing sequence forces a cursorless reattach", () => {
+	const { s, ws } = connected();
+	const heard: string[] = [];
+	s.on((m) => {
+		if (m.t === "frame") heard.push(String(m.frame.text));
+	});
+	ws.say({ t: "attached", liveId: "L", cursor: { epoch: "same", seq: 10 }, dialogs: [], message: null });
+	const say = (seq: number, text: string) =>
+		ws.say({ t: "frame", liveId: "L", seq, frame: { type: "queue_update", text } });
+	say(11, "first");
+	say(11, "duplicate");
+	expect(s.cursor("L")?.seq).toBe(11);
+	say(13, "gap");
+	expect(heard).toEqual(["first"]);
+	expect(s.cursor("L")).toBeUndefined();
+	expect(ws.closed).toBe(true);
+});
+
 /** Time passes, and the connection answers whenever it is asked something: it is the one thing that does not answer. */
 function passWhileAnswering(ws: FakeWS, ms: number): void {
 	const answered = new Set<string>();
@@ -426,9 +444,9 @@ test("a connection that does not answer is given up on: what waited on it fails,
 	ws.reply("r1", "late");
 });
 
-test("a request of a kind that is answered at once fails when it is not, and is not sent afterwards", async () => {
+test("an unanswered state read times out without a delivery probe or resubmission", async () => {
 	const { s, ws } = connected();
-	const stuck = s.rpc("L1", { type: "prompt", message: "hello" }).catch((e: unknown) => e);
+	const stuck = s.rpc("L1", { type: "get_state" }).catch((e: unknown) => e);
 	const sent = lastReq(ws);
 	// The connection itself is fine: it answers what it is asked.
 	passWhileAnswering(ws, REPLY_MS + 1000);
@@ -437,7 +455,8 @@ test("a request of a kind that is answered at once fails when it is not, and is 
 	expect(error.code).toBe("timeout");
 	expect(error.message).toMatch(/no answer/i);
 	// An answer that comes after that is ignored.
-	ws.reply(sent, { agentInvoked: true });
+	ws.reply(sent, { isStreaming: false });
+	expect(ws.sent.filter((m) => m.t !== "list_lives")).toHaveLength(1);
 });
 
 test("a prompt (a slash command too) asks the server to say when omp has it; other requests do not", () => {
@@ -475,16 +494,26 @@ test("a prompt omp holds (behind a compaction, a handoff) is not given up on onc
 	expect(outcomes).toEqual(['answered {"agentInvoked":true}']);
 });
 
-test("a prompt the server does not acknowledge fails at the bound, and what comes after that is nothing", async () => {
+test("a late acknowledgement on a healthy connection settles the original send, not a second prompt", async () => {
 	const { s, ws } = connected();
-	const outcome = s.rpc("L1", { type: "prompt", message: "never taken" }).catch((e: unknown) => e);
+	const outcome = outcomeOf(s.rpc("L1", { type: "prompt", message: "late" }));
 	const sent = lastReq(ws);
 	passWhileAnswering(ws, REPLY_MS + 1000);
-	const error = (await outcome) as ReplyError;
-	expect(error.code).toBe("timeout");
-	expect(error.message).toMatch(/no answer/i);
+	const check = ws.sent.find((m) => m.t === "send_status");
+	expect(check?.sendId).toBe(ws.sent[0].sendId);
+	expect(check?.req).not.toBe(sent);
 	ws.say({ t: "ack", req: sent });
 	ws.reply(sent, { agentInvoked: true });
+	ws.reply(check?.req as string, null);
+	expect(await outcome).toEqual({ answer: { agentInvoked: true } });
+	expect(ws.sent.filter((m) => m.t === "rpc")).toHaveLength(1);
+});
+
+test("no answer to either prompt or verification never becomes a definite refusal", async () => {
+	const { s, ws } = connected();
+	const outcome = outcomeOf(s.rpc("L1", { type: "prompt", message: "unknown" }));
+	passWhileAnswering(ws, REPLY_MS * 2 + 1000);
+	expect(await outcome).toEqual({ failed: "send-unconfirmed" });
 });
 
 test("an acknowledgement a moment before the bound moves the wait on to the answer, which is not bounded", async () => {

@@ -36,6 +36,12 @@ import type { AppUpdateState } from "./update.ts";
 
 export type OmpFrame = { type: string; [key: string]: unknown };
 
+/** Only meaningful for one live process and a page which still holds its applied frames. */
+export interface EventCursor {
+	epoch: string;
+	seq: number;
+}
+
 /**
  * How a live omp process is started. `model` (`provider/id`) overrides the
  * session's saved model, like `omp --resume <file> --model <model>`.
@@ -407,11 +413,11 @@ export const MAX_WS_MESSAGE_BYTES = 32 * 1024 * 1024;
 
 export type ClientMessage =
 	| { t: "open"; req: string; target: OpenTarget }
-	| { t: "attach"; req: string; liveId: string }
+	| { t: "attach"; req: string; liveId: string; cursor?: EventCursor }
 	| { t: "detach"; liveId: string }
 	| { t: "close"; req: string; liveId: string }
-	/** Look up a send after a disconnect without replaying it. True: handed over, false: refused, null: unknown. */
-	| { t: "send_status"; req: string; liveId: string; sendId: string }
+	/** True: accepted, false: refused, null: unknown. Observers distinguish "handed" from accepted and never fence missing sends. */
+	| { t: "send_status"; req: string; liveId: string; sendId: string; observe?: true }
 	/**
 	 * `user`: the command is the page's answer to a click, which a paused conversation answers (see `Live.rpc`).
 	 * `ack`: tell the page, by an `ack` message, as soon as the command is in omp's hands. For commands omp may hold
@@ -432,6 +438,9 @@ export type ClientMessage =
 			ack?: true;
 			/** A fresh page-generated UUID for this send, valid across connections. Never forwarded to omp. */
 			sendId?: string;
+			/** Ordered references to the complete binary parts staged for this sender, live and sendId. */
+			attachments?: string[];
+			deliveryScope?: string;
 			slim?: true;
 			stop?: true;
 	  }
@@ -557,14 +566,14 @@ export type ClientMessage =
 
 export type ServerMessage =
 	/** `time`: the server's clock (epoch ms) as the connection opened, for times the server stamps (`LiveRetry.startedAt`). */
-	| { t: "hello"; ompVersion: string; serverVersion: string; time: number }
+	| { t: "hello"; ompVersion: string; serverVersion: string; time: number; deliveryScope?: string; chatUpload?: true }
 	| { t: "reply"; req: string; ok: true; data?: unknown }
 	/** `code` and `params`: what the page words an error from, when it is one the user is meant to read (`shared/error-info.ts`). */
 	| { t: "reply"; req: string; ok: false; error: string; code?: string; params?: ErrorParams }
 	/** The server handed request `req` to omp, which has not answered yet (the page asked for it with `ack`). */
 	| { t: "ack"; req: string }
 	/** `rev`: `LiveInfo.revision` as it stood when the server sent the frame (not on frames replayed to a tab that just attached). */
-	| { t: "frame"; liveId: string; frame: OmpFrame; rev?: number }
+	| { t: "frame"; liveId: string; frame: OmpFrame; rev?: number; seq?: number }
 	/**
 	 * What a tab that attached has been sent of what the server holds for it is complete: the pending dialogs (`dialogs`:
 	 * the ids of all of them) and the message omp is writing (`message`: its id, null when none) were replayed as frames
@@ -573,7 +582,14 @@ export type ServerMessage =
 	 * widgets, the `!commands` that run: see `AttachedHold`): they were replayed too, and what the tab shows beyond them
 	 * ended while it was away. `held` may be absent from a server that predates it, which the page reads as nothing held.
 	 */
-	| { t: "attached"; liveId: string; dialogs: string[]; message: string | null; held?: AttachedHold }
+	| {
+			t: "attached";
+			liveId: string;
+			dialogs: string[];
+			message: string | null;
+			held?: AttachedHold;
+			cursor?: EventCursor;
+	  }
 	| { t: "live"; info: LiveInfo }
 	/**
 	 * The process of a conversation ended. `code` is null when a signal ended it, which is then `signal`.

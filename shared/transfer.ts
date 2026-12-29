@@ -189,6 +189,8 @@ export interface ArchiveSkipped {
 /** Where an upload stands: the answer to a piece that did not finish the file, and to `upload/state`. */
 export interface UploadProgress {
 	id: string;
+	/** Cap on concurrent pieces; absent on servers that require one request at a time. */
+	window?: number;
 	/** Bytes the server holds so far: the next piece begins here. */
 	received: number;
 	size: number;

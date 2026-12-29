@@ -226,6 +226,43 @@ describe("uploading one file", () => {
 		expect(progress).toEqual([...progress].sort((a, b) => a - b));
 	});
 
+	test("a window overlaps requests and accepts final publication even when the preceding reply was lost", async () => {
+		const size = 17 * MiB;
+		const { transport } = fake([json(202, { id: "u", received: 8 * MiB, size, window: 3 })]);
+		const first = transport.piece;
+		const middle = Promise.withResolvers<Reply>();
+		const offsets: number[] = [];
+		transport.piece = async (...args) => {
+			const { offset } = args[1];
+			if (offset === undefined) return first(...args);
+			offsets.push(offset);
+			if (offset === 8 * MiB) return middle.promise;
+			middle.resolve(fail(503, "busy"));
+			return json(200, saved("report.bin", size));
+		};
+		const result = await uploadOne(scope, item(size), { signal: signal(), sleep: noSleep }, transport);
+		expect(result.bytes).toBe(size);
+		expect(offsets).toEqual([8 * MiB, 16 * MiB]);
+	});
+
+	test("a missing earlier piece is reconciled even if the later one reports a gap", async () => {
+		const size = 17 * MiB;
+		const progress = { id: "u", received: 8 * MiB, size, window: 3 };
+		const { transport, asked, seen } = fake(
+			[
+				json(202, progress),
+				fail(503, "busy"),
+				fail(409, "offset", { received: 8 * MiB }),
+				json(200, saved("report.bin", size)),
+			],
+			() => json(200, { ...progress, received: 16 * MiB }),
+		);
+		const result = await uploadOne(scope, item(size), { signal: signal(), sleep: noSleep }, transport);
+		expect(result.bytes).toBe(size);
+		expect(asked).toEqual(["u"]);
+		expect(seen.map((s) => s.params.offset)).toEqual([undefined, 8 * MiB, 16 * MiB, 16 * MiB]);
+	});
+
 	test("a piece that fails is asked about and sent again from where the server holds the file", async () => {
 		const size = 20 * MiB;
 		const { transport, seen, asked } = fake(

@@ -17,7 +17,7 @@ import { flushSync } from "react-dom";
 import { useT } from "../i18n/index.ts";
 import type { Queue } from "../lib/compact-queue.ts";
 import { appendPiece, offerComposer } from "../lib/composer-bridge.ts";
-import { forgetDraft, keepDraft, prependDraft, readDraft } from "../lib/drafts.ts";
+import { flushDrafts, forgetDraft, keepDraft, prependDraft, readDraft } from "../lib/drafts.ts";
 import { type DropRequest, pickedFiles, takeDrop } from "../lib/drop-items.ts";
 import { accept, afterEdit, type Ghost, type GhostFeedback, remaining, wantsPrediction } from "../lib/ghost.ts";
 import { useImeGuard } from "../lib/ime.ts";
@@ -92,6 +92,7 @@ const FIELD_TEXT =
  * composer, uses the same width.
  */
 export const NARROW_COMPOSER_PX = 440;
+const PendingSends = lazy(() => import("./PendingSends.tsx"));
 
 /**
  * Whether the footer's controls, as they are laid out now, take more than one line: the vertical centres of their boxes
@@ -337,13 +338,15 @@ export function Composer({
 		setCaretOf({ at, of: text });
 	};
 
-	useEffect(() => {
-		if (!draft) return;
-		setText((cur) => (cur.trim() ? `${draft.text}\n\n${cur}` : draft.text));
-		if (draft.images?.length) setImages((cur) => [...(draft.images ?? []), ...cur]);
-		if (draft.files?.length) setFiles((cur) => [...(draft.files ?? []), ...cur]);
+	const restore = useCallback((back: ComposerDraft) => {
+		setText((cur) => (cur.trim() && back.text ? `${back.text}\n\n${cur}` : back.text || cur));
+		if (back.images?.length) setImages((cur) => [...(back.images ?? []), ...cur]);
+		if (back.files?.length) setFiles((cur) => [...(back.files ?? []), ...cur]);
 		ta.current?.focus();
-	}, [draft]);
+	}, []);
+	useEffect(() => {
+		if (draft) restore(draft);
+	}, [draft, restore]);
 
 	const softKeyboard = useMediaQuery(SOFT_KEYBOARD_QUERY);
 	const hint =
@@ -444,9 +447,10 @@ export function Composer({
 		return true;
 	};
 
+	const submitting = useRef(false);
 	const submit = async (mode: SendMode, force = false) => {
 		const trimmed = text.trim();
-		if ((!trimmed && !images.length && !files.length) || disabled || offline) return;
+		if (submitting.current || (!trimmed && !images.length && !files.length) || disabled || offline) return;
 		// A /name omp would hand to the model as plain text is held back: the notice says what to use, and can send it anyway.
 		if (!force && !images.length && !files.length) {
 			if (onLoaded && loadedSlash(trimmed, commands)) {
@@ -466,10 +470,7 @@ export function Composer({
 		const original = text;
 		const attached = images;
 		const attachedFiles = files;
-		// The message format is loaded when there is a text file to put in it (the first page does not carry it).
-		const message = attachedFiles.length
-			? (await import("@shared/attachment.ts")).joinMessage(trimmed, attachedFiles)
-			: trimmed;
+		submitting.current = true;
 		// Clear now rather than when the send resolves: the textarea stays editable meanwhile (resuming a stopped
 		// process takes seconds), and what is typed in the meantime must not be wiped by the send finishing.
 		setText("");
@@ -478,8 +479,13 @@ export function Composer({
 		ta.current?.focus();
 		let sent = false;
 		try {
+			const message = attachedFiles.length
+				? (await import("@shared/attachment.ts")).joinMessage(trimmed, attachedFiles)
+				: trimmed;
 			sent = (await onSend(message, attached, mode)) !== false;
 		} finally {
+			submitting.current = false;
+			if (sent) flushDrafts();
 			// A send that did not go through gives the draft back, in front of anything typed since — to the kept
 			// draft when the user has left the conversation meanwhile.
 			if (!sent && mounted.current) {
@@ -642,6 +648,9 @@ export function Composer({
 
 	return (
 		<div className="relative">
+			<Suspense fallback={null}>
+				<PendingSends target={uploadScope} creating={draftKey === "new"} restore={restore} />
+			</Suspense>
 			{chips.length ? (
 				<Suspense fallback={null}>
 					<div className="mb-2 flex flex-wrap gap-1.5" data-testid="queue">

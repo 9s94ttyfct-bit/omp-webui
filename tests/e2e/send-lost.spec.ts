@@ -82,8 +82,16 @@ test("a lost upload keeps the attachment and both drafts without resubmitting or
 	await composer.fill("Next draft");
 	resume.resolve();
 	await expect(page.getByTestId("toast").filter({ hasText: "Delivery could not be confirmed" })).toBeVisible();
-	await expect(composer).toHaveValue("First draft\n\nNext draft");
-	await expect(thumb).toBeVisible();
+	await expect(composer).toHaveValue("Next draft");
+	const pending = page.getByTestId("pending-send");
+	await expect(pending).toContainText("First draft");
+	await expect(pending.locator("img")).toHaveCount(1);
 	await expect(page.getByTestId("send")).toBeEnabled();
+	await page.reload();
+	await expect(pending).toContainText("First draft");
+	await expect(composer).toHaveValue("Next draft");
+	await pending.getByRole("button", { name: "Restore to draft" }).click();
+	await expect(composer).toHaveValue("First draft\n\nNext draft");
+	await expect(pending).toHaveCount(0);
 	expect(attempts).toBe(1);
 });

@@ -7,6 +7,7 @@ import { expect, type Page, test, webkit } from "./fixtures.ts";
 declare global {
 	interface Window {
 		macLink: string[];
+		quality?: { rtt?: number; synced?: number; pending?: number; path?: string };
 		missBroadcasts: boolean;
 	}
 }
@@ -16,8 +17,11 @@ async function macWindow(page: Page) {
 	await page.addInitScript(() => {
 		window.macLink = [];
 		const ompwView = {
-			postMessage(m: { type: string; state: string }) {
-				if (m.type === "connection") window.macLink.push(m.state);
+			postMessage(m: { type: string; state: string; quality?: Window["quality"] }) {
+				if (m.type === "connection") {
+					window.macLink.push(m.state);
+					window.quality = m.quality;
+				}
 			},
 		};
 		Object.assign(window, { webkit: { messageHandlers: { ompwView } } });
@@ -68,6 +72,14 @@ test("a Mac window catches up without a visibility event, and reconnects to a re
 		await sync(mac, "focus");
 		await expect(mac.getByTestId("ui-request")).toContainText("Allow tool: bash");
 		await expect.poll(() => state(mac)).toBe("connected");
+		await expect
+			.poll(() => mac.evaluate(() => window.quality))
+			.toMatchObject({
+				path: "origin",
+				rtt: expect.any(Number),
+				synced: expect.any(Number),
+				pending: 0,
+			});
 		await expect(draft).toHaveValue("Only on the remote Mac");
 		expect(world.tunnel.sockets.length).toBe(count);
 		await pages.local.getByRole("button", { name: /Allow once/ }).click();
@@ -118,8 +130,22 @@ test("the remote Mac loses the acknowledgement, not the send or the next draft",
 		const thumbs = mac.getByRole("img", { name: /shot-\d\.png/ });
 		await expect(thumbs).toHaveCount(4);
 		await composer.fill(text);
+		const hold = Promise.withResolvers<void>();
+		const parts: number[] = [];
+		await mac.route("**/api/chat-upload?**", async (route) => {
+			const params = new URL(route.request().url()).searchParams;
+			parts.push(Number(params.get("index")));
+			if (parts.length === 1) await hold.promise;
+			await route.continue();
+		});
 		world.tunnel.cutReplies();
 		await mac.getByTestId("send").click();
+		try {
+			await expect(mac.getByTestId("pending-send").getByRole("progressbar")).toBeVisible();
+			expect(world.received().some((m) => m.message === text)).toBe(false);
+		} finally {
+			hold.resolve();
+		}
 		await expect(pages.local.getByTestId("msg-user").last()).toContainText(text);
 		await composer.fill("Keep this next draft");
 		await world.disconnect("remote", pages);
@@ -133,9 +159,60 @@ test("the remote Mac loses the acknowledgement, not the send or the next draft",
 		await expect(mac.getByTestId("toast").filter({ hasText: /Send failed|Delivery could not/ })).toHaveCount(0);
 		const sent = world.received().filter((c) => c.type === "prompt" && c.message === text);
 		expect(sent).toHaveLength(1);
-		expect(sent[0].images).toHaveLength(4);
+		expect(parts).toEqual([0, 1, 2, 3]);
+		// WebKit does not expose a Blob request's raw bytes to the route. Check the bytes actually received by omp.
+		expect(sent[0].images).toMatchObject(
+			pictures.map((p) => ({ data: p.buffer.toString("base64"), mimeType: p.mimeType })),
+		);
+		await expect(mac.getByTestId("pending-send")).toHaveCount(0);
 	} finally {
 		await safari.close();
+		await pages.close();
+		await world.stop();
+	}
+});
+
+test("cancelling an attachment upload gives back both drafts and the image without reporting a failed send", async ({
+	browser,
+}) => {
+	const world = await startWorld();
+	const title = "Cancel before submit";
+	world.seed(50, title);
+	const pages = await world.open(browser);
+	const page = pages.remote;
+	try {
+		for (const existing of [false, true]) {
+			if (existing) await show(page, title);
+			const composer = page.getByTestId("composer");
+			await composer.fill("Check this");
+			await attachPicked(page, { name: "check.png", mimeType: "image/png", buffer: solidPng(110, 80) });
+			const thumb = page.getByRole("img", { name: "check.png" });
+			await expect(thumb).toBeVisible();
+			const hold = Promise.withResolvers<void>();
+			await page.route(
+				"**/api/chat-upload?**",
+				async (route) => {
+					await hold.promise;
+					await route.abort();
+				},
+				{ times: 1 },
+			);
+			try {
+				const started = page.waitForRequest((r) => r.method() === "POST" && r.url().includes("/api/chat-upload?"));
+				await page.getByTestId("send").click();
+				await started;
+				await composer.fill("Next draft");
+				await page.getByTestId("pending-send").getByRole("button", { name: "Cancel" }).click();
+				await expect(composer).toHaveValue("Check this\n\nNext draft");
+				await expect(thumb).toBeVisible();
+				await expect(page.getByTestId("pending-send")).toHaveCount(0);
+				await expect(page.getByTestId("toast").filter({ hasText: /failed|abort/i })).toHaveCount(0);
+			} finally {
+				hold.resolve();
+			}
+		}
+		expect(world.received().filter((c) => c.type === "prompt")).toEqual([]);
+	} finally {
 		await pages.close();
 		await world.stop();
 	}

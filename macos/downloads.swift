@@ -15,6 +15,8 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 		let url: URL
 		/// Where the file that was at `url` waits until the download is known to have worked.
 		let previous: URL?
+		let version: String?
+		var resumed = false
 	}
 
 	private let choose: Choose
@@ -23,22 +25,37 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 	/// The language of the alerts' titles: the page's (#232).
 	private let language: () -> ShellLanguage
 	private let report: ((WKDownload, Stage) -> Void)?
+	private let mayResume: ((WKDownload, NSError) -> Bool)?
 	private var saving: [ObjectIdentifier: Saving] = [:]
 
 	init(
 		choose: @escaping Choose, saved: @escaping (URL) -> Void, failed: @escaping (_ title: String, _ detail: String) -> Void,
-		language: @escaping () -> ShellLanguage, report: ((WKDownload, Stage) -> Void)? = nil
+		language: @escaping () -> ShellLanguage, mayResume: ((WKDownload, NSError) -> Bool)? = nil,
+		report: ((WKDownload, Stage) -> Void)? = nil
 	) {
 		self.choose = choose
 		self.saved = saved
 		self.failed = failed
 		self.language = language
 		self.report = report
+		self.mayResume = mayResume
 	}
 
 	private func words(en: String, zh: String) -> String { language() == .zh ? zh : en }
 
+	func download(_ download: WKDownload, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+		decisionHandler: @escaping (WKDownload.RedirectPolicy) -> Void) {
+		decisionHandler(mayResume == nil ? .allow : .cancel)
+	}
+
 	func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+		let http = response as? HTTPURLResponse
+		let version = http?.value(forHTTPHeaderField: "ETag")
+		if let current = saving[ObjectIdentifier(download)], current.resumed {
+			guard let http, http.statusCode == 206 || http.statusCode == 200, current.version == version,
+				response.url == download.originalRequest?.url else { return completionHandler(nil) }
+			return completionHandler(current.url)
+		}
 		report?(download, .choosing)
 		choose(suggestedFilename) { [weak self] url in
 			guard let self else { return completionHandler(nil) }
@@ -61,7 +78,7 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 					return completionHandler(nil)
 				}
 			}
-			self.saving[ObjectIdentifier(download)] = Saving(url: url, previous: previous)
+			self.saving[ObjectIdentifier(download)] = Saving(url: url, previous: previous, version: version)
 			self.report?(download, .running)
 			completionHandler(url)
 		}
@@ -80,6 +97,19 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 			let cancelled = (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
 			report?(download, cancelled ? .aborted : .failed)
 			if !cancelled { failed(words(en: "The download failed", zh: "下载失败"), error.localizedDescription) }
+			return
+		}
+		if !saving.resumed, let version = saving.version, let data = resumeData, !data.isEmpty,
+			let web = download.webView, let original = download.originalRequest?.url,
+			URLComponents(url: original, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "version" })?.value == version,
+			mayResume?(download, error as NSError) == true {
+			web.resumeDownload(fromResumeData: data) { [self] resumed in
+				var next = saving
+				next.resumed = true
+				self.saving[ObjectIdentifier(resumed)] = next
+				resumed.delegate = self
+				report?(resumed, .running)
+			}
 			return
 		}
 		let fileManager = FileManager.default

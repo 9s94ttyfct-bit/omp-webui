@@ -77,6 +77,7 @@ interface Upload {
 	/** When it was last heard of (ms), and whether a piece is being written now. */
 	touched: number;
 	busy: boolean;
+	waiting?: Map<number, () => void>;
 	started: number;
 	release: () => void;
 	/** The page is not the person's own: a file that holds a private key is not replaced (#349). */
@@ -161,6 +162,7 @@ function declaredLength(req: Request): number | null {
 
 export class Uploads {
 	readonly #byId = new Map<string, Upload>();
+	readonly #starting = new Set<string>();
 	/** Bytes of the files begun and not finished, across the server (a file that is being begun is counted from the start). */
 	#declared = 0;
 	readonly #swept = new Set<string>();
@@ -220,6 +222,7 @@ export class Uploads {
 	/** The upload is over: out of the table, its place given back, its staged file gone. */
 	async #drop(u: Upload, status?: string): Promise<void> {
 		if (this.#byId.get(u.id) === u) this.#byId.delete(u.id);
+		if (u.waiting) for (const wake of u.waiting.values()) wake();
 		u.release();
 		await unlink(u.staged).catch(() => {});
 		void this.deps.staged.done(u.staged);
@@ -258,6 +261,28 @@ export class Uploads {
 		return json({ id: u.id, received: u.received, size: u.size } satisfies UploadProgress);
 	}
 
+	/** Let transport overlap, never writes: leave at most two bodies in the HTTP stream until their turn.
+	 * A gap expires into the normal authoritative offset response. */
+	async #waitForTurn(u: Upload, offset: number, signal: AbortSignal): Promise<void> {
+		u.waiting ??= new Map();
+		const waiting = u.waiting;
+		if (waiting.size >= 2 || waiting.has(offset) || offset - u.received > 2 * this.deps.limits.pieceMax) throw busy();
+		await new Promise<void>((resolve) => {
+			const wake = () => {
+				clearTimeout(timer);
+				signal.removeEventListener("abort", wake);
+				waiting.delete(offset);
+				resolve();
+			};
+			const timer = setTimeout(wake, Math.min(30_000, this.deps.limits.stallMs));
+			waiting.set(offset, wake);
+			signal.addEventListener("abort", wake, { once: true });
+			if (signal.aborted) wake();
+		});
+		if (this.#byId.get(u.id) !== u) throw new TransferError("That upload was cancelled", 404, "gone");
+		if (signal.aborted) throw new TransferError("Upload stopped", 408, "stalled");
+	}
+
 	/** `POST /api/folder/upload`: the first piece of a file (no `id`), or the next (`id` and `offset`). */
 	async upload(req: Request, url: URL, ctx: TransferContext, env: TransferEnv, trace: Trace): Promise<Response> {
 		requireUpload(env);
@@ -266,19 +291,34 @@ export class Uploads {
 		if (size > this.deps.limits.uploadBytes)
 			throw new TransferError("The file is too large", 413, "tooLarge", { limit: this.deps.limits.uploadBytes });
 		const fresh = q.get("id") === null;
+		const offset = fresh ? 0 : whole(q, "offset");
+		let u: Upload;
 		if (fresh) {
-			// The file was saved by an earlier try of this very attempt whose answer did not arrive: that answer is given again.
 			const key = keyOf(q);
-			const before = key === null ? undefined : this.#finished.get(`${env.who}:${key}`);
-			if (before && before.size === size && this.deps.now() - before.at < FINISHED_MS) return json(before.saved);
-		}
-		const u = fresh ? await this.#begin(q, ctx, env, trace, size) : this.#find(q.get("id"), env);
+			const attempt = key && `${env.who}:${key}`;
+			if (attempt) {
+				const before = this.#finished.get(attempt);
+				if (before && before.size === size && this.deps.now() - before.at < FINISHED_MS) return json(before.saved);
+				if (this.#starting.has(attempt)) throw busy();
+				for (const file of this.#byId.values()) {
+					if (file.who !== env.who || file.key !== key) continue;
+					if (file.busy || file.size !== size) throw busy();
+					return json({ id: file.id, received: file.received, size, window: 3 } satisfies UploadProgress, 202);
+				}
+				this.#starting.add(attempt);
+			}
+			try {
+				u = await this.#begin(q, ctx, env, trace, size);
+			} finally {
+				if (attempt) this.#starting.delete(attempt);
+			}
+		} else u = this.#find(q.get("id"), env);
+		if (offset > u.received && q.get("pipeline") === "1") await this.#waitForTurn(u, offset, req.signal);
 		if (u.busy)
 			throw new TransferError("A piece of that file is being received", 429, "busy", {}, { "retry-after": "1" });
 		u.busy = true;
 		try {
 			if (size !== u.size) throw new TransferError("The size is not the one the file began with", 400, "badRequest");
-			const offset = fresh ? 0 : whole(q, "offset");
 			if (offset !== u.received)
 				throw new TransferError("That piece does not begin where the file stopped", 409, "offset", {
 					received: u.received,
@@ -294,7 +334,7 @@ export class Uploads {
 			u.received += got;
 			u.touched = this.deps.now();
 			if (u.received < u.size) {
-				return json({ id: u.id, received: u.received, size: u.size } satisfies UploadProgress, 202);
+				return json({ id: u.id, received: u.received, size: u.size, window: 3 } satisfies UploadProgress, 202);
 			}
 			return await this.#finish(u, q);
 		} catch (e) {
@@ -303,6 +343,11 @@ export class Uploads {
 			throw e;
 		} finally {
 			u.busy = false;
+			if (u.waiting) {
+				if (u.received === offset || u.received === u.size) {
+					for (const wake of u.waiting.values()) wake();
+				} else u.waiting.get(u.received)?.();
+			}
 		}
 	}
 

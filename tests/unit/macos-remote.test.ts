@@ -113,6 +113,8 @@ interface Report {
 	strips: Record<string, [string, string]>;
 	syncActions: string[];
 	links: string[];
+	resumable: boolean[];
+	quality: string[];
 	retryAddresses: string[];
 	retryOutages: number[];
 	retryTimes: number[];
@@ -1106,6 +1108,9 @@ test.skipIf(!mac)(
 
 test.skipIf(!mac)("older and locked pages offer no sync control; the bar only accepts known connection states", () => {
 	expect(report.links).toEqual(["connected", "reconnecting"]);
+	expect(report.quality[0]).toContain("42 ms");
+	expect(report.quality[1]).toContain("待核实：2");
+	expect(report.quality.join("")).not.toContain("private");
 	expect(report.syncActions).toEqual(["connected", "syncing", "reconnecting", "lost", "delayed"]);
 	expect(report.strips.loaded[0]).toEndWith("Page loaded");
 	expect(report.strips.delayed[1]).toEndWith("尚未同步");
@@ -1251,6 +1256,7 @@ test.skipIf(!mac)(
 		// attachment (with and without a name, in any case and spacing), then inline, a name that is the word, a longer word, no
 		// header, an answer that is not HTTP, and none.
 		expect(report.attachment).toEqual([true, true, true, false, false, false, false, false, false]);
+		expect(report.resumable).toEqual([true, true, false, false, false, false, false]);
 	},
 );
 

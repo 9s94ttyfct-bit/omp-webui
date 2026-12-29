@@ -51,6 +51,7 @@ import { cdpPath, engineHere, LazyBrowser } from "./browser/lazy.ts";
 import type { ProxyConnection } from "./browser/proxy.ts";
 import type { ScreenClient } from "./browser/screen.ts";
 import { ChatProjectError, ChatProjectStore } from "./chat-projects.ts";
+import { ChatUploads } from "./chat-uploads.ts";
 import { compressResponse, serveStatic } from "./compress.ts";
 import { loadConfig } from "./config.ts";
 import { guardAgainstStrayErrors } from "./crash-guard.ts";
@@ -135,7 +136,7 @@ import { RemoteRun, RemoteRunError } from "./remote-run/service.ts";
 import { RemoteSignIns } from "./remote-run/sign-ins.ts";
 import { SavedMacs, savedMacsPath } from "./saved-macs.ts";
 import type { SemanticService } from "./semantic/service.ts";
-import { SendReceipts } from "./send-receipts.ts";
+import { fingerprint, SendReceipts } from "./send-receipts.ts";
 import {
 	ListPref,
 	SessionActions,
@@ -1724,6 +1725,15 @@ async function api(req: Request, url: URL, peer: string | undefined): Promise<Re
 		((p === "/api/git" || p === "/api/git/worktrees") && q.get("fresh") === "1");
 	if (startsWork && req.method !== "POST") return fail("POST required", 405);
 	switch (p) {
+		case "/api/chat-upload": {
+			const live = q.get("live") ?? "";
+			const send = q.get("send") ?? "";
+			const identity = remoteOf.get(req);
+			if (!identity || !pool.get(live)) return fail("No such remote conversation", 404);
+			const who = `access:${identity.email}`;
+			if (req.headers.get("x-omp-scope") !== sendReceipts.scope(who)) return fail("Sign-in changed", 403);
+			return chatUploads.handle(req, url, { who, live, send });
+		}
 		case "/api/meta":
 			return json({
 				ompVersion: version,
@@ -3107,13 +3117,18 @@ async function api(req: Request, url: URL, peer: string | undefined): Promise<Re
 
 // ------------------------------------------------------------------ websocket
 
-const sendReceipts = new SendReceipts();
+const sendReceipts = new SendReceipts(join(cfg.dataDir, "send-receipts.sqlite"));
+const chatUploads = new ChatUploads();
 const sender = ({ remote, local }: WsData) => (remote ? `access:${remote.email}` : local ? "local" : "network");
 
-async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage, record?: (accepted: boolean) => void) {
+async function handle(
+	ws: Bun.ServerWebSocket<WsData>,
+	msg: ClientMessage,
+	record?: (accepted: boolean | "handed") => void,
+) {
 	const reply = (m: ServerMessage): void => {
 		// Record the outcome even when the original socket's outbox has already been abandoned.
-		if (m.t === "ack") record?.(true);
+		if (m.t === "ack") record?.("handed");
 		else if (m.t === "reply") record?.(m.ok);
 		ws.data.out?.send(JSON.stringify(m));
 	};
@@ -3230,8 +3245,10 @@ async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage, recor
 				});
 			}
 			attach(live);
-			reply({ t: "reply", req: msg.req, ok: true, data: live.attached() });
-			live.resync(ws.data.sub);
+			const delta = live.events.since(msg.cursor);
+			const data = live.attached();
+			reply({ t: "reply", req: msg.req, ok: true, data: delta ? { ...data, delta: true } : data });
+			live.resync(ws.data.sub, delta);
 			return;
 		}
 		case "detach": {
@@ -3249,7 +3266,9 @@ async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage, recor
 			return reply({ t: "reply", req: msg.req, ok: true });
 		}
 		case "send_status": {
-			const data = await sendReceipts.lookup(msg.sendId, msg.liveId, sender(ws.data));
+			const data = msg.observe
+				? sendReceipts.inspect(msg.sendId, msg.liveId, sender(ws.data))
+				: await sendReceipts.lookup(msg.sendId, msg.liveId, sender(ws.data));
 			return reply({ t: "reply", req: msg.req, ok: true, data });
 		}
 		case "rpc": {
@@ -3318,10 +3337,10 @@ async function handle(ws: Bun.ServerWebSocket<WsData>, msg: ClientMessage, recor
 			// A large answer (a whole conversation) is passed on as the text omp wrote: reading it into objects and writing
 			// it out again would hold up every other request for as long as that takes (see `splitResponse`). It goes in
 			// parts, in one go: the page hears each as it arrives, which a connection that is slow to carry it needs to be
-			// taken for alive (see `shared/reply-parts.ts`), and nothing else is sent between them.
+			// taken for alive (see `shared/reply-parts.ts`). They are correlated by req, so controls can pass queued parts.
 			if (r.success && r.rawData !== undefined) {
 				record?.(true);
-				for (const part of replyMessages(msg.req, r.rawData)) ws.data.out?.send(part);
+				for (const part of replyMessages(msg.req, r.rawData)) ws.data.out?.send(part, true);
 				return;
 			}
 			if (r.success) return reply({ t: "reply", req: msg.req, ok: true, data: r.data });
@@ -3798,6 +3817,7 @@ const listen = (hostname: string, port: number) =>
 				const out = new WsOutbox(ws);
 				ws.data.out = out;
 				ws.data.sub.send = (m) => out.send(JSON.stringify(m));
+				ws.data.sub.sendRaw = (text) => out.send(text);
 				sockets.add(ws);
 				// The keepalive first: an Access token already past its end closes the socket inside watchAccess, and the
 				// close handler must find the interval to clear.
@@ -3806,6 +3826,8 @@ const listen = (hostname: string, port: number) =>
 				out.send(
 					JSON.stringify({
 						t: "hello",
+						deliveryScope: sendReceipts.scope(sender(ws.data)),
+						...(ws.data.remote && { chatUpload: true }),
 						ompVersion: version,
 						serverVersion: SERVER_VERSION,
 						time: Date.now(),
@@ -3861,13 +3883,55 @@ const listen = (hostname: string, port: number) =>
 				} catch {
 					return;
 				}
-				let record: ((accepted: boolean) => void) | undefined;
+				let record: ReturnType<SendReceipts["begin"]> | undefined;
+				let handed = false;
 				try {
-					if (msg.t === "rpc" && msg.ack === true && msg.sendId !== undefined)
-						record = sendReceipts.begin(msg.sendId, msg.liveId, sender(ws.data));
-					await handle(ws, msg, record);
+					if (msg.t === "rpc" && msg.ack === true && msg.sendId !== undefined) {
+						const who = sender(ws.data);
+						if (msg.deliveryScope !== undefined && msg.deliveryScope !== sendReceipts.scope(who))
+							throw new Error("Sign-in changed");
+						const hash = fingerprint([msg.command, msg.user, msg.stop, msg.attachments]);
+						const previous = sendReceipts.previous(msg.sendId, msg.liveId, who, hash);
+						if (previous !== undefined) {
+							const answer = await previous;
+							const result: ServerMessage =
+								answer === true
+									? { t: "reply", req: msg.req, ok: true }
+									: {
+											t: "reply",
+											req: msg.req,
+											ok: false,
+											code: answer === false ? "send-rejected" : "send-unconfirmed",
+											error: answer === false ? "Message refused" : "Delivery could not be confirmed",
+										};
+							ws.data.out?.send(JSON.stringify(result));
+							return;
+						}
+						record = sendReceipts.begin(msg.sendId, msg.liveId, who, hash);
+						if (msg.attachments !== undefined) {
+							if (!ws.data.remote || (msg.command.type !== "prompt" && msg.command.type !== "steer"))
+								throw new Error("Invalid attachment target");
+							const parts = chatUploads.take({ who, live: msg.liveId, send: msg.sendId }, msg.attachments);
+							msg.command = { ...msg.command, ...parts };
+						}
+					}
+					const save = record;
+					await handle(
+						ws,
+						msg,
+						save &&
+							((accepted) => {
+								handed ||= accepted !== false;
+								save(accepted);
+							}),
+					);
 				} catch (e) {
-					record?.(false);
+					// A pipe or process failure after handoff is ambiguous, not a refusal.
+					try {
+						record?.(handed ? null : false);
+					} catch {
+						// The write-ahead record remains unresolved if the disk failed.
+					}
 					if ("req" in msg)
 						ws.data.out?.send(
 							JSON.stringify({
@@ -3877,6 +3941,7 @@ const listen = (hostname: string, port: number) =>
 								error: e instanceof Error ? e.message : String(e),
 								// The code and parameters of an error the page words itself (Light on a local server that cannot start).
 								...errorInfoOf(e),
+								...(handed ? { code: "send-unconfirmed" } : {}),
 							}),
 						);
 				}
@@ -4076,6 +4141,7 @@ function shutdown(): Promise<never> {
 			if (remoteFilesLoading) await (await remoteFilesLoading.catch(() => null))?.close();
 			server.stop(true);
 			// The databases are closed, and say so: the next start does not look at every page of them.
+			sendReceipts.close();
 			store.close();
 			const tunnelFailed = await tunnelStopped;
 			if (tunnelFailed) throw tunnelFailed;

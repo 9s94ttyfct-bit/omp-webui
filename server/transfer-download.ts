@@ -206,7 +206,7 @@ export async function download(
 	const file = await resolveDownload(root, q.get("path") ?? "", env, holdsHome(root, env));
 	// The player needs a media type for WebKit. Keep the attachment, range support and every download check.
 	const audio = q.get("audio") === "1" ? audioTypeOf(basename(file.rel)) : undefined;
-	return send(req, file, env, trace, deps, audio);
+	return send(req, file, env, trace, deps, audio, q.get("version"));
 }
 
 /**
@@ -240,6 +240,7 @@ async function send(
 	trace: Trace,
 	deps: DownloadDeps,
 	audio?: string,
+	version?: string | null,
 ): Promise<Response> {
 	const head = req.method === "HEAD";
 	const { handle } = await viaFolder(() => openRegular(file.abs, deps.hooks));
@@ -260,6 +261,8 @@ async function send(
 				);
 		}
 		const etag = etagOf(info);
+		if (version && version !== `"${etag}"`)
+			throw new TransferError("The file changed since it was selected", 412, "changed");
 		const range = parseRange(req.headers.get("range"), size);
 		const current = ifRangeHolds(req.headers.get("if-range"), etag, mtimeMs);
 		if (range === "unsatisfiable" && current) {

@@ -131,6 +131,16 @@ func remoteIsOwn(_ url: URL?, site: RemoteSite) -> Bool {
 	return hostOf(url) == site.host
 }
 
+/// Only replay a version-pinned regular file on this Mac. No archive tickets, sign-in redirects or cancellations.
+func remoteMayResume(_ url: URL?, error: NSError, site: RemoteSite) -> Bool {
+	guard let url, remoteIsOwn(url, site: site), url.user == nil, url.password == nil,
+		url.path == "/api/folder/download", error.domain == NSURLErrorDomain,
+		[NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet].contains(error.code),
+		let version = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "version" })?.value
+	else { return false }
+	return !version.isEmpty
+}
+
 /// Whether an answer says it is to be saved and not shown (`Content-Disposition: attachment`): what the Mac's file transfer
 /// sends, whatever the type of the file (a text file or a picture the web view could show is saved as well).
 func remoteIsAttachment(_ response: URLResponse?) -> Bool {
@@ -380,6 +390,29 @@ enum RemoteLink: String {
 		guard let body = message as? [String: Any], body["type"] as? String == "connection",
 			let state = body["state"] as? String else { return nil }
 		self.init(rawValue: state)
+	}
+}
+
+/// Optional readings from a signed-in window. Page-supplied labels and free text never appear in the strip.
+struct RemoteQuality: Equatable {
+	enum Reason: String { case closed, timeout, gap }
+	let origin: Bool
+	let rtt, pending, synced, up, down: Int?
+	let reason: Reason?
+
+	init(message: Any) {
+		let q = (message as? [String: Any])?["quality"] as? [String: Any]
+		func read(_ key: String, max: Int) -> Int? {
+			guard let n = q?[key] as? Int, (0...max).contains(n) else { return nil }
+			return n
+		}
+		origin = q?["path"] as? String == "origin"
+		rtt = read("rtt", max: 600_000)
+		pending = read("pending", max: 1_000_000)
+		synced = read("synced", max: 32_503_680_000_000)
+		up = read("up", max: 1_000_000_000_000)
+		down = read("down", max: 1_000_000_000_000)
+		reason = (q?["reason"] as? String).flatMap(Reason.init(rawValue:))
 	}
 }
 
@@ -736,6 +769,30 @@ struct RemoteWords {
 	func windowLabel(_ name: String) -> String { pick("\(name) (remote)", "\(name)（远程）") }
 	var disconnect: String { pick("Disconnect", "断开") }
 	var syncNow: String { pick("Sync now", "立即同步") }
+
+	func quality(_ reading: RemoteQuality) -> String {
+		var lines: [String] = []
+		if reading.origin { lines.append(pick("Path: same origin · HTTPS / WSS", "路径：同源 · HTTPS / WSS")) }
+		if let n = reading.rtt { lines.append(pick("Last probe: \(n) ms", "最近探测：\(n) ms")) }
+		if let n = reading.synced {
+			let when = DateFormatter.localizedString(from: Date(timeIntervalSince1970: Double(n) / 1000), dateStyle: .short, timeStyle: .medium)
+			lines.append(pick("Last sync: \(when)", "上次同步：\(when)"))
+		}
+		if let n = reading.pending { lines.append(pick("Unconfirmed: \(n)", "待核实：\(n)")) }
+		if let reason = reading.reason {
+			let why: String
+			switch reason {
+			case .closed: why = pick("Connection closed", "连接断开")
+			case .timeout: why = pick("No response", "响应超时")
+			case .gap: why = pick("Event gap", "事件缺失")
+			}
+			lines.append(pick("Last reconnect: ", "上次重连：") + why)
+		}
+		func rate(_ n: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file) + "/s" }
+		if let n = reading.up, n > 0 { lines.append(pick("Uploading: ", "上传：") + rate(n)) }
+		if let n = reading.down, n > 0 { lines.append(pick("Downloading: ", "下载：") + rate(n)) }
+		return lines.joined(separator: "\n")
+	}
 	var retrying: String { pick("This window will try again automatically.", "此窗口会自动重试。") }
 	func status(_ status: RemoteStatus, hostLimit: Int = 40) -> String {
 		switch status {

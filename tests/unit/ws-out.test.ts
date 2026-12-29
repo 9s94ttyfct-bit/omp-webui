@@ -82,6 +82,21 @@ test("messages go out in the order they were sent, however long they waited", ()
 	expect(socket.delivered).toEqual([big(60), ...later]);
 });
 
+test("a control acknowledgement can pass waiting bulk parts without reordering either stream", () => {
+	const socket = new FakeSocket(100);
+	socket.stalled = true;
+	const out = new WsOutbox(socket, { highWater: 10 });
+	out.send("first part");
+	out.send("second part", true);
+	out.send("third part", true);
+	out.send("ack");
+	out.send("stop");
+	socket.unstall();
+	out.drain();
+	expect(socket.delivered).toEqual(["first part", "ack", "stop", "second part", "third part"]);
+	expect(out.backlog).toBe(0);
+});
+
 test("while the socket keeps up nothing is held back", () => {
 	const socket = new FakeSocket(100);
 	const out = new WsOutbox(socket, { highWater: 50, maxQueued: 1_000_000 });
