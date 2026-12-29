@@ -63,7 +63,6 @@ import { RemoteIndicator } from "./RemoteIndicator.tsx";
 import { ResizeHandle } from "./ResizeHandle.tsx";
 import { Select } from "./Select.tsx";
 import { type LiveDot, type SessionAction, sessionLabel } from "./SessionItem.tsx";
-import { SessionList } from "./SessionList.tsx";
 import { UpdateIndicator } from "./UpdateIndicator.tsx";
 import { Button, cx, IconButton, Kbd, Modal, Spinner } from "./ui.tsx";
 
@@ -72,8 +71,11 @@ import { Button, cx, IconButton, Kbd, Modal, Spinner } from "./ui.tsx";
 const { Chunk: SessionSearch, preload: preloadSearch } = lazyChunk(() =>
 	import("./SessionSearch.tsx").then((m) => ({ default: m.SessionSearch })),
 );
-// The sidebar's projects: a chunk of their own, fetched as the sidebar mounts. The list waits for it (one boundary round
-// both): drawn first, it would move down when the projects came above it, under a tap (#42).
+// Fetch both lists together when the sidebar mounts. The virtualizer is shared with the transcript, not the
+// initial shell. One boundary keeps projects appearing above the rows from moving them under a tap (#42).
+const { Chunk: SessionList, preload: preloadSessions } = lazyChunk(() =>
+	import("./SessionList.tsx").then((m) => ({ default: m.SessionList })),
+);
 const { Chunk: ProjectsSection, preload: preloadProjects } = lazyChunk(() =>
 	import("./ProjectsSection.tsx").then((m) => ({ default: m.ProjectsSection })),
 );
@@ -205,6 +207,7 @@ export function Sidebar() {
 		if (hasSessions) preloadSearch();
 	}, [hasSessions]);
 	useEffect(() => {
+		preloadSessions();
 		preloadProjects();
 	}, []);
 	const archivedCount = useMemo(() => sessions.filter((s) => archivedSet.has(s.file)).length, [sessions, archivedSet]);

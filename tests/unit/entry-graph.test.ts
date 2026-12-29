@@ -10,7 +10,7 @@ import { chain, eager, ROOT, WEB } from "../support/entry-graph.ts";
  * it pulls all of it into the first load (and the first load has a budget, `scripts/check-entry-size.ts`).
  */
 
-test("the history of a conversation is not part of the first page load", () => {
+test("history and the virtualized lists do not block the first page load", () => {
 	const reached = eager();
 	// Sanity: the walk reaches the app, and does not follow what is loaded later.
 	expect(reached.has(join(WEB, "App.tsx"))).toBe(true);
@@ -21,6 +21,7 @@ test("the history of a conversation is not part of the first page load", () => {
 		"lib/hand-scroll.ts",
 		"lib/virtual-range.ts",
 		"components/VirtualMessages.tsx",
+		"components/SessionList.tsx",
 	]) {
 		const file = join(WEB, ...lazy.split("/"));
 		expect(existsSync(file)).toBe(true);

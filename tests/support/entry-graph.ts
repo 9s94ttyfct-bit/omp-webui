@@ -56,6 +56,7 @@ export function chain(reached: Map<string, string>, file: string): string {
  */
 const components = join(WEB, "components");
 const homeChunks = new Map([
+	["SessionList", "Sidebar"],
 	["StarPrompt", "Sidebar"],
 	["NewChatPickers", "NewChat"],
 	["UIRequests", "NewChat"],
