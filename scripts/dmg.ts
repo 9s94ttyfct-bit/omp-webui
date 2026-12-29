@@ -9,6 +9,7 @@
  * After building, the image is mounted read-only and checked: the app and its version, the Applications link,
  * the volume icon and (unless --plain) the window layout. Nothing else is installed or touched.
  */
+import { execFileSync } from "node:child_process";
 import {
 	cpSync,
 	existsSync,
@@ -72,20 +73,40 @@ function isMounted(path: string): boolean {
 	return volume !== undefined && volume.dev !== statSync(dirname(path)).dev;
 }
 
-/** A failed eject can already have unmounted the volume. Don't keep ejecting the empty directory. */
-async function detach(mount: string, force = false): Promise<void> {
+/**
+ * hdiutil can unmount the filesystem but fail to eject its busy disk. The empty mount point then no longer names
+ * anything to detach. Look up the device again by backing file, never by volume name or a stale disk number.
+ */
+function attachedDisk(image: string): string | null {
+	const info = execFileSync("hdiutil", ["info", "-plist"]);
+	const read = (key: string) =>
+		execFileSync("plutil", ["-extract", key, "raw", "-n", "-o", "-", "-"], { input: info, encoding: "utf8" });
+	const path = realpathSync(image);
+	const count = Number(read("images"));
+	for (let i = 0; i < count; i++) {
+		const file = read(`images.${i}.image-path`);
+		if (file !== path && file !== image) continue;
+		const disk = read(`images.${i}.system-entities.0.dev-entry`);
+		if (!/^\/dev\/disk\d+$/.test(disk)) throw new Error(`Unexpected disk for ${image}: ${disk}`);
+		return disk;
+	}
+	return null;
+}
+
+async function detach(mount: string, image: string, force = false): Promise<void> {
 	for (let attempt = 0; ; attempt++) {
+		const target = isMounted(mount) ? mount : attachedDisk(image);
+		if (!target) return;
 		const last = attempt === 5;
-		const args = ["hdiutil", "detach", mount];
+		const args = ["hdiutil", "detach", target];
 		if (force || last) args.push("-force");
 		const { code, out, err } = await exec(args);
 		if (code === 0) return;
-		const reason = `hdiutil detach ${mount} exited with ${code}: ${(err || out).trim()}`;
-		if (!isMounted(mount)) {
-			console.warn(`${reason} (volume already unmounted)`);
+		const reason = `hdiutil detach ${target} exited with ${code}: ${(err || out).trim()}`;
+		if (last) {
+			if (isMounted(mount) || attachedDisk(image)) throw new Error(reason);
 			return;
 		}
-		if (last) throw new Error(reason);
 		console.warn(reason);
 		await Bun.sleep(1000 * (attempt + 1));
 	}
@@ -204,7 +225,7 @@ async function verify(dmg: string): Promise<void> {
 	const mount = mkdtempSync(join(tmpdir(), "ompw-dmg-check-"));
 	const cleanup = onShutdown(async () => {
 		await stopRunning();
-		if (isMounted(mount)) await detach(mount, true);
+		if (isMounted(mount)) await detach(mount, dmg, true);
 		rmSync(mount, { recursive: true, force: true });
 	});
 	try {
@@ -259,12 +280,14 @@ async function main(): Promise<void> {
 	// earlier build left mounted) lives, and it would block this one or be the disk Finder lays out. The random folder
 	// name is also what Finder calls the disk (see `layoutScript`).
 	const mountPoint = mkdtempSync(join(stage, "omp-webui-layout-"));
+	const rw = join(stage, "rw.dmg");
+	let attaching = false;
 	let converting = false;
 	// Also what a signal runs: stop the commands, detach the writable image (it may be mounted even if `hdiutil attach`
 	// was cut off), remove the staging tree, and the half-written image.
 	const cleanup = onShutdown(async () => {
 		await stopRunning();
-		if (isMounted(mountPoint)) await detach(mountPoint, true);
+		if (attaching) await detach(mountPoint, rw, true);
 		rmSync(stage, { recursive: true, force: true });
 		if (converting) rmSync(out, { force: true });
 	});
@@ -283,7 +306,6 @@ async function main(): Promise<void> {
 
 		const kb = Number((await run(["du", "-sk", content])).split(/\s/)[0]);
 		const megabytes = Math.ceil((kb / 1024) * 1.2) + 20;
-		const rw = join(stage, "rw.dmg");
 		await run(
 			[
 				"hdiutil",
@@ -304,6 +326,7 @@ async function main(): Promise<void> {
 			2,
 		);
 
+		attaching = true;
 		await run(
 			["hdiutil", "attach", rw, "-readwrite", "-noverify", "-noautoopen", "-mountpoint", mountPoint, "-quiet"],
 			2,
@@ -315,7 +338,8 @@ async function main(): Promise<void> {
 		cpSync(join(app, "Contents", "Resources", "AppIcon.icns"), join(mountPoint, ".VolumeIcon.icns"));
 		await run(["SetFile", "-a", "C", mountPoint]);
 		await run(["sync"]);
-		await detach(mountPoint);
+		await detach(mountPoint, rw);
+		attaching = false;
 
 		mkdirSync(join(root, "dist"), { recursive: true });
 		rmSync(out, { force: true });
