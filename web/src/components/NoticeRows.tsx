@@ -17,7 +17,7 @@ import {
 	Sparkles,
 	TriangleAlert,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import "../i18n/later.ts";
 import { type MessageKey, useLang, useT } from "../i18n/index.ts";
 import { fmtDuration } from "../lib/format.ts";
@@ -33,6 +33,7 @@ import {
 	type Severity,
 } from "../lib/notices.ts";
 import { Markdown } from "./Markdown.tsx";
+import { useRowToggle } from "./RowState.tsx";
 import { Badge, cx } from "./ui.tsx";
 
 /** What followed a conversation the Mac's sleep cut, in the page's words (see `SleepThen`). */
@@ -70,19 +71,14 @@ export function NoteRow({
 	/** Announced while omp works; the saved transcript will have its own row for it. */
 	live?: boolean;
 }) {
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("note");
 	return (
 		<div
 			className="my-2 rounded-xl border border-dashed border-border px-3 py-2 text-sm text-muted"
 			data-testid={testId}
 			data-live={live || undefined}
 		>
-			<button
-				type="button"
-				className="flex w-full items-center gap-2 text-left"
-				onClick={() => setOpen((o) => !o)}
-				aria-expanded={open}
-			>
+			<button type="button" className="flex w-full items-center gap-2 text-left" onClick={toggle} aria-expanded={open}>
 				{icon}
 				<span className="flex-1">{title}</span>
 				{text ? <ChevronDown size={14} className={cx("transition-transform", open && "rotate-180")} /> : null}
@@ -144,7 +140,7 @@ const SHOWN_NOTES = 3;
 /** The advisor's notes, most severe first in the heading; stays on screen when a turn folds its steps. */
 export function AdvisorCard({ notes, live }: { notes: AdvisorNote[]; live?: boolean }) {
 	const t = useT();
-	const [all, setAll] = useState(false);
+	const [all, toggle] = useRowToggle("advisor");
 	const shown = all ? notes : notes.slice(0, SHOWN_NOTES);
 	const top = SEVERITIES.find((s) => notes.some((n) => n.severity === s)) ?? "note";
 	const Icon = SEVERITY_VIEW[top].icon;
@@ -192,7 +188,7 @@ export function AdvisorCard({ notes, live }: { notes: AdvisorNote[]; live?: bool
 					data-testid="advisor-more"
 					aria-expanded={all}
 					className="mt-0.5 inline-flex min-h-6 items-center text-xs text-accent hover:underline"
-					onClick={() => setAll((a) => !a)}
+					onClick={toggle}
 				>
 					{all ? t("chat.advisorLess") : t("chat.advisorMore", { n: notes.length - SHOWN_NOTES })}
 				</button>
@@ -267,7 +263,7 @@ function StatusLine({ ok, children, testId, id }: { ok: boolean; children: React
 
 function JobNote({ jobs, result, live }: { jobs: JobInfo[]; result: string; live?: boolean }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("job");
 	return (
 		<div className="my-1.5 space-y-0.5 px-1 text-xs text-muted" data-testid="job-note" data-live={live || undefined}>
 			{jobs.map((j) => (
@@ -296,7 +292,7 @@ function JobNote({ jobs, result, live }: { jobs: JobInfo[]; result: string; live
 						type="button"
 						className="inline-flex items-center gap-1 text-xs text-muted hover:text-fg"
 						aria-expanded={open}
-						onClick={() => setOpen((o) => !o)}
+						onClick={toggle}
 					>
 						{t("chat.noteJobResult")}
 						<ChevronDown size={12} className={cx("transition-transform", open && "rotate-180")} />

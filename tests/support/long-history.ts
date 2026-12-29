@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { expect, type Locator, type Page, type Route } from "@playwright/test";
 import { FIXTURE_BUCKET, FIXTURE_CWD } from "./fixtures.ts";
 
 /**
@@ -252,4 +253,161 @@ export function writeFork(
 	const file = join(agentDir, "sessions", FIXTURE_BUCKET, `2026-01-08T00-30-00-000Z_${opts.id}.jsonl`);
 	write(file, [...copied, prompt, reply]);
 	return { file, id: opts.id, turns: opts.atTurn + 1 };
+}
+
+/** Wait for scrolling and row measurements, not a fixed delay. Call after the response or reveal has arrived. */
+export const settleTranscript = (view: Locator) =>
+	view.evaluate(async (el) => {
+		let top = el.scrollTop;
+		let height = el.scrollHeight;
+		let still = 0;
+		for (let frame = 0; frame < 120; frame++) {
+			const next = Promise.withResolvers<number>();
+			requestAnimationFrame(next.resolve);
+			await next.promise;
+			if (top === el.scrollTop && height === el.scrollHeight) {
+				if (++still === 3) return;
+			} else {
+				top = el.scrollTop;
+				height = el.scrollHeight;
+				still = 0;
+			}
+		}
+		throw new Error("Transcript did not settle");
+	});
+
+/** A real message intersecting the scroller, not an overscanned row, a spacer, or a work summary. */
+export async function readingPlace(view: Locator, selector = "[data-entry-id]") {
+	await settleTranscript(view);
+	return view.evaluate((el, query) => {
+		const clip = el.getBoundingClientRect();
+		for (const message of el.querySelectorAll<HTMLElement>(query)) {
+			const box = message.getBoundingClientRect();
+			if (message.dataset.entryId && box.height && box.bottom > clip.top + 1 && box.top < clip.bottom - 1) {
+				return { id: message.dataset.entryId, top: box.top - clip.top };
+			}
+		}
+		throw new Error(`No message in the viewport matching ${query}`);
+	}, selector);
+}
+
+/** A recycled DOM node is fine; losing the message being read, or moving it out of view, is not. */
+export async function expectSamePlace(view: Locator, place: { id: string; top: number }) {
+	const after = await readingPlace(view, `[data-entry-id="${place.id}"]`);
+	expect(Math.abs(after.top - place.top), `${place.id}: ${place.top}px → ${after.top}px`).toBeLessThanOrEqual(4);
+}
+
+/** Within the revealed history, scroll by overlapping screens until the target actually mounts. */
+export async function scrollToEntry(view: Locator, id: string, direction: "earlier" | "later") {
+	const target = view.locator(`[data-entry-id="${id}"]`);
+	await expect
+		.poll(
+			async () => {
+				if (await target.count()) return true;
+				await view.evaluate(
+					async (el, sign) => {
+						el.scrollTop += sign * el.clientHeight * 0.8;
+						const painted = Promise.withResolvers<number>();
+						requestAnimationFrame(() => requestAnimationFrame(painted.resolve));
+						await painted.promise;
+					},
+					direction === "earlier" ? -1 : 1,
+				);
+				return (await target.count()) > 0;
+			},
+			{ message: `Scrolling ${direction} to ${id}`, intervals: [0], timeout: 10_000 },
+		)
+		.toBe(true);
+	await target.scrollIntoViewIfNeeded();
+	await expect(target).toBeInViewport();
+}
+
+/** One boundary press can reveal held messages or fetch more. Mounted row count need not change in either case. */
+export async function showMore(page: Page, side: "earlier" | "later", keyboard = false) {
+	const view = page.getByTestId("transcript");
+	const button = page.getByTestId(`show-${side}`);
+	await button.scrollIntoViewIfNeeded();
+	await settleTranscript(view);
+	// The first scroll measures the estimated rows around the destination.
+	await button.scrollIntoViewIfNeeded();
+	await expect(button).toBeInViewport();
+	const height = await view.evaluate((el) => el.scrollHeight);
+	if (keyboard) {
+		await expect(button).toBeFocused();
+		await page.keyboard.press("Enter");
+	} else {
+		await button.click();
+	}
+	await expect
+		.poll(
+			async () => !(await button.count()) || Math.abs((await view.evaluate((el) => el.scrollHeight)) - height) > 20,
+			{
+				message: `Show ${side} messages did not extend the transcript`,
+				intervals: [20, 50, 100],
+			},
+		)
+		.toBe(true);
+}
+
+/** Hold each actual page fetch. A gesture may first reveal several locally held pages without any request. */
+export async function delayPrepends(page: Page) {
+	const held: Route[] = [];
+	await page.route(/\/api\/family\?.*view=before/, (route) => {
+		held.push(route);
+	});
+	return async (up: () => Promise<void>) => {
+		await expect
+			.poll(
+				async () => {
+					if (!held.length) await up();
+					return held.length;
+				},
+				{ message: "Waiting for the next earlier history page", intervals: [100, 150], timeout: 10_000 },
+			)
+			.toBeGreaterThan(0);
+		const route = held.shift();
+		if (!route) throw new Error("No earlier request held");
+		const request = route.request();
+		return {
+			at: new URL(request.url()).searchParams.get("at"),
+			async release() {
+				const response = page.waitForResponse((r) => r.request() === request);
+				await route.continue();
+				await (await response).finished();
+			},
+		};
+	};
+}
+
+/** Read every prompt through `last`, including page seams, without ever requiring two far-away prompts to coexist. */
+export async function readThrough(page: Page, first: number, last: number) {
+	const view = page.getByTestId("transcript");
+	let next = first;
+	while (next <= last) {
+		await settleTranscript(view);
+		const sample = await view.evaluate((el) => {
+			const prompts = el.querySelectorAll<HTMLElement>('[data-entry-id^="u"]');
+			const edge = el.scrollHeight - el.clientHeight - el.scrollTop < 2;
+			const lastPrompt = prompts[prompts.length - 1];
+			// Keep overlap with the next sample. A far-away selected row must not skip the intervening screens.
+			if (!edge && lastPrompt) {
+				const distance = lastPrompt.getBoundingClientRect().top - el.getBoundingClientRect().top;
+				el.scrollTop += Math.max(el.clientHeight * 0.75, Math.min(distance, el.clientHeight * 2));
+			}
+			return {
+				turns: Array.from(prompts, (p) => Number(p.dataset.entryId?.slice(1))),
+				mounted: el.querySelectorAll("[data-segment]").length,
+				edge,
+			};
+		});
+		expect(sample.mounted, `rows mounted near turn ${next}`).toBeLessThan(80);
+		expect(sample.turns.length, `no prompts near turn ${next}`).toBeGreaterThan(0);
+		for (const turn of sample.turns) {
+			if (turn < next) continue;
+			expect(turn, "gap between consecutive prompts").toBe(next);
+			next++;
+		}
+		if (sample.edge && next <= last) await showMore(page, "later");
+	}
+	await scrollToEntry(view, `a${last}y`, "later");
 }

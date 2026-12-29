@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeChatSession } from "../support/chat-session.ts";
 import { writeLongFakeOmp } from "../support/long-fake-omp-bin.ts";
+import { readingPlace, settleTranscript } from "../support/long-history.ts";
 import { startTestServer, type TestServer } from "../support/server.ts";
 import { tapSocket } from "../support/socket-tap.ts";
 import { expect, type Page, test } from "./fixtures.ts";
@@ -17,7 +18,7 @@ import { expect, type Page, test } from "./fixtures.ts";
 declare global {
 	interface Window {
 		/** What `watchRun` saw of the run, frame by frame. */
-		__longRun?: { most: number; sawButton: boolean };
+		__longRun?: { most: number; cards: number };
 		/** When the page got the press on Stop, and drew the first frame without it (`timeStop`), on its own clock. */
 		__stopTimes?: { pressed?: number; gone?: number };
 	}
@@ -67,27 +68,30 @@ async function run(page: Page, o: Record<string, unknown>): Promise<void> {
 	await expect(page.getByTestId("stop")).toBeVisible({ timeout: 60_000 });
 }
 
-/**
- * What the live turn had on screen while the run went on, taken in the page on every frame it draws: the most rows it
- * had (what it streams at the end included, and the button above them), and whether the button for the earlier
- * steps was up while Stop still was. A page busy with the stream answers each query from the test a second or two late
- * on a slow machine: sampled from the test, a run of a few seconds was looked at twice, once before the button came and
- * once after the turn had folded.
- */
-async function watchRun(page: Page): Promise<() => Promise<{ most: number; sawButton: boolean }>> {
+/** Sample inside the page: the driver may miss most frames while a busy run streams. */
+async function watchRun(page: Page) {
 	await page.evaluate(() => {
-		const seen = { most: 0, sawButton: false };
+		const seen = { most: 0, cards: 0 };
+		const visited = new WeakSet<Element>();
 		window.__longRun = seen;
 		const tick = () => {
 			if (document.querySelector('[data-testid="stop"]')) {
-				seen.most = Math.max(seen.most, document.querySelectorAll('[data-testid="agent-turn"] > *').length);
-				seen.sawButton ||= document.querySelector('[data-testid="show-earlier-steps"]') !== null;
+				seen.most = Math.max(seen.most, document.querySelectorAll("[data-segment]").length);
+				for (const card of document.querySelectorAll('[data-testid="tool-card"]')) {
+					if (visited.has(card)) continue;
+					visited.add(card);
+					seen.cards++;
+				}
 			}
 			requestAnimationFrame(tick);
 		};
 		requestAnimationFrame(tick);
 	});
-	return () => page.evaluate(() => window.__longRun ?? { most: 0, sawButton: false });
+	return () =>
+		page.evaluate(() => {
+			if (!window.__longRun) throw new Error("Lost the live run");
+			return window.__longRun;
+		});
 }
 
 /**
@@ -123,47 +127,45 @@ async function timeStop(page: Page): Promise<() => Promise<number | null>> {
 		});
 }
 
-test("a goal run of hundreds of steps draws a window of its rows, folds when it ends, and lets earlier steps be shown", async ({
+test("a long live run mounts bounded rows, folds at the end, and opens to a continuously scrollable turn", async ({
 	page,
 }) => {
 	await open(page, TITLE);
 	const seen = await watchRun(page);
 	await run(page, { steps: 200, stepMs: 25 });
-	// While it runs: the rows on screen stay a few dozen however many steps there are (a step is two rows).
 	await expect(page.getByTestId("stop")).toHaveCount(0, { timeout: 90_000 });
-	const { most, sawButton } = await seen();
-	expect(sawButton, "the button for the earlier steps, while the run went on").toBe(true);
-	// Rows (< 120), the button, the typing dots and the stats line: nowhere near the 400 rows the run wrote.
-	expect(most).toBeLessThan(130);
+	const { most, cards } = await seen();
+	expect(cards, "tool cards encountered during the live run").toBeGreaterThan(40);
+	expect(most).toBeGreaterThan(0);
+	expect(most).toBeLessThan(80);
 
-	// Over, the turn folds to its answer, as any finished turn does.
-	await expect(page.getByTestId("work-summary")).toBeVisible();
-	await expect(page.locator('[data-testid="agent-turn"] [data-testid="tool-card"]')).toHaveCount(0);
-
-	// Opened, it is windowed too: the last rows, and a button for the earlier ones.
-	await page.getByTestId("work-summary").click();
-	const toolCards = page.locator('[data-testid="agent-turn"] [data-testid="tool-card"]');
-	const before = await toolCards.count();
-	expect(before).toBeGreaterThan(20);
-	expect(before).toBeLessThan(120);
-	const earlier = page.getByTestId("show-earlier-steps");
-	await expect(earlier).toBeVisible();
-	// Showing more adds rows above the reader without moving what is being read: the card that was first stays where it was.
-	const scroller = page.getByTestId("transcript");
-	await scroller.evaluate((el) => {
+	const view = page.getByTestId("transcript");
+	const summary = view.getByTestId("work-summary");
+	// A tall final answer fills the viewport. The work summary precedes it.
+	await expect(view.getByTestId("msg-assistant").last()).toBeInViewport();
+	await expect(summary).toHaveAttribute("aria-expanded", "false");
+	await summary.scrollIntoViewIfNeeded();
+	await expect(summary).toBeInViewport();
+	await expect(view.getByTestId("tool-card")).toHaveCount(0);
+	await summary.click();
+	await expect(view.getByTestId("tool-card").first()).toBeAttached();
+	await view.evaluate((el) => {
 		el.scrollTop = el.scrollHeight / 2;
 	});
-	const offsetOf = (index: number) =>
-		toolCards.nth(index).evaluate((el) => {
-			const root = el.closest('[data-testid="transcript"]') as HTMLElement;
-			return el.getBoundingClientRect().top - root.getBoundingClientRect().top;
-		});
-	const beforeClick = await offsetOf(0);
-	// A click from the page itself: Playwright's would scroll the button into view first, and move what is measured.
-	await earlier.evaluate((el) => (el as HTMLElement).click());
-	await expect.poll(() => toolCards.count()).toBeGreaterThan(before);
-	const added = (await toolCards.count()) - before;
-	expect(Math.abs((await offsetOf(added)) - beforeClick)).toBeLessThan(3);
+	const middle = await readingPlace(view, '[data-testid="msg-assistant"][data-entry-id]');
+	expect(await view.locator("[data-segment]").count()).toBeLessThan(80);
+	await view.evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	await settleTranscript(view);
+	await expect(view.getByTestId("tool-card").first()).toBeInViewport();
+	await expect(view.locator(`[data-entry-id="${middle.id}"]`)).toHaveCount(0);
+	await view.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await settleTranscript(view);
+	await expect(view.getByTestId("msg-assistant").last()).toBeInViewport();
+	await expect(view).toHaveAttribute("data-following", "true");
 });
 
 test("Stop answers at once in the middle of a long run, and the next message goes through", async ({ page }) => {
@@ -171,11 +173,10 @@ test("Stop answers at once in the middle of a long run, and the next message goe
 	// Paced at a rate the page keeps up with on a slow machine: a CI runner's page drew about 19 steps a second of this
 	// script, and at 30 ms a step (33 a second) it was 7 s behind the run by the time Stop was pressed, so that what Stop
 	// was timed against was a backlog of frames the run had sent long before, not the run.
+	const seen = await watchRun(page);
 	await run(page, { steps: 600, stepMs: 150 });
-	// Well into it.
-	await expect
-		.poll(() => page.locator('[data-testid="msg-assistant"]').count(), { timeout: 60_000 })
-		.toBeGreaterThan(40);
+	// Well into it, even though earlier steps have already left the DOM.
+	await expect.poll(async () => (await seen()).cards, { timeout: 60_000 }).toBeGreaterThan(40);
 	const took = await timeStop(page);
 	await page.getByTestId("stop").click();
 	await expect(page.getByTestId("stop")).toHaveCount(0, { timeout: 15_000 });

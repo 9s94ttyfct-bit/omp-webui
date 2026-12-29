@@ -1,8 +1,9 @@
 import { ChevronDown, FileText } from "lucide-react";
-import { useId, useState } from "react";
+import { useId } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { fmtBytes } from "../lib/files-rows.ts";
+import { useRowToggle } from "./RowState.tsx";
 import { cx } from "./ui.tsx";
 
 type FilePart = { name: string; bytes: number; text: string };
@@ -13,15 +14,15 @@ export function FileChips({ files, spaced }: { files: FilePart[]; spaced?: boole
 		<div className={cx("flex flex-col gap-1.5 whitespace-normal", spaced && "mt-2")} data-testid="file-chips">
 			{files.map((f, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: the files of a message have no ids, and the list never changes
-				<FileChip key={i} file={f} />
+				<FileChip key={i} file={f} control={`attachment-${i}`} />
 			))}
 		</div>
 	);
 }
 
-function FileChip({ file }: { file: FilePart }) {
+function FileChip({ file, control }: { file: FilePart; control: string }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle(control);
 	const id = useId();
 	return (
 		<div className="min-w-0 text-sm" data-testid="file-chip">
@@ -32,7 +33,7 @@ function FileChip({ file }: { file: FilePart }) {
 				aria-expanded={open}
 				aria-controls={open ? id : undefined}
 				data-testid="file-chip-toggle"
-				onClick={() => setOpen(!open)}
+				onClick={toggle}
 			>
 				<FileText size={15} className="shrink-0 text-muted" />
 				<span className="min-w-0 flex-1 truncate font-medium" title={file.name} data-testid="file-chip-name">

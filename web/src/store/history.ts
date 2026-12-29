@@ -2,22 +2,20 @@ import type { SessionEntry, SessionFileData } from "@shared/protocol.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../i18n/index.ts";
 import type { Answer } from "../lib/answer.ts";
-import { ApiError, api, type CacheHint, type HistoryRequest, interrupted, syncRead } from "../lib/api.ts";
+import { ApiError, api, type CacheHint, interrupted, syncRead } from "../lib/api.ts";
 import type { Extras } from "../lib/family.ts";
 import {
 	figuresOf,
 	type Held,
+	HistoryPages,
 	heldFrom,
 	leadsOf,
 	membersOf,
 	needsStats,
 	refreshed,
 	StatsAsks,
-	trimmedLater,
 	versionEntries,
 	wantsStats,
-	withEarlier,
-	withLater,
 	withStats,
 } from "../lib/history.ts";
 import { offlineCacheEnabled } from "../lib/offline-settings.ts";
@@ -56,6 +54,8 @@ export interface HistoryOptions {
 	attempt: number;
 	/** The entries of a process of this page on the file (omp's own, which go on past the stretch): the figures of the whole file are added to them. */
 	process?: SessionEntry[];
+	/** The reader left the bottom. A background refresh must not replace a window they are reading. */
+	readingHistory?: boolean;
 }
 
 export interface History {
@@ -89,8 +89,8 @@ export interface History {
 	loadLater(): Promise<boolean>;
 	/** Everything above the stretch, a page at a time; resolves with whether the start of the conversation was reached. */
 	loadFirst(): Promise<boolean>;
-	/** The end of the path again, in place of a stretch that stops short of it. */
-	showLatest(): Promise<void>;
+	/** True when the current branch's latest window is available to follow, false on cancellation or failure. */
+	showLatest(signal?: AbortSignal): Promise<boolean>;
 	/**
 	 * The window around an entry in place of the stretch; null when the file has no such entry. Resolves with where the path
 	 * leads, and whether the window holds the entry.
@@ -146,23 +146,10 @@ export function useHistory(opts: HistoryOptions): History {
 	const heldRef = useRef<Held | null>(held);
 	/** What the held stretch was asked for: when this is still the page's file and leaf, a new window need not be asked for. */
 	const askedFor = useRef<{ file: string; leaf: string | null } | null>(null);
-	/** Bumped when the conversation or the branch on screen changes, or a stretch is replaced: answers to older questions are dropped. */
-	const epoch = useRef(0);
-	/** The page on its way at each end, and the walk to the start: a question for what is already being asked shares its answer. */
-	const flight = useRef<{
-		earlier: Promise<boolean> | null;
-		later: Promise<boolean> | null;
-		first: Promise<boolean> | null;
-	}>({
-		earlier: null,
-		later: null,
-		first: null,
-	});
+	const reading = useRef(opts.readingHistory);
+	reading.current = opts.readingHistory ?? Boolean(visit?.reading.anchor);
 	const lastAnswer = useRef<Answer | null>(null);
-	const first = useRef(opts.at ?? null);
-	const resume = useRef(opts.at ? null : (opts.resume ?? null));
-	/** `focus`, for the effect that asks for the end first and the window around `resume` when the end does not have it. */
-	const focusRef = useRef<(id: string) => Promise<unknown>>(async () => null);
+	const opening = useRef({ file, leaf, at: opts.at, resume: opts.at ? null : opts.resume });
 	/** The triggers of the last asking: a branch the page was moved to by a window it holds is not a reason to ask again. */
 	const triggers = useRef({ refetchKey, attempt, retry, syncSignal });
 	/**
@@ -170,8 +157,11 @@ export function useHistory(opts: HistoryOptions): History {
 	 * its way is the answer to a trigger that repeats (the session list arriving while the end is being fetched changes
 	 * the effect's inputs and asks for nothing new), so it is not asked again and not dropped for it.
 	 */
-	const newest = useRef(0);
-	const pending = useRef(false);
+	const pending = useRef<AbortController | null>(null);
+	const cancelTail = useCallback(() => {
+		pending.current?.abort();
+		pending.current = null;
+	}, []);
 	// An old chat can finish a read after navigation. It no longer owns the window's status.
 	const reporting = useRef(false);
 	useEffect(() => {
@@ -190,6 +180,42 @@ export function useHistory(opts: HistoryOptions): History {
 		setHeld(next);
 	}, []);
 
+	const [pages] = useState(
+		(): HistoryPages =>
+			new HistoryPages({
+				current: () => heldRef.current,
+				read: (file, request, signal) => syncRead(signal, (control) => api.history(file, request, control)),
+				loading: setLoading,
+				recheck: () => setRetry((n) => n + 1),
+				commit(next, replaced) {
+					if (replaced) {
+						// A read started during navigation can already contain a newer tail. Revalidate
+						// the committed destination rather than allowing an old branch to replace it.
+						if (pending.current) setRetry((n) => n + 1);
+						cancelTail();
+						lastAnswer.current = null;
+						askedFor.current = { file: askedFor.current?.file ?? next.file, leaf: next.asked };
+						if (reporting.current) remoteState("history", "connected");
+					}
+					commit(next);
+					setError(null);
+				},
+				failed(path, e) {
+					if (refused(path, e) || (e instanceof ApiError && e.code === "unknown_entry")) return;
+					if (remote && interrupted(e)) setMisses((n) => n + 1);
+					else setError(messageOf(e));
+					setGone(false);
+				},
+			}),
+	);
+	useEffect(
+		() => () => {
+			pages.invalidate();
+			cancelTail();
+		},
+		[pages, cancelTail],
+	);
+
 	// A refusal applies to the file, not just to the requested page. Invalidate even after navigation.
 	const refused = useCallback(
 		(path: string, e: unknown) => {
@@ -197,7 +223,8 @@ export function useHistory(opts: HistoryOptions): History {
 				return false;
 			forgetVisits(path);
 			if (heldRef.current?.file === path) {
-				epoch.current++;
+				pages.invalidate();
+				cancelTail();
 				lastAnswer.current = null;
 				commit(null);
 				setMisses(0);
@@ -206,28 +233,29 @@ export function useHistory(opts: HistoryOptions): History {
 			}
 			return true;
 		},
-		[remote, commit],
+		[remote, commit, pages, cancelTail],
 	);
 
 	// The end of the path (or the window around `at` the first time): when the conversation, the branch or the family changes.
 	useEffect(() => {
-		if (remote && (!file || unwritten)) remoteState("history", "connected");
-		if (!file) {
-			newest.current++;
-			pending.current = false;
-			commit(null);
-			setEmpty(true);
-			return;
-		}
-		if (unwritten) {
-			newest.current++;
-			pending.current = false;
+		if (opening.current.file !== file)
+			opening.current = { file, leaf, at: opts.at, resume: opts.at ? null : opts.resume };
+		else if (opening.current.leaf !== leaf) opening.current = { file, leaf, at: null, resume: null };
+		if (!file || unwritten) {
+			if (remote) remoteState("history", "connected");
+			pages.invalidate();
+			cancelTail();
+			askedFor.current = null;
+			lastAnswer.current = null;
 			commit(null);
 			setEmpty(true);
 			setError(null);
+			setAdopted(null);
+			setMisses(0);
 			return;
 		}
 		const same = askedFor.current?.file === file && askedFor.current.leaf === leaf;
+		if (!same || triggers.current.syncSignal !== syncSignal) pages.invalidate();
 		const asked =
 			(triggers.current.refetchKey !== null && triggers.current.refetchKey !== refetchKey) ||
 			triggers.current.attempt !== attempt ||
@@ -237,13 +265,22 @@ export function useHistory(opts: HistoryOptions): History {
 		// The branch was reached through a window the page holds (a search hit on another branch): it is what is shown.
 		// And the end that is on its way for this file and branch is the answer to this trigger too.
 		if (same && !asked && (heldRef.current || (pending.current && askedMissing.current === missingOk))) return;
-		const mine = same ? epoch.current : ++epoch.current;
+		if (!same) {
+			const previous = heldRef.current;
+			if (previous && (previous.file !== file || previous.asked !== leaf)) commit(null);
+			lastAnswer.current = null;
+			setError(null);
+			setEmpty(false);
+			setAdopted(null);
+			setMisses(0);
+		}
 		askedFor.current = { file, leaf };
-		const token = ++newest.current;
-		pending.current = true;
+		cancelTail();
+		const owner = new AbortController();
+		pending.current = owner;
+		const round = AbortSignal.any([syncSignal, owner.signal]);
 		askedMissing.current = missingOk;
-		const around = !same && first.current ? first.current : null;
-		first.current = null;
+		const around = opening.current.at ?? opening.current.resume;
 		let hydratedAnswer: Answer | null = null;
 		const ask = async (signal: AbortSignal): Promise<Answer> => {
 			if (around) {
@@ -260,9 +297,6 @@ export function useHistory(opts: HistoryOptions): History {
 				// A wake revalidates the end already on screen. Do not wait on (or replace it with) an older IDB copy.
 				const cached = same ? null : await getCachedConversation(file, leaf);
 				signal.throwIfAborted();
-				if (token !== newest.current || mine !== epoch.current) {
-					throw new DOMException("Aborted", "AbortError");
-				}
 				if (cached && (heldRef.current?.file !== file || heldRef.current.asked !== leaf)) {
 					hydratedAnswer = cached.answer;
 					lastAnswer.current = cached.answer;
@@ -282,35 +316,38 @@ export function useHistory(opts: HistoryOptions): History {
 		};
 		if (remote) remoteState("history", "syncing");
 		let delayed = false;
-		syncRead(syncSignal, ask)
+		syncRead(round, ask)
 			.then((answer) => {
-				if (syncSignal.aborted || token !== newest.current || mine !== epoch.current) return;
+				if (round.aborted) return;
 				// The same answer again (a 304 or IDB-hydrated 304): nothing changed, nothing is drawn again.
 				const current = heldRef.current;
 				setMisses(0);
 				setError(null);
-				if ((same || answer === hydratedAnswer) && answer === lastAnswer.current && current?.file === file) return;
+				if (
+					(same || answer === hydratedAnswer) &&
+					answer === lastAnswer.current &&
+					current?.file === answer.file &&
+					current.asked === leaf
+				)
+					return;
 				lastAnswer.current = answer;
 				// The window around an entry on another branch than the file's last: that branch is what the page shows.
-				const onBranch = answer.view.kind === "around" && answer.view.leaf !== answer.view.head;
+				const onBranch = answer.view.kind === "around" && (answer.view.leaf !== answer.view.head || leaf !== null);
 				const next =
-					current && current.file === answer.file && current.asked === leaf
-						? refreshed(current, answer)
+					answer.view.kind === "tail" && current && current.file === answer.file && current.asked === leaf
+						? refreshed(current, answer, reading.current)
 						: heldFrom(answer, onBranch ? answer.view.leaf : leaf);
 				if (onBranch && answer.view.leaf !== leaf) {
 					askedFor.current = { file, leaf: answer.view.leaf };
 					setAdopted(answer.view.leaf);
 				}
 				commit(next);
-				// Back to a place above the end: the window around it comes in place of the end.
-				const back = resume.current;
-				resume.current = null;
-				if (back && !next.entries.some((e) => e.id === back)) void focusRef.current(back);
+				opening.current = { file, leaf, at: null, resume: null };
 			})
 			.catch((e) => {
 				if (remote && e instanceof ApiError && (e.status === 403 || e.status === 404) && e.code !== "unknown_entry")
 					forgetVisits(file);
-				if (syncSignal.aborted || token !== newest.current || mine !== epoch.current) return;
+				if (round.aborted) return;
 				delayed = !(missingOk && e instanceof ApiError && e.status === 404);
 				if (interrupted(e)) {
 					setMisses((n) => n + 1);
@@ -318,6 +355,7 @@ export function useHistory(opts: HistoryOptions): History {
 				} else {
 					setMisses(0);
 					if (remote) {
+						pages.invalidate();
 						lastAnswer.current = null;
 						commit(null);
 					}
@@ -327,6 +365,7 @@ export function useHistory(opts: HistoryOptions): History {
 					case "empty":
 						// A live conversation's file that the session list holds but the server no longer finds (deleted under it):
 						// show the live transcript instead of an error.
+						pages.invalidate();
 						commit(null);
 						setEmpty(true);
 						setError(null);
@@ -336,6 +375,7 @@ export function useHistory(opts: HistoryOptions): History {
 						setGone(false);
 						return;
 					case "drop":
+						pages.invalidate();
 						lastAnswer.current = null;
 						commit(null);
 						break;
@@ -344,11 +384,26 @@ export function useHistory(opts: HistoryOptions): History {
 				setGone(e instanceof ApiError && e.status === 404);
 			})
 			.finally(() => {
-				if (token !== newest.current) return;
-				pending.current = false;
-				if (reporting.current && !syncSignal.aborted) remoteState("history", delayed ? "delayed" : "connected");
+				if (pending.current !== owner) return;
+				pending.current = null;
+				if (reporting.current && !round.aborted) remoteState("history", delayed ? "delayed" : "connected");
 			});
-	}, [file, leaf, refetchKey, unwritten, missingOk, attempt, retry, syncSignal, remote, commit]);
+	}, [
+		file,
+		leaf,
+		opts.at,
+		opts.resume,
+		refetchKey,
+		unwritten,
+		missingOk,
+		attempt,
+		retry,
+		syncSignal,
+		remote,
+		commit,
+		pages,
+		cancelTail,
+	]);
 
 	// The entries the figures of the file are added to: a process's when the page has any (it holds what the file has beyond
 	// the stretch), else the stretch's. The header's chip adds them up the same way (`figuresOf`), and uses what is here.
@@ -403,133 +458,7 @@ export function useHistory(opts: HistoryOptions): History {
 		if (held && !held.later && held.head !== null && held.leaf === held.head) noteSavedEntries(held.file, held.entries);
 	}, [held]);
 
-	/**
-	 * Ask for one page and put it where it belongs; a page that does not join what is held means the file moved: the end is
-	 * asked for again. Resolves with whether the page was added. A page already on its way is the answer to this question
-	 * too: the caller gets that one's. `trim`: let go of what the page makes more than the page keeps (`trimmedLater`).
-	 */
-	const page = useCallback(
-		(which: "earlier" | "later", trim = true): Promise<boolean> => {
-			const running = flight.current[which];
-			if (running) return running;
-			const current = heldRef.current;
-			if (!current) return Promise.resolve(false);
-			const edge = which === "earlier" ? current.entries[0] : current.entries.at(-1);
-			if (!edge || !(which === "earlier" ? current.earlier : current.later)) return Promise.resolve(false);
-			const req: HistoryRequest =
-				which === "earlier" ? { kind: "before", at: edge.id } : { kind: "after", at: edge.id, leaf: current.leaf };
-			const mine = epoch.current;
-			setLoading((s) => ({ ...s, [which]: true }));
-			const ask = async (): Promise<boolean> => {
-				try {
-					const answer = await api.history(current.file, req);
-					const now = heldRef.current;
-					if (mine !== epoch.current || !now) return false;
-					const edgeNow = which === "earlier" ? now.entries[0] : now.entries.at(-1);
-					// What is held changed while the page was on its way (the end the other page let go of was this page's edge,
-					// or the end was asked for again): the page was for a stretch that is not held, and the file did not move.
-					if (edgeNow?.id !== edge.id) return false;
-					const joined = which === "earlier" ? withEarlier(now, answer) : withLater(now, answer);
-					if (joined) {
-						commit(trim && which === "earlier" ? trimmedLater(joined) : joined);
-						// A page that failed before is not the state of the conversation now.
-						setError(null);
-						return true;
-					}
-					const end = await api.history(now.file, { kind: "tail", leaf: now.asked });
-					if (mine === epoch.current) {
-						commit(heldFrom(end, now.asked));
-						setError(null);
-					}
-					return false;
-				} catch (e) {
-					if (!refused(current.file, e) && mine === epoch.current) {
-						if (remote && interrupted(e)) setMisses((n) => n + 1);
-						else setError(messageOf(e));
-						setGone(false);
-					}
-					return false;
-				} finally {
-					flight.current[which] = null;
-					setLoading((s) => ({ ...s, [which]: false }));
-				}
-			};
-			const run = ask();
-			flight.current[which] = run;
-			return run;
-		},
-		[commit, refused, remote],
-	);
-	const loadEarlier = useCallback(() => page("earlier"), [page]);
-	const loadLater = useCallback(() => page("later"), [page]);
-
-	/**
-	 * Every page above the stretch, one after another, and the walk is one: a second question while it goes on is its answer.
-	 * Nothing is let go on the way (the page shows the messages it showed until the walk is over, and then the first ones);
-	 * the end furthest from them is let go when it has reached the start.
-	 */
-	const loadFirst = useCallback((): Promise<boolean> => {
-		const running = flight.current.first;
-		if (running) return running;
-		const mine = epoch.current;
-		setLoading((s) => ({ ...s, first: true }));
-		const walk = async (): Promise<boolean> => {
-			try {
-				// A page that did not come (an error, the file moved) ends the walk.
-				while (mine === epoch.current && heldRef.current?.earlier) if (!(await page("earlier", false))) return false;
-				const now = heldRef.current;
-				if (mine !== epoch.current || now === null) return false;
-				commit(trimmedLater(now));
-				return true;
-			} finally {
-				flight.current.first = null;
-				setLoading((s) => ({ ...s, first: false }));
-			}
-		};
-		const run = walk();
-		flight.current.first = run;
-		return run;
-	}, [page, commit]);
-
-	const replace = useCallback(
-		async (req: HistoryRequest, asked: string | null): Promise<Held | null> => {
-			const current = heldRef.current;
-			if (!current) return null;
-			const mine = ++epoch.current;
-			try {
-				const answer = await api.history(current.file, req);
-				if (mine !== epoch.current) return null;
-				const resolved = answer.view.leaf === answer.view.head ? null : answer.view.leaf;
-				const next = heldFrom(answer, req.kind === "around" ? resolved : asked);
-				askedFor.current = { file: askedFor.current?.file ?? current.file, leaf: next.asked };
-				commit(next);
-				setError(null);
-				return next;
-			} catch (e) {
-				if (refused(current.file, e) || mine !== epoch.current) return null;
-				if (!(e instanceof ApiError && e.code === "unknown_entry")) {
-					if (remote && interrupted(e)) setMisses((n) => n + 1);
-					else setError(messageOf(e));
-					setGone(false);
-				}
-				return null;
-			}
-		},
-		[commit, refused, remote],
-	);
-	const showLatest = useCallback(async (): Promise<void> => {
-		const current = heldRef.current;
-		if (current?.later) await replace({ kind: "tail", leaf: current.asked }, current.asked);
-	}, [replace]);
-	const focus = useCallback(
-		async (id: string) => {
-			const next = await replace({ kind: "around", at: id, leaf: null }, null);
-			return next ? { leaf: next.leaf, head: next.head, holds: next.entries.some((e) => e.id === id) } : null;
-		},
-		[replace],
-	);
-
-	focusRef.current = focus;
+	const { loadEarlier, loadLater, loadFirst, showLatest, focus } = pages;
 
 	const members = useMemo(() => (held ? membersOf(held) : empty ? NO_MEMBERS : null), [held, empty]);
 	const extras = useMemo<Extras>(

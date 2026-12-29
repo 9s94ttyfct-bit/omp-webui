@@ -184,7 +184,8 @@ export class Segmenter {
 	private renamed = new Map<string, string>();
 
 	private rebuild(rows: SessionEntry[], idx: TreeIndex): Segment[] {
-		const before = this.segments[0];
+		const prior = this.segments;
+		const before = prior[0];
 		const firstRow = before ? segmentKey(before) : null;
 		const firstName = this.keys[0];
 		this.segments = shareSegments(this.segments, segmentTranscript(rows.filter(isVisible), idx));
@@ -196,6 +197,12 @@ export class Segmenter {
 		if (firstRow !== null && firstName !== undefined && !present.has(firstRow)) {
 			const joined = this.segments.findIndex((s) => s.kind === "turn" && s.turn.rows.some((r) => r.id === firstRow));
 			if (joined >= 0) renamed.set(own[joined] as string, firstName);
+		}
+		// A downward page can retire the first step of a long turn. The new first step
+		// identifies the same turn even after several windows have passed through it.
+		if (this.segments[0]?.kind === "turn" && !this.positions.has(own[0])) {
+			const shared = prior.findIndex((s) => s.kind === "turn" && s.turn.rows.some((r) => r.id === own[0]));
+			if (shared >= 0) renamed.set(own[0], this.keys[shared]);
 		}
 		this.renamed = renamed;
 		this.keys = own.map((k) => renamed.get(k) ?? k);

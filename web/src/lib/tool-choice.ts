@@ -1,23 +1,26 @@
-/**
- * What the reader chose by hand for a tool card (true: open, false: folded), by tool call id. A card forgets its own
- * state when it is drawn anew, which happens when its message moves from the live stream to the saved transcript and
- * when its row leaves the running turn's window and comes back; the choice must outlive that. Tool call ids are unique
- * (omp's own), so one map serves every conversation. Only the latest `MAX_CHOICES` are kept.
- */
+/** Only explicit choices survive recycling, never the automatic state of a running tool or thinking block. */
 export const MAX_CHOICES = 200;
 
-const choices = new Map<string, boolean>();
+// Entry ids can contain separators, including the ones in a nested control's name.
+const keyOf = (row: string, control: string) => `${row.length}:${row}${control}`;
 
-export function toolChoice(id: string): boolean | null {
-	return choices.get(id) ?? null;
-}
+/** A bounded memory of the controls a reader touched, owned by one transcript. */
+export class RowChoices {
+	private readonly choices = new Map<string, boolean>();
 
-export function rememberToolChoice(id: string, open: boolean): void {
-	// Re-inserted, so a card chosen again counts as the newest.
-	choices.delete(id);
-	choices.set(id, open);
-	if (choices.size > MAX_CHOICES) {
-		const oldest = choices.keys().next();
-		if (!oldest.done) choices.delete(oldest.value);
+	get(row: string, control: string): boolean | null {
+		if (!this.choices.size) return null;
+		return this.choices.get(keyOf(row, control)) ?? null;
+	}
+
+	remember(row: string, control: string, open: boolean): void {
+		const key = keyOf(row, control);
+		// Re-inserted, so a card chosen again counts as the newest.
+		this.choices.delete(key);
+		this.choices.set(key, open);
+		if (this.choices.size > MAX_CHOICES) {
+			const oldest = this.choices.keys().next();
+			if (!oldest.done) this.choices.delete(oldest.value);
+		}
 	}
 }

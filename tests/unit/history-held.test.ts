@@ -23,6 +23,7 @@ import {
 	STATS_MISSES_MAX,
 	STATS_RETRY_CAP_MS,
 	statsDelay,
+	trimmedEarlier,
 	trimmedLater,
 	versionEntries,
 	wantsStats,
@@ -134,6 +135,19 @@ describe("the stretch grows at its ends", () => {
 		expect([next?.later, next?.earlier]).toEqual([false, true]);
 	});
 
+	test("a page of a fixed leaf can still join without rolling back the file or the other branches", () => {
+		const around = heldFrom(answer(chain(90, 95), { kind: "around", later: true, leaf: "e100", head: "y" }), "e100");
+		const tail = answer(chain(97, 100), { leaf: "e100", head: "z" }, [member("/fork", [], { head: "f" })]);
+		tail.members[0] = { ...(tail.members[0] as SessionFileData), total: 103 };
+		const now = refreshed(around, tail);
+		const old = answer(chain(96, 100), { kind: "after", leaf: "e100", head: "y" });
+		old.members[0] = { ...(old.members[0] as SessionFileData), total: 102 };
+		const end = withLater(now, old);
+		expect([end?.asked, end?.leaf, end?.head, end?.total, end?.later]).toEqual(["e100", "e100", "z", 103, false]);
+		expect(membersOf(end as Held)[1]?.head).toBe("f");
+		expect(withLater(now, { ...old, file: "/fork", members: [member("/fork", chain(96, 100))] })).toBeNull();
+	});
+
 	test("the other versions of the entries are merged by the parent they share", () => {
 		const group = (parent: string | null, entries: SessionEntry[], leads: VersionGroup["leads"]): VersionGroup => ({
 			parent,
@@ -209,6 +223,21 @@ describe("the end asked for again", () => {
 		const next = refreshed(held(), fresh);
 		expect(ids(next.entries)).toEqual(["e40", "e41", "e42", "e43", "e44", "e45"]);
 		expect(next.earlier).toBe(true);
+	});
+
+	test("a reader stays on their page when a whole window has passed, but an ordinary append still joins", () => {
+		const reading = held();
+		const newer = refreshed(reading, answer(chain(10, 11), { leaf: "e11", head: "e11", earlier: true }), true);
+		expect(ids(newer.entries)).toEqual(ids(chain(2, 11)));
+		expect(newer.later).toBe(false);
+		const fresh = answer(chain(40, 45), { leaf: "e45", head: "e45", earlier: true });
+		const detached = refreshed(newer, fresh, true);
+		expect(detached.entries).toBe(newer.entries);
+		expect([detached.later, detached.head, detached.leaf]).toEqual([true, "e45", "e45"]);
+		expect(ids(detached.latest?.entries ?? [])).toEqual(ids(chain(40, 45)));
+		const next = refreshed(detached, answer(chain(50, 55), { leaf: "e55", head: "e55" }), true);
+		expect(next.entries).toBe(newer.entries);
+		expect(next.latest?.entries.at(-1)?.id).toBe("e55");
 	});
 
 	test("replaces an entry that was rewritten in place, as the new object", () => {
@@ -364,6 +393,58 @@ describe("the end furthest from the reader", () => {
 		// Where no turn begins after the cap, nothing is let go.
 		const open = heldFrom(answer(linked([...turns(4), ...long]), { earlier: true }), null);
 		expect(trimmedLater(open, 12)).toBe(open);
+	});
+
+	test("paging towards the end trims whole turns and carries their settings, prompts and boundary versions", () => {
+		const entries = turns(6);
+		entries[0] = entry("p0", null, 0, { message: { role: "user", content: "remember me" } });
+		entries[1] = entry("r0", "p0", 1, { type: "mode_change", mode: "plan" });
+		entries[3] = entry("r1", "p1", 3, { message: { role: "assistant", provider: "p", model: "m", content: "large" } });
+		const held = heldFrom(
+			answer(entries, {
+				above: { carry: [entry("old", null, 0, { type: "mode_change" })], prompts: ["earlier"] },
+				versions: [
+					{ parent: "r0", entries: [entry("alt1", "r0", 50)], leads: {} },
+					{ parent: "r1", entries: [entry("alt2", "r1", 51)], leads: {} },
+				],
+			}),
+			null,
+		);
+		const next = trimmedEarlier(held, 7);
+		expect(ids(next.entries)).toEqual(["p2", "r2", "p3", "r3", "p4", "r4", "p5", "r5"]);
+		expect(next.earlier).toBe(true);
+		expect(next.later).toBe(false);
+		expect(next.above.prompts).toEqual(["earlier", "remember me"]);
+		expect(ids(next.above.carry)).toEqual(["r0", "r1"]);
+		expect(next.above.carry[1]?.message).toEqual({ role: "assistant", provider: "p", model: "m" });
+		expect(next.versions.map((g) => g.parent)).toEqual(["r1"]);
+		expect(ids(withEarlier(next, answer(entries.slice(0, 4), { kind: "before" }))?.entries ?? [])).toEqual(
+			ids(entries),
+		);
+	});
+
+	test("trimming at a prompt keeps its version siblings across hidden reminders", () => {
+		const rows = turns(6);
+		rows.splice(4, 0, entry("reminder", "r1", 4, { type: "custom" }));
+		rows[5].parentId = "reminder";
+		const versions = [{ parent: "r1", entries: [entry("other", "r1", 50)], leads: {} }];
+		const next = trimmedEarlier(heldFrom(answer(rows, { versions }), null), 7);
+		expect(next.entries[0].id).toBe("reminder");
+		expect(next.versions).toEqual(versions);
+	});
+
+	test("even a single huge turn remains pageable in both directions, with tools kept beside their calls", () => {
+		const entries = chain(0, 20);
+		for (const [i, e] of entries.entries()) if (i > 0) e.message = { role: i % 2 ? "assistant" : "toolResult" };
+		const held = heldFrom(answer(entries, { leaf: "e20", head: "e20" }), null);
+		const start = trimmedLater(held, 6);
+		const end = trimmedEarlier(held, 6);
+		expect(start.later).toBe(true);
+		expect(start.entries.at(-1)?.message).toEqual({ role: "toolResult" });
+		expect(end.earlier).toBe(true);
+		expect(end.entries[0]?.message).toEqual({ role: "assistant" });
+		expect(start.latest?.entries.at(-1)?.id).toBe("e20");
+		expect(start.latest?.entries.length).toBeLessThan(entries.length);
 	});
 
 	test("lets go of the versions of what was let go, and the page below joins it again as a later page", () => {

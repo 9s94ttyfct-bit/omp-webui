@@ -6,7 +6,7 @@ import { chain, eager, ROOT, WEB } from "../support/entry-graph.ts";
 /**
  * The modules the first page load fetches are the ones `web/src/main.tsx` imports statically, and so on down (see
  * `tests/support/entry-graph.ts`). The history of a conversation (`lib/history.ts`, its store, the hand-scroll and
- * entry-anchor helpers) is what the conversation view uses, which is lazy; one eager module that imports a function of
+ * virtual range helpers) is what the conversation view uses, which is lazy; one eager module that imports a function of
  * it pulls all of it into the first load (and the first load has a budget, `scripts/check-entry-size.ts`).
  */
 
@@ -15,7 +15,13 @@ test("the history of a conversation is not part of the first page load", () => {
 	// Sanity: the walk reaches the app, and does not follow what is loaded later.
 	expect(reached.has(join(WEB, "App.tsx"))).toBe(true);
 	expect(reached.has(join(WEB, "components", "ChatView.tsx"))).toBe(false);
-	for (const lazy of ["lib/history.ts", "store/history.ts", "lib/hand-scroll.ts", "lib/entry-anchor.ts"]) {
+	for (const lazy of [
+		"lib/history.ts",
+		"store/history.ts",
+		"lib/hand-scroll.ts",
+		"lib/virtual-range.ts",
+		"components/VirtualMessages.tsx",
+	]) {
 		const file = join(WEB, ...lazy.split("/"));
 		expect(existsSync(file)).toBe(true);
 		expect(reached.has(file) ? chain(reached, file) : null).toBeNull();

@@ -1,9 +1,9 @@
 import { ChevronDown, CircleAlert, CircleDashed, Play, RotateCw } from "lucide-react";
-import { useState } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import type { AgentMessage, RetryRecovery } from "../lib/messages.ts";
 import { unresolvedStop } from "../lib/retry.ts";
+import { useRowToggle } from "./RowState.tsx";
 import { Button, cx } from "./ui.tsx";
 
 /**
@@ -12,7 +12,7 @@ import { Button, cx } from "./ui.tsx";
  */
 function RecoveredNote({ message, recovery }: { message: AgentMessage; recovery: RetryRecovery }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("recovery");
 	const attempts = recovery.attempt ?? 1;
 	const details = [message.errorMessage?.trim(), recovery.note?.trim()].filter(
 		(line, i, all): line is string => Boolean(line) && all.indexOf(line) === i,
@@ -23,7 +23,7 @@ function RecoveredNote({ message, recovery }: { message: AgentMessage; recovery:
 				type="button"
 				aria-expanded={open}
 				className="inline-flex items-center gap-1.5 rounded-md hover:text-muted"
-				onClick={() => setOpen((o) => !o)}
+				onClick={toggle}
 			>
 				<RotateCw size={12} aria-hidden />
 				{t(attempts === 1 ? "chat.retryRecoveredOne" : "chat.retryRecovered", { n: attempts })}

@@ -10,9 +10,7 @@ import { expect, test } from "./fixtures.ts";
 
 const ANSWER = "The answer is forty-two, as the handoff probe shows.";
 
-test("the row that streamed is the row that is saved: same element, never faded, thinking still open", async ({
-	page,
-}) => {
+test("a delayed save keeps the streamed row visible, never faded, thinking still open", async ({ page }) => {
 	const title = "Stream handoff probe";
 	ownSession(0x91, title);
 	await page.addInitScript(() => localStorage.setItem("ompw.autoTitle", "off"));
@@ -42,6 +40,8 @@ test("the row that streamed is the row that is saved: same element, never faded,
 		},
 	);
 	let released = 0;
+	let readsAfterEnd = 0;
+	const { promise: saving, resolve: save } = Promise.withResolvers<void>();
 	let base: string | null = null;
 	const entry = (id: string, parentId: string | null, m: Record<string, unknown>) => ({
 		type: "message",
@@ -57,12 +57,16 @@ test("the row that streamed is the row that is saved: same element, never faded,
 			role: "user",
 			content: [{ type: "text", text: "What is the answer?" }],
 			attribution: "user",
-			timestamp: stamp - 1,
+			// A prompt can share the millisecond the assistant message started.
+			timestamp: stamp,
 		});
 		base ??= since;
-		const saved = [user, ...(released > 1 ? [entry("handoff-asst", "handoff-user", answer)] : [])];
+		// The first read after message_end still ends at the prompt. Hold the next one so the test sees the gap.
+		const ready = released > 1 && ++readsAfterEnd > 1;
+		const saved = ready ? [user, entry("handoff-asst", "handoff-user", answer)] : [user];
 		const from = saved.findIndex((e) => e.id === since) + 1;
-		return { ok: true, data: { entries: saved.slice(from), leafId: saved.at(-1)?.id } };
+		const reply = { ok: true as const, data: { entries: saved.slice(from), leafId: saved.at(-1)?.id } };
+		return ready ? saving.then(() => reply) : reply;
 	});
 
 	// The prompt is saved, then the answer starts to stream.
@@ -73,10 +77,13 @@ test("the row that streamed is the row that is saved: same element, never faded,
 		messageId: "m-user",
 		message: message("user", [{ type: "text", text: "What is the answer?" }]),
 	});
-	await expect(page.getByText("What is the answer?")).toBeVisible();
+	await expect(
+		page.locator('[data-entry-id="handoff-user"]', { hasText: "What is the answer?" }).first(),
+	).toBeInViewport();
 	frame({ type: "message_start", messageId: "m-handoff", message: { ...answer, stopReason: undefined } });
 	const row = page.locator('[data-testid="msg-assistant"]', { hasText: ANSWER });
 	await expect(row).toHaveCount(1);
+	await expect(row).toBeInViewport();
 	await expect(row).not.toHaveAttribute("data-entry-id", /./);
 	// Past its fade-in, the reader opens the thinking block by hand and the row is marked.
 	await expect.poll(() => row.evaluate((el) => getComputedStyle(el).opacity)).toBe("1");
@@ -86,29 +93,38 @@ test("the row that streamed is the row that is saved: same element, never faded,
 	await row.evaluate((el) => {
 		Reflect.set(el, "__streamed", true);
 		// What every frame shows of the message: how faint it gets, and the frames it is not on the page at all.
-		const seen = { lowest: 1, gone: 0 };
+		const seen = { lowest: 1, gone: 0, duplicated: 0 };
 		Reflect.set(window, "__handoff", seen);
 		const sample = () => {
-			const shown = [...document.querySelectorAll('[data-testid="msg-assistant"]')].find((n) =>
+			const shown = [...document.querySelectorAll('[data-testid="msg-assistant"]')].filter((n) =>
 				n.textContent?.includes("as the handoff probe shows"),
 			);
-			if (!shown) seen.gone++;
-			else seen.lowest = Math.min(seen.lowest, Number(getComputedStyle(shown).opacity));
-			requestAnimationFrame(sample);
+			if (!shown.length) seen.gone++;
+			else {
+				if (shown.length > 1) seen.duplicated++;
+				seen.lowest = Math.min(seen.lowest, Number(getComputedStyle(shown[0]).opacity));
+			}
+			if (!el.hasAttribute("data-entry-id")) requestAnimationFrame(sample);
 		};
 		requestAnimationFrame(sample);
 	});
 
-	// omp saves the message and the stream ends.
+	// No further frame or prompt: after the unchanged read, the page itself must ask again.
 	released = 2;
 	frame({ type: "message_end", messageId: "m-handoff", message: answer });
+	await expect.poll(() => readsAfterEnd).toBeGreaterThan(1);
+	await expect(row).toBeInViewport();
+	await expect(row).not.toHaveAttribute("data-entry-id", /./);
+	expect(await row.evaluate((el) => Reflect.get(el, "__streamed"))).toBe(true);
+	save();
 	const saved = page.locator('[data-testid="msg-assistant"][data-entry-id="handoff-asst"]');
-	await expect(saved).toHaveCount(1);
-	await page.waitForTimeout(500);
+	await expect(saved).toBeInViewport();
 
 	// The same element now shows the saved entry: it never left the page, never faded, and what the reader opened is open.
 	expect(await saved.evaluate((el) => Reflect.get(el, "__streamed"))).toBe(true);
-	expect(await page.evaluate(() => Reflect.get(window, "__handoff"))).toEqual({ lowest: 1, gone: 0 });
+	expect(await page.evaluate(() => Reflect.get(window, "__handoff"))).toEqual({ lowest: 1, gone: 0, duplicated: 0 });
+	await expect(saved).toHaveCSS("opacity", "1");
+	await expect(saved.getByText(ANSWER)).toBeInViewport();
 	await expect(saved.getByTestId("thinking").getByRole("button")).toHaveAttribute("aria-expanded", "true");
 	await expect(saved.getByText("Weighing the question.")).toBeVisible();
 	await expect(page.locator('[data-testid="msg-assistant"]', { hasText: ANSWER })).toHaveCount(1);

@@ -1,6 +1,12 @@
 import { realpathSync, rmSync } from "node:fs";
 import { appReady } from "../support/live.ts";
-import { type LongConversation, promptText, writeLongConversation, writeLongTurns } from "../support/long-history.ts";
+import {
+	type LongConversation,
+	promptText,
+	settleTranscript,
+	writeLongConversation,
+	writeLongTurns,
+} from "../support/long-history.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
@@ -54,18 +60,9 @@ function watchFamily(page: Page) {
 	return { views, count: (view: string) => views.filter((v) => v === view).length };
 }
 
-/** The names of the segments that are drawn, top to bottom. */
-const drawn = (page: Page) =>
-	page
-		.getByTestId("transcript")
-		.locator("[data-segment], [data-entry-id]")
-		.evaluateAll((els) =>
-			els.map((el) => (el as HTMLElement).dataset.segment ?? (el as HTMLElement).dataset.entryId ?? ""),
-		);
-
-/** A tall view with the window around a hit in it: everything that is drawn is near the view, both ends. */
+/** Both ends are near at once, so only the reader's direction can decide which to reveal. */
 async function openMiddle(page: Page) {
-	await page.setViewportSize({ width: 1400, height: 6000 });
+	await page.setViewportSize({ width: 1400, height: 7600 });
 	await page.goto("/");
 	await appReady(page);
 	await page.keyboard.press("ControlOrMeta+k");
@@ -75,11 +72,10 @@ async function openMiddle(page: Page) {
 	await expect(hit).toContainText("heading-ne");
 	await hit.click();
 	await expect(page.locator(`[data-entry-id="u${NEEDLE_TURN}"]`)).toHaveAttribute("data-focused", "true");
-	await expect(page.getByTestId("show-earlier")).toBeVisible();
-	await expect(page.getByTestId("show-later")).toBeVisible();
-	// Both ends are near the view: nothing is brought in until a hand scrolls.
-	await page.waitForTimeout(800);
-	expect(await drawn(page)).not.toHaveLength(0);
+	await settleTranscript(page.getByTestId("transcript"));
+	await expect(page.locator(`[data-entry-id="u${NEEDLE_TURN}"]`)).toBeInViewport();
+	await expect(page.getByTestId("show-earlier")).toBeInViewport();
+	await expect(page.getByTestId("show-later")).toBeInViewport();
 }
 
 /** A key with the focus on the page, as after a search: not a pointer press, which is "the scrollbar" and has no way. */
@@ -133,33 +129,28 @@ const ways: { name: string; up: (page: Page) => Promise<void>; down: (page: Page
 ];
 
 for (const way of ways) {
-	test(`a ${way.name} going up brings in what is above and not what is below`, async ({ page }) => {
-		const family = watchFamily(page);
-		await openMiddle(page);
-		const before = await drawn(page);
-		await way.up(page);
-		await expect
-			.poll(async () => (await drawn(page))[0] !== before[0] || family.count("before") > 0, { timeout: 10_000 })
-			.toBe(true);
-		await page.waitForTimeout(1500);
-		const after = await drawn(page);
-		expect(after.at(-1), `${way.name}: what is below was brought in by a hand that goes up`).toBe(before.at(-1));
-		expect(family.count("after")).toBe(0);
-	});
-
-	test(`a ${way.name} going down brings in what is below and not what is above`, async ({ page }) => {
-		const family = watchFamily(page);
-		await openMiddle(page);
-		const before = await drawn(page);
-		await way.down(page);
-		await expect
-			.poll(async () => (await drawn(page)).at(-1) !== before.at(-1) || family.count("after") > 0, { timeout: 10_000 })
-			.toBe(true);
-		await page.waitForTimeout(1500);
-		const after = await drawn(page);
-		expect(after[0], `${way.name}: what is above was brought in by a hand that goes down`).toBe(before[0]);
-		expect(family.count("before")).toBe(0);
-	});
+	for (const direction of ["up", "down"] as const) {
+		const up = direction === "up";
+		const side = up ? "earlier" : "later";
+		const other = up ? "later" : "earlier";
+		test(`a ${way.name} going ${direction} brings in only ${side} messages`, async ({ page }) => {
+			const family = watchFamily(page);
+			await openMiddle(page);
+			const edge = page.getByTestId(`show-${side}`);
+			const opposite = page.getByTestId(`show-${other}`);
+			const start = await edge.textContent();
+			const untouched = await opposite.textContent();
+			expect(family.count("before") + family.count("after")).toBe(0);
+			await way[direction](page);
+			// Mounted first/last rows can change just from scrolling: compare unrevealed history instead.
+			await expect
+				.poll(async () => (await edge.textContent()) !== start || family.count(up ? "before" : "after") > 0)
+				.toBe(true);
+			await settleTranscript(page.getByTestId("transcript"));
+			expect(await opposite.textContent()).toBe(untouched);
+			expect(family.count(up ? "after" : "before")).toBe(0);
+		});
+	}
 }
 
 test("control: a wheel going up on the short page asks for the page above", async ({ page }) => {
@@ -182,7 +173,8 @@ test("a reader who flicks down on a short page and then goes up still gets what 
 	await transcript.hover();
 	// Down first (nothing to scroll to: the end is shown), then up, within the time a hand is taken to be on the scroll.
 	await page.mouse.wheel(0, 120);
-	await page.waitForTimeout(300);
+	await settleTranscript(transcript);
+	expect(family.count("before")).toBe(0);
 	await page.mouse.wheel(0, -120);
 	await expect
 		.poll(() => family.count("before"), {

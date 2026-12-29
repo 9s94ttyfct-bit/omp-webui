@@ -8,8 +8,10 @@ export const zh: Record<keyof typeof en | keyof typeof later, string> = {
 	turnFailed: "{n} 次失败",
 	turnEndedError: "以错误结束",
 	turnEndedAborted: "已中断",
-	turnShowEarlier: "显示更早的步骤（{n}）",
-	turnShowLater: "显示更晚的步骤（{n}）",
+	latestLoading: "正在加载最新消息…",
+	latestRetry: "重试加载最新消息",
+	latestNew: "有新消息",
+	latestStreaming: "正在生成回复",
 
 	toolTask: "{n} 个任务",
 	toolTasks: "{n} 个任务",

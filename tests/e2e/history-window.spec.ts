@@ -2,8 +2,14 @@ import { realpathSync, rmSync } from "node:fs";
 import { appReady } from "../support/live.ts";
 import {
 	answerText,
+	delayPrepends,
+	expectSamePlace,
 	type LongConversation,
 	promptText,
+	readingPlace,
+	readThrough,
+	scrollToEntry,
+	showMore,
 	writeFork,
 	writeLongConversation,
 } from "../support/long-history.ts";
@@ -86,7 +92,7 @@ test("a long conversation opens on its latest part, from a window of its history
 	});
 	await page.goto(urlOf(source));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
 	// The end is there; the start and the way to it are not asked for until the reader goes there.
 	await expect(transcript.getByText(promptText(0), { exact: false })).toHaveCount(0);
 	await expect(page.getByTestId("show-earlier")).toBeVisible();
@@ -101,54 +107,24 @@ test("a long conversation opens on its latest part, from a window of its history
 	expect(elements).toBeLessThan(2500);
 });
 
-test("scrolling up reveals what is held and then asks for the page above, without moving what is being read", async ({
-	page,
-}) => {
+test("scrolling up through local and delayed pages keeps the message in place and leaves no gaps", async ({ page }) => {
 	const family = watchFamily(page);
+	const nextPage = await delayPrepends(page);
 	await page.goto(urlOf(source));
-	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
-	// The page only brings more in for a reader who scrolls by hand: one nudge says so.
-	await transcript.hover();
-	await page.mouse.wheel(0, -40);
-	// Each round the reader is put at the top of what is drawn; the first message in view is where it was once the ones above it are.
-	let pages = 0;
-	let moves: { round: number; held: number; moved: number }[] = [];
-	for (let round = 0; round < 40 && pages < 2; round++) {
-		const result = await transcript.evaluate(async (el) => {
-			const offset = (segment: Element) =>
-				Math.round(segment.getBoundingClientRect().top - el.getBoundingClientRect().top);
-			const count = () => el.querySelectorAll("[data-segment]").length;
-			el.scrollTop = 0;
-			// The reader's hand is on the scroll (the page holds that for a couple of seconds after the last wheel).
-			el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true }));
-			const first = el.querySelector("[data-segment]");
-			if (!first) return null;
-			const held = count();
-			const before = offset(first);
-			const started = performance.now();
-			while (count() === held && performance.now() - started < 20_000)
-				await new Promise((r) => requestAnimationFrame(r));
-			// Let the layout settle: the scroll that keeps the reader in place is made with the new messages.
-			await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-			return { held, grew: count() - held, moved: Math.abs(offset(first) - before) };
-		});
-		expect(result, `round ${round}`).not.toBeNull();
-		expect(result?.grew, `round ${round} brought nothing in`).toBeGreaterThan(0);
-		moves = [...moves, { round, held: result?.held ?? 0, moved: result?.moved ?? 0 }];
-		// The message the reader was on is where it was (a few pixels for the scrollbar's rounding), through reveals and pages alike.
-		expect(result?.moved, `round ${round}`).toBeLessThanOrEqual(4);
-		pages = family.count("before");
+	const view = page.getByTestId("transcript");
+	await expect(view.getByText(answerText(TURNS - 1))).toBeInViewport();
+	await view.hover();
+	let first = TURNS;
+	for (let n = 0; n < 3; n++) {
+		const pending = await nextPage(() => page.mouse.wheel(0, -100_000));
+		const place = await readingPlace(view, '[data-entry-id^="u"]');
+		first = Number(place.id.slice(1));
+		await pending.release();
+		await expectSamePlace(view, place);
 	}
-	expect(pages, JSON.stringify(moves)).toBeGreaterThanOrEqual(2);
-	// What came is the conversation just above, in order: no turn is missing between the pages.
-	// (textContent: the browser leaves the pages that are off screen unpainted, and innerText with them.)
-	const prompts = await transcript
-		.locator('[data-testid="msg-user"]')
-		.evaluateAll((els) => els.map((e) => e.textContent ?? ""));
-	const turns = prompts.map((p) => Number(/turn (\d+)/.exec(p)?.[1])).filter((n) => Number.isFinite(n));
-	expect(turns.length).toBeGreaterThan(60);
-	for (let i = 1; i < turns.length; i++) expect(turns[i]).toBe((turns[i - 1] as number) + 1);
+	expect(family.count("before")).toBeGreaterThanOrEqual(3);
+	expect(first).toBeLessThan(TURNS - 60);
+	await readThrough(page, first, TURNS - 1);
 });
 
 test("Go to the first message brings the whole way in, and the first message is the conversation's first", async ({
@@ -157,9 +133,9 @@ test("Go to the first message brings the whole way in, and the first message is 
 	const family = watchFamily(page);
 	await page.goto(urlOf(source));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
 	await page.getByTestId("show-first").click();
-	await expect(transcript.getByText(promptText(0))).toBeVisible();
+	await expect(transcript.getByText(promptText(0))).toBeInViewport();
 	await expect(page.getByTestId("show-earlier")).toHaveCount(0);
 	// 1,200 entries in pages of a window each: more than one page was asked for, none of them the whole.
 	expect(family.count("before")).toBeGreaterThan(2);
@@ -190,12 +166,13 @@ test("a search hit far back opens the window around it, Show later messages goes
 	await expect(transcript.getByText(answerText(TURNS - 1))).toHaveCount(0);
 	// The messages between are not mounted at once: more come as the reader asks, and the page below is brought in when held ones run out.
 	await expect(transcript.getByText(answerText(NEEDLE_TURN + 20))).toHaveCount(0);
-	await page.getByTestId("show-later").click();
-	await expect(transcript.getByText(answerText(NEEDLE_TURN + 20))).toHaveCount(1);
+	await showMore(page, "later");
+	await scrollToEntry(transcript, `a${NEEDLE_TURN + 20}y`, "later");
+	await expect(transcript.getByText(answerText(NEEDLE_TURN + 20))).toBeInViewport();
 	// The latest is one click away: the end of the conversation takes the place of the window.
 	await page.getByRole("button", { name: "Scroll to bottom" }).click();
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
-	await expect(transcript.getByText(promptText(NEEDLE_TURN))).toHaveCount(0);
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
+	await expect(target).not.toBeInViewport();
 	await expect(page.getByTestId("show-later")).toHaveCount(0);
 });
 
@@ -204,15 +181,15 @@ test("a fork whose fork point is in the window shows its versions at once, and s
 }) => {
 	await page.goto(urlOf(source));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
 	const prompt = transcript.locator(`[data-entry-id="u${TURNS - 5}"]`);
-	await prompt.scrollIntoViewIfNeeded();
+	await scrollToEntry(transcript, `u${TURNS - 5}`, "earlier");
 	await prompt.hover();
 	const nav = prompt.getByTestId("sibling-nav");
 	await expect(nav).toContainText("1 / 2");
 	await nav.getByRole("button", { name: /next/i }).click();
 	// The fork is another file: its end (the fork's own prompt and reply) is on screen.
-	await expect(transcript.getByText("Near fork reply.")).toBeVisible();
+	await expect(transcript.getByText("Near fork reply.")).toBeInViewport();
 	await expect(transcript.getByText(answerText(TURNS - 1))).toHaveCount(0);
 	await expect.poll(() => decodeURIComponent(page.url())).toContain(`${NEAR_FORK}`);
 	// Back to the other version.
@@ -222,23 +199,24 @@ test("a fork whose fork point is in the window shows its versions at once, and s
 		.getByTestId("sibling-nav")
 		.getByRole("button", { name: /previous/i })
 		.click();
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
 });
 
 test("a fork point far back shows its versions when the page that holds it is loaded", async ({ page }) => {
 	await page.goto(urlOf(source));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
 	// The fork point (turn 10) is not in what is held: no versions of it yet.
 	await expect(transcript.locator('[data-entry-id="u10"]')).toHaveCount(0);
 	await page.getByTestId("show-first").click();
+	await expect(transcript.getByText(promptText(0))).toBeInViewport();
 	const prompt = transcript.locator('[data-entry-id="u10"]');
-	await prompt.scrollIntoViewIfNeeded();
+	await scrollToEntry(transcript, "u10", "later");
 	await prompt.hover();
 	await expect(prompt.getByTestId("sibling-nav")).toContainText("1 / 2");
 	// The fork's own file, opened on its own: its end, with the path above it.
 	await page.goto(urlOf(farFork));
-	await expect(page.getByTestId("transcript").getByText("Far fork reply.")).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText("Far fork reply.")).toBeInViewport();
 	await expect(page.getByTestId("transcript").getByText(answerText(TURNS - 1))).toHaveCount(0);
 });
 
@@ -246,7 +224,7 @@ test("a fork of a long conversation lists its family in the side panel, each wit
 	page,
 }) => {
 	await page.goto(urlOf(nearFork));
-	await expect(page.getByTestId("transcript").getByText("Near fork reply.")).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText("Near fork reply.")).toBeInViewport();
 	await page.getByTestId("toggle-panel").click();
 	await page.getByTestId("right-panel-tabs").getByTestId("pane-tab-tree").click();
 	const list = page.getByTestId("branch-list");
@@ -265,11 +243,11 @@ test("a process started on a conversation of which the page holds the end contin
 	const family = watchFamily(page);
 	await page.goto(urlOf(source));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answerText(TURNS - 1))).toBeInViewport();
 	// A `!command` starts the conversation's omp without calling a model.
 	await page.getByTestId("composer").fill("!echo live-after-tail-$((6*7))");
 	await page.getByTestId("composer").press("Enter");
-	await expect(transcript.getByText("live-after-tail-42")).toBeVisible({ timeout: 30_000 });
+	await expect(transcript.getByText("live-after-tail-42")).toBeInViewport({ timeout: 30_000 });
 	// omp was asked for what came after the last entry the page held, not for everything it has.
 	const asks = tap.commands("get_entries");
 	expect(asks.length).toBeGreaterThan(0);
@@ -278,9 +256,13 @@ test("a process started on a conversation of which the page holds the end contin
 	await expect(transcript.getByText(answerText(TURNS - 1))).toHaveCount(1);
 	// And the history above is still there to bring in.
 	await transcript.hover();
-	await transcript.evaluate((el) => {
-		el.scrollTop = 0;
-	});
-	await page.mouse.wheel(0, -40);
-	await expect.poll(() => family.count("before"), { timeout: 30_000 }).toBeGreaterThan(0);
+	await expect
+		.poll(
+			async () => {
+				if (!family.count("before")) await page.mouse.wheel(0, -100_000);
+				return family.count("before");
+			},
+			{ timeout: 30_000 },
+		)
+		.toBeGreaterThan(0);
 });

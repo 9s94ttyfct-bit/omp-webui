@@ -43,11 +43,13 @@ import { onGuardMessage } from "./guard.ts";
 import {
 	applyAttached,
 	applyFrame,
+	awaitsEntry,
 	denial,
 	initialLive,
 	isApproval,
 	type LiveState,
 	leaveSession,
+	type OverlayMessage,
 	type RpcState,
 	reconcileRetry,
 	type SlashCommand,
@@ -528,6 +530,7 @@ const UNKNOWN_EXIT: ExitInfo = { code: null, stderr: "", by: "unknown" };
  * remember how it ended, or has not said yet) and later what ended it, and the later word is the true one (#515).
  */
 function markExited(liveId: string, exited: ExitReport | null): void {
+	forgetEntryReads(liveId);
 	clearTurnClock(liveId);
 	setBash(liveId, () => []);
 	// A conversation shown by its file (opened from the list) shows the process that runs it. When that one ends, the view is
@@ -603,10 +606,56 @@ function releaseExited(): void {
 	if (kept !== lives) useApp.setState({ lives: kept });
 }
 
-/** The refresh of a conversation's entries that is under way. */
-const refreshing = new Map<string, Promise<void>>();
-/** The refresh that follows it, for everyone who asked while it ran; `full` if any of them needed the whole conversation. */
-const refreshNext = new Map<string, { full: boolean; done: Promise<void> }>();
+/** One queue per attached conversation. A late answer from a previous attachment must not empty a new queue. */
+interface EntryReads {
+	signal: AbortSignal;
+	running?: Promise<void>;
+	next?: { full: boolean; done: Promise<void> };
+	waiting?: OverlayMessage;
+	attempt: number;
+	timer?: ReturnType<typeof setTimeout>;
+}
+
+const refreshing = new Map<string, EntryReads>();
+
+function forgetEntryReads(liveId: string): void {
+	clearTimeout(refreshing.get(liveId)?.timer);
+	refreshing.delete(liveId);
+}
+
+/** A message_end can arrive ahead of the write. Give it a few more reads, never another prompt. */
+const SAVE_DELAYS = [150, 500, 1500];
+
+function waitingForSave(liveId: string): OverlayMessage | undefined {
+	const { lives, connected, locked } = useApp.getState();
+	const live = lives[liveId];
+	if (!connected || locked || !live || live.info.exited || live.info.pausedAt || detached.has(liveId)) return;
+	return live.overlay.findLast(awaitsEntry);
+}
+
+function checkSave(liveId: string, reads: EntryReads): void {
+	const waiting = waitingForSave(liveId);
+	if (!waiting || reads.signal.aborted) {
+		forgetEntryReads(liveId);
+		return;
+	}
+	if (waiting !== reads.waiting) {
+		reads.waiting = waiting;
+		reads.attempt = 0;
+	}
+	const delay = SAVE_DELAYS[reads.attempt];
+	// The reply stays visible after the last try. The next ordinary read can still replace it.
+	if (delay === undefined) return;
+	reads.timer = setTimeout(() => {
+		if (refreshing.get(liveId) !== reads) return;
+		if (reads.signal.aborted || waitingForSave(liveId) !== waiting) {
+			forgetEntryReads(liveId);
+			return;
+		}
+		reads.attempt++;
+		void refreshEntries(liveId);
+	}, delay);
+}
 
 /**
  * The entries a page fetched over HTTP for a conversation file (the transcript it shows), newest last. A process that
@@ -652,15 +701,13 @@ async function listHolds(file: string): Promise<boolean> {
  * process then continues from its last entry (`get_entries since`) instead of sending the whole of it over the socket, which
  * for a long conversation is tens of megabytes parsed here. A conversation the server cannot answer for is read whole, as before.
  */
-async function seedSavedEntries(file: string): Promise<void> {
+async function seedSavedEntries(file: string, round: AbortSignal): Promise<SessionEntry[] | undefined> {
 	if (!(await listHolds(file))) return;
 	try {
-		const answer = await syncRead(useApp.getState().syncSignal, (signal) =>
-			api.history(file, { kind: "tail" }, signal),
-		);
+		const answer = await syncRead(round, (signal) => api.history(file, { kind: "tail" }, signal));
 		const own = answer.members.find((m) => m.file === answer.file);
 		const { view } = answer;
-		if (own?.entries.length && !view.later && view.leaf === view.head) noteSavedEntries(file, own.entries);
+		if (own?.entries.length && !view.later && view.leaf === view.head) return own.entries;
 	} catch {
 		// Not known to the server (yet): omp is asked for everything it holds.
 	}
@@ -672,71 +719,108 @@ async function seedSavedEntries(file: string): Promise<void> {
  * the page asks omp once for a burst of them (a step of a turn ends three ways within milliseconds).
  */
 export function refreshEntries(liveId: string, full = false): Promise<void> {
-	const running = refreshing.get(liveId);
-	if (!running) {
-		const p = pullEntries(liveId, full).finally(() => refreshing.delete(liveId));
-		refreshing.set(liveId, p);
-		return p;
+	const { syncSignal, lives, locked } = useApp.getState();
+	if (locked || syncSignal.aborted || !lives[liveId] || lives[liveId].info.exited || detached.has(liveId))
+		return Promise.resolve();
+	const held = refreshing.get(liveId);
+	if (held && held.signal !== syncSignal) forgetEntryReads(liveId);
+	const reads: EntryReads = held?.signal === syncSignal ? held : { signal: syncSignal, attempt: 0 };
+	if (!reads.running) {
+		clearTimeout(reads.timer);
+		refreshing.set(liveId, reads);
+		reads.running = pullEntries(liveId, reads, full).finally(() => {
+			reads.running = undefined;
+			if (!reads.next && refreshing.get(liveId) === reads) checkSave(liveId, reads);
+		});
+		return reads.running;
 	}
-	const queued = refreshNext.get(liveId);
-	if (queued) {
-		queued.full ||= full;
-		return queued.done;
+	if (reads.next) {
+		reads.next.full ||= full;
+		return reads.next.done;
 	}
-	const go = (): Promise<void> => {
-		refreshNext.delete(liveId);
-		return refreshEntries(liveId, next.full);
+	const go = () => {
+		reads.next = undefined;
+		if (refreshing.get(liveId) === reads && !reads.signal.aborted) return refreshEntries(liveId, next.full);
 	};
-	const next: { full: boolean; done: Promise<void> } = { full, done: running.then(go, go) };
-	refreshNext.set(liveId, next);
+	const next: { full: boolean; done: Promise<void> } = { full, done: reads.running.then(go, go) };
+	reads.next = next;
 	return next.done;
 }
 
-async function pullEntries(liveId: string, full: boolean): Promise<void> {
+/** On a lost connection, replay at most one window of already held entries in addition to what was written since. */
+const REPLAY_ENTRIES = 200;
+
+async function pullEntries(
+	liveId: string,
+	reads: EntryReads,
+	full: boolean,
+	reset?: "reseed" | "uncursored",
+): Promise<void> {
 	const live = useApp.getState().lives[liveId];
-	if (!live || live.exited) return;
-	const endedBefore = new Set(live.overlay.filter((o) => o.ended).map((o) => o.messageId));
+	const currentRead = () => refreshing.get(liveId) === reads && !reads.signal.aborted && !useApp.getState().locked;
 	// What omp holds is read from here on: the page is current as of this revision, or of an older one if more happens meanwhile.
 	const revision = live.info.revision ?? null;
-	// Where the page's copy ends: its own entries, or what it fetched of the file when it has none of its own yet.
 	const file = live.info.sessionFile ?? "";
-	if (!full && file && !live.entries.length && !savedEntries.has(file)) {
-		await seedSavedEntries(file);
-		// What came while the end was fetched (a frame's own update) is the page's own entries now.
-		const now = useApp.getState().lives[liveId];
-		if (!now || now.exited) return;
+	// Use an existing cursor immediately, including on reconnect. Ask for a new one only when absent or refused.
+	let held = reset || full ? undefined : savedEntries.get(file);
+	if (!reset && live.entries.length) held = live.entries;
+	if (
+		file &&
+		!held &&
+		(reset ? reset === "reseed" && useApp.getState().sessions.some((s) => s.file === file) : !full)
+	) {
+		held = await seedSavedEntries(file, reads.signal);
+		if (!currentRead()) return;
+		if (held) noteSavedEntries(file, held);
 	}
-	const own = useApp.getState().lives[liveId]?.entries ?? live.entries;
-	const held = own.length ? own : (savedEntries.get(file) ?? []);
-	const last = full ? undefined : held.at(-1)?.id;
+	const from = full && held ? Math.max(0, held.length - REPLAY_ENTRIES) : (held?.length ?? 0);
+	// The first entry of a window may itself be deep in the conversation. Its parent is the cursor just above it.
+	const last = from ? held?.[from - 1].id : held?.[0]?.parentId;
 	let res: { entries: SessionEntry[]; leafId: string | null };
 	try {
 		res = await socket.rpc(liveId, last ? { type: "get_entries", since: last } : { type: "get_entries" });
 	} catch (e) {
-		// omp no longer knows the entry we resume from (the process moved to another file): start over. This
-		// runs inside the refresh `refreshEntries` registered, so it must not go back through that — it would
-		// wait for itself.
-		if (last && e instanceof ReplyError && e.code === "unknown_since") return pullEntries(liveId, true);
+		// Do not go through the queue here: this read would wait for itself.
+		if (currentRead() && last && e instanceof ReplyError && e.code === "unknown_since") {
+			// A replaced file can still have a stale HTTP tail. Try that seed only once,
+			// then use the process's own view without any continuation cursor.
+			if (savedEntries.get(file)?.at(-1)?.id === last) savedEntries.delete(file);
+			return pullEntries(liveId, reads, false, reset ? "uncursored" : "reseed");
+		}
 		return;
 	}
+	if (!currentRead()) return;
 	patchLive(liveId, (s) => {
-		// What came while the reply was on its way (a frame's own update) is kept: only what omp sent is added.
-		const base = last ? (s.entries.length ? s.entries : held) : [];
-		// Made by appending, so what the page derived from `base` goes on from there (see lib/lineage.ts).
-		const entries = !last ? res.entries : appended(base, res.entries);
-		const overlay = settleOverlay(s, endedBefore);
+		// A stale replay must not truncate the tail that was already on screen.
+		const previous = held?.at(-1);
+		if (full && previous && !res.entries.some((e) => e.id === previous.id)) return s;
+		const base = !reset && s.entries.length ? s.entries : held;
+		let entries = res.entries;
+		if (base && !full) entries = appended(base, entries);
+		else if (base && full && (from || s.entries !== live.entries)) {
+			// A recovery frame received while replaying is newer than the read. Keep its in-place changes by id.
+			let changed: Map<string, SessionEntry> | undefined;
+			if (s.entries !== live.entries) {
+				changed = new Map();
+				for (let i = from; i < s.entries.length; i++) {
+					if (s.entries[i] !== live.entries[i]) changed.set(s.entries[i].id, s.entries[i]);
+				}
+			}
+			entries = base.slice(0, from);
+			for (const e of res.entries) entries.push(changed?.get(e.id) ?? e);
+		}
+		const overlay = settleOverlay(s.overlay, live.overlay, entries);
 		// When omp does not report plan mode, its hidden handoff entry ends it. That entry can be in the history the
 		// page already held, not only in what omp just sent. A reported state takes precedence over history.
 		const planMode =
 			s.state?.planModeEnabled ??
 			(s.planMode && !entries.some((e) => e.type === "custom_message" && e.customType === "plan-yolo-handoff"));
-		// A conversation read whole (or never read) is current as of the revision it was read at; one that was read before
-		// goes on from the revision its frames keep.
-		const current = !last || s.revision === null ? revision : s.revision;
+		// A resync is current as of the revision it was read at; an incremental read goes on from the revision its frames keep.
+		const current = full || reset || s.revision === null ? revision : s.revision;
 		if (
 			entries === s.entries &&
 			res.leafId === s.leafId &&
-			overlay.length === s.overlay.length &&
+			overlay === s.overlay &&
 			current === s.revision &&
 			planMode === s.planMode
 		)
@@ -904,19 +988,18 @@ async function hydrate(
 	// Entries the page pulled itself mean it was attached before, and a page that was away missed frames: omp rewrites
 	// entries it already wrote (a failure a retry got past, what a shake shortened), and only a frame told a connected
 	// page, so `since` the last entry would never show the change. Unless the server's revision is the one the page last
-	// heard (see `LiveInfo.revision`), everything omp holds is read again, which for a long conversation is tens of
-	// megabytes parsed and every entry a new object. A connection that was lost is read again whatever the revision says:
+	// heard (see `LiveInfo.revision`), replay the recent entries too. Reconnect does this whatever the revision says:
 	// the revision moves with the frames the server saw omp send, and a rewrite that came with none, or whose frames the
 	// page lost with the connection, is not in it (#473). A process that starts on a conversation the page only fetched
 	// over HTTP has nothing of its own to go stale: it is continued from that, not fetched whole (see `savedEntries`).
 	const held = useApp.getState().lives[id];
 	const rejoined = (held?.entries.length ?? 0) > 0;
-	const everything = rejoined && (afterLoss || info.revision === undefined || held?.revision !== info.revision);
+	const replay = rejoined && (afterLoss || info.revision === undefined || held?.revision !== info.revision);
 	// What the server says now is the revision the read is made at; frames that arrive while it is read do not say the
 	// page is current: the read does.
 	patchLive(id, (s) => {
 		const known = s.info.revision === info.revision ? s : { ...s, info: { ...s.info, revision: info.revision } };
-		return everything && known.revision !== null ? { ...known, revision: null } : known;
+		return replay && known.revision !== null ? { ...known, revision: null } : known;
 	});
 	// A paused omp is frozen and answers none of the reads below, so what the server last heard of its goal is what the
 	// page shows until it can read it (see `LiveAttached`): with a process attached the page shows its goal, not the transcript's.
@@ -934,7 +1017,7 @@ async function hydrate(
 			planMode: panel.planModeEnabled ?? s.planMode,
 		}));
 	await Promise.all([
-		refreshEntries(id, everything),
+		refreshEntries(id, replay),
 		// A tab (re)attaching mid-stream may have missed agent_start/agent_end: get_state is authoritative here, and also
 		// says that omp is idle (the page never saw its `session_settled`): an active goal then waits for the user. Not when a
 		// frame that starts or ends a turn came while it was read: that frame is newer (#680).
@@ -955,9 +1038,27 @@ async function hydrate(
 	}
 }
 
+/**
+ * A process may have switched files while the page was away. Its first file and a different spelling of the same
+ * session's path are not a switch.
+ */
+function switchedFile(was: LiveInfo, now: LiveInfo): boolean {
+	return (
+		was.sessionFile !== null &&
+		was.sessionFile !== now.sessionFile &&
+		(was.sessionId === null || was.sessionId !== now.sessionId)
+	);
+}
+
 function register(info: LiveInfo): void {
+	const previous = useApp.getState().lives[info.liveId];
+	const moved = previous && switchedFile(previous.info, info);
+	if (moved) forgetEntryReads(info.liveId);
+	const known =
+		previous && previous.info.sessionFile !== info.sessionFile
+			? withInfo(moved ? leaveSession(previous) : previous, info)
+			: previous;
 	useApp.setState((st) => {
-		const known = st.lives[info.liveId];
 		// A process this page has not seen (the page was loaded anew) shows what its conversation's commands printed before.
 		const fresh = (): LiveState => ({ ...initialLive(info), commandOutput: loadCommandNotes(info.sessionFile) });
 		return { lives: { ...st.lives, [info.liveId]: known ? reconcileRetry(known, info) : fresh() } };
@@ -990,8 +1091,10 @@ export async function openLive(target: OpenTarget): Promise<string> {
 
 export async function attachLive(liveId: string, afterLoss = false): Promise<boolean> {
 	detached.delete(liveId);
+	const { syncSignal } = useApp.getState();
 	try {
 		const { goal, subagents, state, ...info } = await socket.request<LiveAttached>({ t: "attach", liveId });
+		if (syncSignal.aborted || detached.has(liveId)) return false;
 		// The process has ended and the server still knows how: the idle reaper closes the processes nobody watches,
 		// so the frame that says so reached no page, and this is where the page learns it (#515).
 		if (info.exit) {
@@ -1006,7 +1109,12 @@ export async function attachLive(liveId: string, afterLoss = false): Promise<boo
 		// The server no longer has the process and does not remember how it ended (it was restarted, or the end has
 		// been forgotten): the conversation is simply not running any more, and the page says so without blaming
 		// the server for it — a process that crashed on its own must not be read as the server's doing (#515).
-		if (String((e as Error)?.message ?? e).includes("Live session not found")) markExited(liveId, UNKNOWN_EXIT);
+		if (
+			!syncSignal.aborted &&
+			!detached.has(liveId) &&
+			String((e as Error)?.message ?? e).includes("Live session not found")
+		)
+			markExited(liveId, UNKNOWN_EXIT);
 		return false;
 	}
 }
@@ -1046,7 +1154,8 @@ export async function showLives(listed?: LiveListing[]): Promise<LiveListing[] |
 		if (info.exited) continue;
 		if (useApp.getState().lives[info.liveId]) {
 			// What a process this page does not listen to did while the page was away is in no frame it heard.
-			if (detached.has(info.liveId)) patchLive(info.liveId, (s) => withWork(withInfo(s, info), info));
+			if (detached.has(info.liveId))
+				patchLive(info.liveId, (s) => withWork(withInfo(switchedFile(s.info, info) ? leaveSession(s) : s, info), info));
 			continue;
 		}
 		if (info.pausedAt === null) {
@@ -1225,7 +1334,7 @@ export function onConnected(listed?: LiveListing[], initial = false): void {
 	remoteState("socket", "connected");
 	useApp.setState({ connected: true, online: true, syncSignal: signal });
 	// A wake probe already returned the list. The same socket can continue from a matching revision;
-	// a replacement socket needs a full read even if the server saw no revision change.
+	// a replacement socket needs to replay recent entries even if the server saw no revision change.
 	const subscribed = resubscribe(!listed);
 	void showLives(listed).then(async (processes) => {
 		// Don't hold up a newly started conversation on a slow read of another conversation's process.
@@ -1343,6 +1452,7 @@ function maybeDetach(liveId: string): void {
 	const live = st.lives[liveId];
 	if (!live || live.info.exited || detached.has(liveId) || liveId === listenedLiveId()) return;
 	if (!live.settled || live.streaming || live.uiRequests.length || st.bash[liveId]?.length) return;
+	forgetEntryReads(liveId);
 	detached.add(liveId);
 	socket.post({ t: "detach", liveId });
 }
@@ -1674,7 +1784,9 @@ export function onServer(msg: ServerMessage): void {
 			if (cur) {
 				const left = cur.info.sessionFile;
 				const fileChanged = left !== msg.info.sessionFile;
-				patchLive(msg.info.liveId, (s) => withInfo(s, msg.info));
+				const moved = switchedFile(cur.info, msg.info);
+				if (moved) forgetEntryReads(msg.info.liveId);
+				patchLive(msg.info.liveId, (s) => withInfo(moved ? leaveSession(s) : s, msg.info));
 				// A process this page does not listen to says what it does only here: its dot, the tab's count, a toast (#592).
 				// Only a change of what the server says counts: the same word again (a page attached, a setting changed) is no news
 				// of the work, and the page's own knowledge of it stands.
@@ -1704,9 +1816,7 @@ export function onServer(msg: ServerMessage): void {
 					// Another session in the same process (/new, fork, branch, resume): nothing of the one it left is this
 					// conversation's, and everything is read from omp again. The first file of a new chat is no such change,
 					// nor is the same session under another spelling of its path (a symlinked temp or home directory).
-					const sameSession = cur.info.sessionId !== null && cur.info.sessionId === msg.info.sessionId;
-					if (left !== null && !sameSession) {
-						patchLive(msg.info.liveId, leaveSession);
+					if (moved) {
 						// Nothing of a process this page only lists is read: showing it listens to it, and that reads it.
 						if (listed) patchLive(msg.info.liveId, (s) => withWork(s, now));
 						else void hydrate(msg.info);
@@ -1731,7 +1841,7 @@ export function onServer(msg: ServerMessage): void {
 						// The subagents and the pages of the session the process left are not this conversation's: only a
 						// conversation that has just got its first file (or the same session under another spelling) keeps its
 						// full screen.
-						const keeps = left === null || sameSession;
+						const keeps = !moved;
 						st.setView(
 							{
 								kind: "chat",

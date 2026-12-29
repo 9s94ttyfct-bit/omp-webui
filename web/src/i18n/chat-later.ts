@@ -41,8 +41,10 @@ export const en = {
 	turnFailed: "{n} failed",
 	turnEndedError: "ended in an error",
 	turnEndedAborted: "interrupted",
-	turnShowEarlier: "Show earlier steps ({n})",
-	turnShowLater: "Show later steps ({n})",
+	latestLoading: "Loading latest messages…",
+	latestRetry: "Retry loading latest messages",
+	latestNew: "New messages",
+	latestStreaming: "Reply in progress",
 
 	// Tool card
 	toolTask: "{n} task",

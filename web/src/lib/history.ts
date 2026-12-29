@@ -1,14 +1,22 @@
-import type { FamilyStats, PathAbove, SessionEntry, SessionFileData, VersionGroup } from "@shared/protocol.ts";
+import {
+	type FamilyStats,
+	PATH_ABOVE_PROMPTS,
+	type PathAbove,
+	type SessionEntry,
+	type SessionFileData,
+	type VersionGroup,
+} from "@shared/protocol.ts";
 import { type Answer, entriesAfter } from "./answer.ts";
+import type { HistoryRequest } from "./api.ts";
 import { appended, extension, track } from "./lineage.ts";
 import { messageOf } from "./messages.ts";
+import { promptsOf } from "./recall.ts";
 import { isPrompt, isUserCommand } from "./turns.ts";
 
 /**
  * What the page holds of a conversation's history: one stretch of one path of its tree (see `FamilyViewKind`), the
  * conversation's other members by name, and what the rest of the path leaves. A conversation opens on the stretch at the
- * end of its path; earlier pages are put above it and later ones below as the reader goes there, so a stretch only ever
- * grows at its ends. These are the pure steps of that (the hook that asks the server is `store/history.ts`).
+ * end of its path. Pages join at either end; the other end can be let go without losing the return to the latest page.
  */
 
 export interface Held {
@@ -26,6 +34,8 @@ export interface Held {
 	/** The path goes on above the first entry / below the last one, to `leaf`. */
 	earlier: boolean;
 	later: boolean;
+	/** Only while short of the end: one bounded window of this same file and branch, itself at the end. */
+	latest: Held | null;
 	/** What the path above the first entry leaves. */
 	above: PathAbove;
 	/** What the whole path to `leaf` leaves (null: the server did not say): what a stretch that stops short of it does not show. */
@@ -56,6 +66,7 @@ export function heldFrom(a: Answer, asked: string | null): Held {
 		head: a.view.head,
 		earlier: a.view.earlier,
 		later: a.view.later,
+		latest: null,
 		above: a.view.above ?? NO_ABOVE,
 		end: a.view.end ?? null,
 		headEnd: a.view.headEnd ?? null,
@@ -93,16 +104,15 @@ export function mergeVersions(a: VersionGroup[], b: VersionGroup[]): VersionGrou
 export function withEarlier(held: Held, page: Answer): Held | null {
 	const own = viewed(page);
 	const first = held.entries[0];
-	if (!own || !first) return null;
+	if (!own || !first || held.file !== page.file) return null;
 	const last = own.entries.at(-1);
 	if (!last || last.id !== first.parentId) return null;
 	return {
 		...held,
-		members: page.members,
 		entries: own.entries.concat(held.entries),
 		earlier: page.view.earlier,
 		above: page.view.above ?? NO_ABOVE,
-		versions: mergeVersions(held.versions, page.view.versions),
+		versions: mergeVersions(page.view.versions, held.versions),
 	};
 }
 
@@ -112,87 +122,333 @@ export function withLater(held: Held, page: Answer): Held | null {
 	const last = held.entries.at(-1);
 	const first = own?.entries[0];
 	if (!own || !last || !first || first.parentId !== last.id) return null;
+	// An after-page proves continuity only to the leaf it named. Neither edge owns the file's metadata.
+	if (page.file !== held.file || page.view.leaf !== held.leaf) return null;
 	return {
 		...held,
-		members: page.members,
 		entries: held.entries.concat(own.entries),
 		later: page.view.later,
-		head: page.view.head,
-		total: own.total ?? held.total,
-		versions: mergeVersions(held.versions, page.view.versions),
+		latest: page.view.later ? held.latest : null,
+		versions: mergeVersions(page.view.versions, held.versions),
 	};
 }
 
-/**
- * The stretch held, brought up to the file as it is now: `fresh` is the end of the path asked for again. Where it joins
- * what is held (its first entry is one the stretch has) the entries from there on are the new ones, so an older page the
- * reader loaded stays; where it does not (the file moved on by more than a window, or was rewritten) it takes the place of
- * everything held. The statistics are of the file as it was: they are kept until the ones of the file as it is arrive (they
- * are asked for again, `wantsStats`), so that the cost shown does not go back to what the stretch alone adds up to meanwhile.
- *
- * A stretch that stops short of the end (the reader is at a search hit, a link, Back, or went up far) is not moved by the file
- * growing: it keeps its entries and its place, and takes what describes the file (its members, its last entry, how many
- * entries it has, the other versions, what its end leaves). The growth is the end's, and comes with the pages below when the
- * reader gets there.
- */
-export function refreshed(held: Held, fresh: Answer): Held {
-	const next = heldFrom(fresh, held.asked);
-	if (held.later) {
-		const toLast = held.asked === null;
-		return {
-			...held,
-			members: next.members,
-			head: next.head,
-			total: next.total,
-			versions: mergeVersions(held.versions, next.versions),
-			// The path of the file's last entry leads to the new last entry; one asked for by its leaf leads where it did.
-			leaf: toLast ? next.leaf : held.leaf,
-			end: toLast ? next.end : held.end,
-			headEnd: next.headEnd,
-		};
-	}
-	const first = next.entries[0];
-	const at = first ? held.entries.findIndex((e) => e.id === first.id) : -1;
-	if (at < 0) return next;
+/** Keep the window being read and advance its destination. A tail is never linked to another tail. */
+function detached(held: Held, next: Held): Held {
+	const toLast = held.asked === null;
 	return {
+		...held,
+		latest: next,
+		later: true,
+		members: next.members,
+		head: next.head,
+		total: next.total,
+		versions: mergeVersions(held.versions, versionsIn(next.versions, held.entries)),
+		leaf: toLast ? next.leaf : held.leaf,
+		end: toLast ? next.end : held.end,
+		headEnd: next.headEnd,
+	};
+}
+
+/** An overlapping tail replaces only the shared suffix. A reader can also outlive an entire window of growth. */
+export function refreshed(held: Held, fresh: Answer, readingHistory = false): Held {
+	if (held.file !== fresh.file || (held.asked !== null && held.asked !== fresh.view.leaf)) return held;
+	return joinTail(held, heldFrom(fresh, held.asked), readingHistory);
+}
+
+function joinTail(held: Held, next: Held, reading: boolean): Held {
+	if (held.later) return detached(held, next);
+	const first = next.entries[0];
+	const last = held.entries.at(-1);
+	if (!first || !last) return next;
+	const adjoining = first.parentId === last.id;
+	if (reading && !adjoining && last.id !== next.leaf && !next.entries.some((e) => e.id === last.id))
+		return detached(held, next);
+	const at = adjoining ? held.entries.length : held.entries.findIndex((e) => e.id === first.id);
+	if (at < 0) return next;
+	// The reader could be anywhere in the current window; don't trim their end under them on an ordinary append.
+	if (reading && at + next.entries.length > MAX_HELD_ENTRIES && next.leaf !== held.leaf) return detached(held, next);
+	const joined = {
 		...next,
-		entries: held.entries.slice(0, at).concat(next.entries),
+		entries: at > 0 ? held.entries.slice(0, at).concat(next.entries) : next.entries,
 		earlier: at > 0 ? held.earlier : next.earlier,
 		above: at > 0 ? held.above : next.above,
 		versions: mergeVersions(held.versions, next.versions),
 		stats: held.stats,
 	};
+	return reading ? joined : trimmedEarlier(joined);
 }
 
-/** The most entries the page keeps of one path: going up past this, the end furthest from the reader is let go (`trimmedLater`). */
+/** Keep the turn at the cut whole when possible. A turn bigger than two windows is split as on the server. */
 export const MAX_HELD_ENTRIES = 1200;
 
-/** Where a turn begins (what the user sent, or a command they ran): where the stretch is cut, so that no turn is split. */
-function startsTurn(e: SessionEntry | undefined): boolean {
-	const m = e ? messageOf(e) : null;
-	return m !== null && (isPrompt(m) || isUserCommand(m));
+function cutAt(entries: SessionEntry[], max: number, keepStart: boolean): number {
+	const n = entries.length;
+	const edge = keepStart ? n : 0;
+	const start = keepStart ? max : n - max;
+	let assistant: number | undefined;
+	for (let i = start; i !== edge && Math.abs(i - start) <= max; i += keepStart ? 1 : -1) {
+		const m = messageOf(entries[i]);
+		if (!m) continue;
+		if (isPrompt(m) || isUserCommand(m)) return i;
+		if (m.role === "assistant") assistant ??= i;
+	}
+	return n <= 2 * max ? edge : (assistant ?? start);
 }
 
-/**
- * The stretch with its later end let go once it holds more than `max` entries, so that a reader who goes up through
- * hundreds of pages holds the pages they are at and not every one they passed (and the page's elements, which are made of
- * what is held, stay as many). `later` is set: the pages below the cut come as any later page does, from the last entry
- * kept. Cut where a turn begins, the first one at or after `max`: a turn that goes beyond `max` (the one the reader is in,
- * when it is long) is kept whole, and where no turn begins after it nothing is let go.
- */
+/** A version of the first entry can have its parent just outside the retained window. */
+function versionsIn(versions: VersionGroup[], entries: SessionEntry[]): VersionGroup[] {
+	if (!versions.length) return versions;
+	const kept = new Set(entries.map((e) => e.id));
+	const parent = entries[0]?.parentId;
+	return versions.filter((g) => g.parent === parent || (g.parent !== null && kept.has(g.parent)));
+}
+
+/** Paging up: let go of the far end, retaining just one snapshot for a direct return. */
 export function trimmedLater(held: Held, max = MAX_HELD_ENTRIES): Held {
 	if (held.entries.length <= max) return held;
-	let cut = max;
-	while (cut < held.entries.length && !startsTurn(held.entries[cut])) cut++;
-	if (cut >= held.entries.length) return held;
+	const cut = cutAt(held.entries, max, true);
+	if (cut === held.entries.length) return held;
 	const entries = held.entries.slice(0, cut);
-	const kept = new Set(entries.map((e) => e.id));
 	return {
 		...held,
 		entries,
 		later: true,
-		versions: held.versions.filter((g) => g.parent === null || kept.has(g.parent)),
+		latest: held.later ? held.latest : trimmedEarlier(held, max),
+		versions: versionsIn(held.versions, entries),
 	};
+}
+
+/** `after` carries no PathAbove. Fold the discarded prefix into the same small summary as the server. */
+function afterPrefix(above: PathAbove, prefix: SessionEntry[]): PathAbove {
+	const carry: SessionEntry[] = [];
+	let assistant = -1;
+	for (let i = prefix.length - 1; i >= -above.carry.length; i--) {
+		const e = i >= 0 ? prefix[i] : above.carry[above.carry.length + i];
+		if (e.type === "message") {
+			if (assistant >= 0 || carry.some((c) => c.type === "model_change")) continue;
+			const m = messageOf(e);
+			if (m?.role === "assistant" && m.provider && m.model) {
+				assistant = carry.length;
+				const { type, id, parentId, timestamp } = e;
+				carry.push({ type, id, parentId, timestamp, message: { role: m.role, provider: m.provider, model: m.model } });
+			}
+			continue;
+		}
+		if (e.type !== "mode_change" && e.type !== "thinking_level_change" && e.type !== "model_change") continue;
+		if (e.type === "model_change" && ((e.role !== undefined && e.role !== "default") || !e.model)) continue;
+		if (!carry.some((c) => c.type === e.type)) carry.push(e);
+	}
+	if (assistant >= 0 && carry.some((c) => c.type === "model_change")) carry.splice(assistant, 1);
+	const prompts = joinPrompts(above.prompts, promptsOf(prefix));
+	return {
+		carry: carry.reverse(),
+		prompts: prompts.length > PATH_ABOVE_PROMPTS ? prompts.slice(-PATH_ABOVE_PROMPTS) : prompts,
+	};
+}
+
+/** Paging down or following the tail: let go of the far beginning, leaving the next `before` cursor intact. */
+export function trimmedEarlier(held: Held, max = MAX_HELD_ENTRIES): Held {
+	if (held.entries.length <= max) return held;
+	let cut = cutAt(held.entries, max, false);
+	// Version groups skip extension bookkeeping. Keep the path to the effective parent
+	// of the first retained prompt, so its siblings remain discoverable.
+	while (cut && held.entries[cut - 1].type === "custom") cut--;
+	if (!cut) return held;
+	const entries = held.entries.slice(cut);
+	return {
+		...held,
+		entries,
+		earlier: true,
+		above: afterPrefix(held.above, held.entries.slice(0, cut)),
+		versions: versionsIn(held.versions, entries),
+	};
+}
+
+type Direction = "earlier" | "later" | "first";
+type Flight = { current(): boolean; result: Promise<boolean> };
+
+interface PageSource {
+	current(): Held | null;
+	read(file: string, request: HistoryRequest, signal: AbortSignal): Promise<Answer>;
+	commit(held: Held, replaced: boolean): void;
+	failed(file: string, error: unknown): void;
+	loading(state: Record<Direction, boolean>): void;
+	recheck(): void;
+}
+
+/** An answer for the right file may still be for a different branch, even if the cursor ids are identical. */
+function latestOf(held: Held): Held | null {
+	const end = held.later ? held.latest : held;
+	if (!end || end.later || end.file !== held.file || end.asked !== held.asked || end.leaf !== held.leaf) return null;
+	return end.head === held.head && end.total === held.total ? end : null;
+}
+
+/**
+ * One set of requests per open history. The generation belongs to the navigation, not to a particular render:
+ * a newer tail may land while an earlier page is on its way, without invalidating a still-useful prepend.
+ */
+export class HistoryPages {
+	private generation = new AbortController();
+	private flights: Partial<Record<Direction, Flight>> = {};
+	private replacing: AbortSignal | null = null;
+
+	constructor(private readonly source: PageSource) {}
+
+	invalidate(): void {
+		this.generation.abort();
+		this.generation = new AbortController();
+		this.replacing = null;
+		if (this.flights.earlier || this.flights.later || this.flights.first) {
+			this.flights = {};
+			this.loading();
+		}
+	}
+
+	private loading(): void {
+		const { earlier, later, first } = this.flights;
+		this.source.loading({ earlier: !!earlier, later: !!later, first: !!first });
+	}
+
+	loadEarlier = () => this.page("earlier");
+	loadLater = () => this.page("later");
+	loadFirst = () => this.page("first");
+
+	private page(which: Direction): Promise<boolean> {
+		const running = this.flights[which];
+		if (running?.current()) return running.result;
+		const held = this.source.current();
+		if (!held) return Promise.resolve(false);
+		if (which === "first") this.invalidate();
+		else if (this.flights.first || (this.replacing && !this.replacing.aborted)) return Promise.resolve(false);
+		const up = which !== "later";
+		const edge = up ? held.entries[0] : held.entries.at(-1);
+		if (!edge || !(up ? held.earlier : held.later)) return Promise.resolve(which === "first" && !held.earlier);
+		const { signal } = this.generation;
+		let recovering: Held | null = null;
+		const current = (): boolean => {
+			if (signal.aborted || this.flights[which]?.current !== current) return false;
+			const now = this.source.current();
+			if (!now || now.file !== held.file || now.asked !== held.asked) return false;
+			if (recovering) return recovering.members === now.members && recovering.entries === now.entries;
+			if (which === "first") return true;
+			return up
+				? now.entries[0]?.id === edge.id
+				: now.later && now.entries.at(-1)?.id === edge.id && now.leaf === held.leaf;
+		};
+		const ask = async (): Promise<boolean> => {
+			// A walk to the beginning advances a private bounded window, publishing once, never a half-finished walk.
+			let draft = held;
+			do {
+				const request: HistoryRequest = up
+					? { kind: "before", at: draft.entries[0].id }
+					: { kind: "after", at: edge.id, leaf: held.leaf };
+				const answer = await this.source.read(held.file, request, signal);
+				if (!current() || answer.file !== held.file || (!up && answer.view.leaf !== held.leaf)) return false;
+				const now = this.source.current() as Held;
+				const base = which === "first" ? draft : now;
+				const joined = up ? withEarlier(base, answer) : withLater(base, answer);
+				if (!joined) {
+					// The file was rewritten. The recovery read is still an edge request, not a new user navigation.
+					if (now.members !== held.members) return false;
+					recovering = now;
+					const end = await this.source.read(held.file, { kind: "tail", leaf: held.asked }, signal);
+					if (current() && end.file === held.file && end.view.leaf === (held.asked ?? end.view.head)) {
+						this.invalidate();
+						this.source.commit(heldFrom(end, held.asked), true);
+					}
+					return false;
+				}
+				draft = up ? trimmedLater(joined) : trimmedEarlier(joined);
+			} while (which === "first" && draft.earlier);
+			const now = this.source.current() as Held;
+			if (which === "first" && now !== held) {
+				const tail = latestOf(now);
+				if (tail) draft = joinTail(draft, tail, true);
+				draft = { ...draft, stats: now.stats };
+			}
+			this.source.commit(draft, false);
+			return true;
+		};
+		const result = ask()
+			.catch((e) => {
+				if (current()) this.source.failed(held.file, e);
+				return false;
+			})
+			.finally(() => {
+				if (this.flights[which]?.result !== result) return;
+				delete this.flights[which];
+				this.loading();
+			});
+		this.flights[which] = { current, result };
+		this.loading();
+		return result;
+	}
+
+	showLatest = async (signal?: AbortSignal): Promise<boolean> => {
+		const held = this.source.current();
+		if (!held || signal?.aborted) return false;
+		if (!held.later) {
+			this.invalidate();
+			return true;
+		}
+		return (await this.replace(held, { kind: "tail", leaf: held.asked }, signal)) !== null;
+	};
+
+	focus = async (id: string) => {
+		const held = this.source.current();
+		if (!held) return null;
+		const next = await this.replace(held, { kind: "around", at: id, leaf: held.asked });
+		return next ? { leaf: next.leaf, head: next.head, holds: next.entries.some((e) => e.id === id) } : null;
+	};
+
+	private async replace(
+		held: Held,
+		request: Extract<HistoryRequest, { kind: "tail" | "around" }>,
+		cancel?: AbortSignal,
+	): Promise<Held | null> {
+		this.invalidate();
+		const generation = this.generation;
+		const signal = cancel ? AbortSignal.any([generation.signal, cancel]) : generation.signal;
+		this.replacing = signal;
+		const cached = request.kind === "tail" ? latestOf(held) : null;
+		try {
+			// Even a local return observes cancellation before committing. Revalidate it without blocking the jump.
+			const answer = await (cached ?? this.source.read(held.file, request, signal));
+			const now = this.source.current();
+			if (signal.aborted || !now || now.file !== held.file || now.asked !== held.asked || answer.file !== held.file)
+				return null;
+			let next: Held;
+			if (request.kind === "tail") {
+				next = "view" in answer ? heldFrom(answer, held.asked) : answer;
+				if (next.later || next.leaf !== (held.asked ?? next.head)) return null;
+				// A background refresh can finish while the foreground request is in flight.
+				if (now.latest !== held.latest) {
+					const refresh = latestOf(now);
+					if (refresh && refresh.total >= next.total) next = refresh;
+				}
+				if (now.stats) next = withStats(next, now.stats);
+			} else {
+				if (!("view" in answer)) return null;
+				const { leaf, head } = answer.view;
+				const branch = leaf === held.asked || leaf !== head ? leaf : null;
+				next = heldFrom(answer, branch);
+				if (branch === now.asked) {
+					const end = latestOf(now);
+					if (end && now.members !== held.members && end.total >= next.total) next = joinTail(next, end, true);
+					else if (end && next.later && end.leaf === leaf && end.head === head) next = detached(next, end);
+				}
+			}
+			this.source.commit(next, true);
+			if (cached) this.source.recheck();
+			return next;
+		} catch (e) {
+			if (!signal.aborted) this.source.failed(held.file, e);
+			return null;
+		} finally {
+			if (generation === this.generation) this.replacing = null;
+		}
+	}
 }
 
 /** The held stretch with `stats` of the file. */

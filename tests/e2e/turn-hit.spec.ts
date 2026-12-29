@@ -1,7 +1,8 @@
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_BUCKET, FIXTURE_CWD } from "../support/fixtures.ts";
 import { appReady } from "../support/live.ts";
+import { scrollToEntry, settleTranscript, showMore } from "../support/long-history.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
@@ -58,8 +59,6 @@ test.beforeAll(() => {
 });
 test.afterAll(() => rmSync(file, { force: true }));
 
-const rowsDrawn = (page: Page) => page.locator('[data-testid="agent-turn"] [data-testid="msg-assistant"]').count();
-
 async function searchHit(page: Page): Promise<void> {
 	await page.goto("/");
 	await appReady(page);
@@ -73,45 +72,44 @@ test("a search hit among the hidden rows of a long turn is shown, and stays show
 	const hit = page.locator(`[data-entry-id="${id(HIT)}"]`);
 	await expect(hit).toHaveAttribute("data-focused", "true");
 	await expect(hit).toBeInViewport();
-	// The page lets go of the hit right after scrolling to it; what it drew for it stays (it was gone a frame later).
-	await page.waitForTimeout(1500);
+	// When the highlight expires the hit must remain in view, not snap to the end of the turn.
+	await expect(hit).not.toHaveAttribute("data-focused", "true");
+	await settleTranscript(page.getByTestId("transcript"));
 	await expect(hit).toBeInViewport();
 	await expect(hit).toHaveCount(1);
-	// A block of rows around the hit, not the whole turn from there on, and not the last rows of it.
-	const drawn = await rowsDrawn(page);
-	expect(drawn).toBeGreaterThan(60);
-	expect(drawn).toBeLessThanOrEqual(130);
+	expect(await page.getByTestId("msg-assistant").count()).toBeLessThan(80);
 	await expect(page.getByText(`step ${STEPS - 1}:`)).toHaveCount(0);
-	// The way to the rest is there, both ways.
-	await expect(page.getByTestId("show-earlier-steps")).toBeVisible();
-	await expect(page.getByTestId("show-later-steps")).toBeVisible();
 });
 
-test("later steps are added below the window until it reaches the end of the turn", async ({ page }) => {
+test("a long turn scrolls continuously both ways from a hit and reaches its last step", async ({ page }) => {
 	await searchHit(page);
-	await expect(page.locator(`[data-entry-id="${id(HIT)}"]`)).toBeInViewport();
-	const later = page.getByTestId("show-later-steps");
-	const before = await rowsDrawn(page);
-	await later.evaluate((el) => (el as HTMLElement).click());
-	await expect.poll(() => rowsDrawn(page)).toBeGreaterThan(before);
-	// Until there are none left: the turn's last step is drawn, and the button is gone.
-	for (let i = 0; i < 8 && (await later.count()) > 0; i++) {
-		await later.evaluate((el) => (el as HTMLElement).click());
-		await page.waitForTimeout(50);
-	}
-	await expect(later).toHaveCount(0);
-	await expect(page.getByText(`step ${STEPS - 1}:`)).toHaveCount(1);
+	const view = page.getByTestId("transcript");
+	await expect(view.locator(`[data-entry-id="${id(HIT)}"]`)).toBeInViewport();
+	await scrollToEntry(view, id(HIT - 20), "earlier");
+	await scrollToEntry(view, id(HIT + 40), "later");
+	// A history boundary, if any, is independent of the work in the turn.
+	const more = page.getByTestId("show-later");
+	for (let i = 0; i < 8 && (await more.count()); i++) await showMore(page, "later");
+	await expect(more).toHaveCount(0);
+	await view.evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expect(view.getByText(`step ${STEPS - 1}:`)).toBeInViewport();
+	expect(await view.getByTestId("msg-assistant").count()).toBeLessThan(80);
+	await expect(view.locator(`[data-entry-id="${id(HIT - 20)}"]`)).toHaveCount(0);
 });
 
-test("the arrow at the bottom, and sending, show the latest steps again", async ({ page }) => {
+test("the arrow at the bottom brings the latest step back from a search hit", async ({ page }) => {
 	await searchHit(page);
-	await expect(page.locator(`[data-entry-id="${id(HIT)}"]`)).toBeInViewport();
-	await page.waitForTimeout(500);
-	// Short of the end of the turn the way down is the arrow, which brings the latest rows and takes the hit's window away.
-	await expect(page.getByRole("button", { name: /Scroll to bottom|滚动到底部/ })).toBeVisible();
+	const hit = page.locator(`[data-entry-id="${id(HIT)}"]`);
+	await expect(hit).toBeInViewport();
 	await page.getByRole("button", { name: /Scroll to bottom|滚动到底部/ }).click();
-	await expect(page.getByText(`step ${STEPS - 1}:`)).toBeVisible();
-	await expect(page.locator(`[data-entry-id="${id(HIT)}"]`)).toHaveCount(0);
-	await expect(page.getByTestId("show-later-steps")).toHaveCount(0);
-	void realpathSync;
+	const view = page.getByTestId("transcript");
+	await settleTranscript(view);
+	await expect
+		.poll(() => view.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+		.toBeLessThanOrEqual(1);
+	await expect(page.getByText(`step ${STEPS - 1}:`)).toBeInViewport();
+	await expect(hit).not.toBeInViewport();
+	await expect(page.getByTestId("transcript")).toHaveAttribute("data-following", "true");
 });

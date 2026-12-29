@@ -46,36 +46,29 @@ function headingOf(e: KeyboardEvent): Heading {
 /** What `watchHandScroll` watches with. */
 export interface HandScroll {
 	stop(): void;
-	/** The way the hand last went, while it is on the scroll: the page brings in what lies that way, not what lies behind. */
-	heading(): Heading;
 }
 
 /**
- * Calls `onChange(true, heading)` when the hand starts scrolling `view`, `onChange(false, null)` once it has been off it for
- * a while, and `onChange(true, heading)` again when the hand, still on the scroll, turns the other way.
+ * Report each input, even if already at the edge and no scroll event follows. This also lets a reader
+ * cancel a pending return by continuing a gesture. A pause after the last input ends the gesture.
  */
 export function watchHandScroll(
 	view: HTMLElement,
 	onChange: (scrolling: boolean, heading: Heading) => void,
 ): HandScroll {
-	let scrolling = false;
 	let heading: Heading = null;
 	let timer = 0;
 	/** The pointer is down on the view itself: the scrollbar, whose drag sends no input while it goes on. */
 	let pressed = false;
-	const set = (next: boolean) => {
-		if (next === scrolling) return;
-		scrolling = next;
-		if (!next) heading = null;
-		onChange(next, heading);
+	const idle = () => {
+		heading = null;
+		onChange(false, null);
 	};
 	const touch = (toward?: Heading) => {
-		const was = heading;
 		if (toward !== undefined) heading = toward;
-		if (scrolling && heading !== was) onChange(true, heading);
-		set(true);
+		onChange(true, heading);
 		window.clearTimeout(timer);
-		if (!pressed) timer = window.setTimeout(() => set(false), HAND_MS);
+		if (!pressed) timer = window.setTimeout(idle, HAND_MS);
 	};
 	const down = (e: PointerEvent) => {
 		if (e.target !== view) return;
@@ -88,7 +81,20 @@ export function watchHandScroll(
 		touch();
 	};
 	const key = (e: KeyboardEvent) => {
-		if (scrollsView(view, e)) touch(headingOf(e));
+		if (!scrollsView(view, e)) return;
+		touch(headingOf(e));
+		// WebKit's animated Home/End can stop mid-page when new measurements adjust
+		// scrollTop. Keys in fields, controls and nested scrollers still belong to them.
+		if (
+			(e.target === document.body || e.target === view) &&
+			!e.shiftKey &&
+			!e.ctrlKey &&
+			!e.metaKey &&
+			(e.key === "Home" || e.key === "End")
+		) {
+			e.preventDefault();
+			view.scrollTop = e.key === "Home" ? 0 : view.scrollHeight;
+		}
 	};
 	const wheel = (e: WheelEvent) => touch(e.deltaY === 0 ? undefined : e.deltaY < 0 ? "up" : "down");
 	/** A finger has moved on the view in this touch: a tap on a button is not a scroll, and its end does not start the flick. */
@@ -117,7 +123,7 @@ export function watchHandScroll(
 	view.addEventListener("pointerdown", down, { passive: true });
 	const onWindow = ["pointerup", "pointercancel", "mouseup", "blur"] as const;
 	for (const type of onWindow) window.addEventListener(type, up, { passive: true });
-	document.addEventListener("keydown", key, { passive: true });
+	document.addEventListener("keydown", key);
 	return {
 		stop() {
 			window.clearTimeout(timer);
@@ -130,6 +136,5 @@ export function watchHandScroll(
 			for (const type of onWindow) window.removeEventListener(type, up);
 			document.removeEventListener("keydown", key);
 		},
-		heading: () => heading,
 	};
 }

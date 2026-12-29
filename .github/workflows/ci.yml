@@ -102,7 +102,9 @@ jobs:
           bunx playwright test auth.spec.ts first-run.spec.ts sessions.spec.ts new-chat-options.spec.ts \
             sidebar-chrome.spec.ts chat-back.spec.ts remote-reconnect.spec.ts offline.spec.ts shell-tab.spec.ts \
             mac-remote-sync.spec.ts send-lost.spec.ts send-failure.spec.ts send-race.spec.ts dead-connection.spec.ts \
-            queue-attachments.spec.ts queue-edit.spec.ts
+            queue-attachments.spec.ts queue-edit.spec.ts chat-send-pin.spec.ts stream-handoff.spec.ts \
+            history-keeps-place.spec.ts history-long-turns.spec.ts history-pages.spec.ts \
+            turn-fold-reader.spec.ts turn-hit.spec.ts virtual-interaction.spec.ts
       - if: failure() && steps.smoke.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

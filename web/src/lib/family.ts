@@ -49,6 +49,10 @@ const NO_EXTRAS: Extras = { entries: [], leads: new Map() };
 function withLive(held: SessionEntry[], live: SessionEntry[]): SessionEntry[] {
 	const first = live[0];
 	const at = first ? held.findIndex((e) => e.id === first.id) : -1;
+	// The socket may still be catching up with the HTTP window. Only a strict ancestor on this
+	// same path loses to the saved end; another branch is still the process's choice.
+	const last = live.at(-1);
+	if (last && held.at(-1)?.id !== last.id && held.some((e) => e.id === last.id)) return held;
 	if (at === 0) return live;
 	return at < 0 ? held.concat(live) : held.slice(0, at).concat(live);
 }

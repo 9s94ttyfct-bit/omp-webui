@@ -74,18 +74,13 @@ export function readingOf(id: string | null): Reading | undefined {
 	return id === null ? undefined : readings.get(id);
 }
 
-/**
- * The message at the top of a transcript's view, for `Reading.anchor`; null when nothing is drawn. The pages above the
- * view are passed by their own boxes: a message inside a page the browser skips has no box until the page is drawn.
- */
+/** The first visible measured message, not a spacer or a focused row pinned far away. */
 export function readAnchor(view: HTMLElement): Reading["anchor"] {
-	const top = view.getBoundingClientRect().top;
-	for (const page of view.querySelectorAll<HTMLElement>("[data-page]")) {
-		if (page.getBoundingClientRect().bottom <= top + 1) continue;
-		for (const segment of page.querySelectorAll<HTMLElement>("[data-segment]")) {
-			const box = segment.getBoundingClientRect();
-			if (box.bottom > top + 1) return { segment: segment.dataset.segment ?? "", top: box.top - top };
-		}
+	const { top, bottom } = view.getBoundingClientRect();
+	for (const segment of view.querySelectorAll<HTMLElement>("[data-segment]")) {
+		const box = segment.getBoundingClientRect();
+		if (box.top >= bottom) break;
+		if (box.bottom > top + 1) return { segment: segment.dataset.segment ?? "", top: box.top - top };
 	}
 	return null;
 }

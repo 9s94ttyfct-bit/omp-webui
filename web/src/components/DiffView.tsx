@@ -1,10 +1,11 @@
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { type DiffRow, splitPath } from "../lib/diff.ts";
 import { fmtInt } from "../lib/format.ts";
 import { useScrolls } from "../lib/scrolls.ts";
 import { CopyButton } from "./Markdown.tsx";
+import { useRowToggle } from "./RowState.tsx";
 import { cx } from "./ui.tsx";
 
 /** Rows rendered before "Show all": real diffs reach thousands of lines. */
@@ -48,7 +49,7 @@ interface DiffViewProps {
  */
 export function DiffView({ rows, copyText, title, label }: DiffViewProps) {
 	const t = useT();
-	const [full, setFull] = useState(false);
+	const [full, toggle] = useRowToggle("diff");
 	const [scrollRef, scrolls] = useScrolls<HTMLDivElement>();
 	const shown = full || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
 	return (
@@ -109,7 +110,7 @@ export function DiffView({ rows, copyText, title, label }: DiffViewProps) {
 				<button
 					type="button"
 					className="inline-flex min-h-6 items-center text-xs text-accent hover:underline"
-					onClick={() => setFull((f) => !f)}
+					onClick={toggle}
 				>
 					{full ? t("chat.toolShowLess") : t("chat.toolShowAllLines", { n: fmtInt(rows.length) })}
 				</button>

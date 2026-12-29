@@ -81,6 +81,14 @@ describe("conversation family", () => {
 		expect(siblingsOf(fam.idx, fam.idx.byId.get("a2") as SessionEntry).map((e) => e.id)).toEqual(["a2"]);
 	});
 
+	test("a partial live read cannot hide a later saved answer on the same path", () => {
+		const fam = buildFamily([A], "A", A.entries.slice(1, 3));
+		expect(fam.headOf.get("A")).toBe("a2");
+		expect(pathTo(fam.idx, "a2").map((e) => e.id)).toEqual(["u1", "a1", "u2", "a2"]);
+		const branch = buildFamily([A], "A", B.entries);
+		expect(branch.headOf.get("A")).toBe("a3");
+	});
+
 	test("live entries replace the stale on-disk copy of the live file", () => {
 		const fam = buildFamily([A], "A", [...A.entries, msg("u4", "a2", "user", 7)]);
 		expect(fam.headOf.get("A")).toBe("u4");

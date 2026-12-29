@@ -39,7 +39,7 @@ import { withHeldFollowUps } from "../lib/compact-queue.ts";
 import { prependDraft } from "../lib/drafts.ts";
 import { errorText } from "../lib/error-text.ts";
 import { destinationFor, FamilyBuilder, familySignature, unwrittenOwnFile } from "../lib/family.ts";
-import { glideToEnd, useFollowEnd } from "../lib/follow-end.ts";
+import { useFollowEnd } from "../lib/follow-end.ts";
 import { fmtCost, fmtCostExact, fmtInt, fmtTokens, shortPath } from "../lib/format.ts";
 import {
 	createGoal,
@@ -173,9 +173,6 @@ interface Props {
 
 /** What the header shows of a conversation: everything it used, and each side's share when it has subagents. */
 type Usage = HeaderUsage;
-
-/** How long the place Back put the reader at is held while what is above it settles (pictures decode, code is coloured). */
-const SETTLE_MS = 1000;
 
 /** No streaming messages. A constant, not a new `[]` per render: the scroll effect lists it, and a new one runs it. */
 const NO_OVERLAY: OverlayMessage[] = [];
@@ -711,8 +708,11 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	// The history: the end of the conversation's path, and the pages above or below it as the reader goes there (see
 	// `store/history.ts`). A conversation opens on its end; the entry a search hit or Back names opens its window instead.
 	// The family is asked for again when a conversation of it changed or joined it (`familyKey`), and when Retry says so.
+	const { following, atEnd: atBottom, setAtEnd: setAtBottom, pin, scrolled, settle } = useFollowEnd();
+	const [focusId, setFocusId] = useState(focus ?? null);
 	const hist = useHistory({
 		file: currentFile,
+		readingHistory: !atBottom || !!focusId,
 		leaf: viewLeaf,
 		at: focus ?? null,
 		resume: reading?.anchor?.segment ?? null,
@@ -766,11 +766,16 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 			),
 		[familyBuilder, family, live?.info.sessionFile, live?.entries, hist.extras],
 	);
-	const headLeaf = live?.leafId ?? (currentFile ? (fam.headOf.get(currentFile) ?? null) : null);
+	const savedHead = currentFile ? (fam.headOf.get(currentFile) ?? null) : null;
+	// A reconnect can send an older suffix than the saved window. FamilyBuilder kept the saved
+	// descendant in that case. A process deliberately viewing a different leaf still owns its branch.
+	const savedAhead = savedHead && savedHead === hist.held?.head && live?.leafId === live?.entries.at(-1)?.id;
+	const headLeaf = savedAhead ? savedHead : (live?.leafId ?? savedHead);
 	// What is shown ends at the leaf asked for, or the file's last entry; a stretch that stops short of it (the window around
 	// a search hit) ends where it does; a leaf that is not held yet (another branch is on its way) leaves the old one.
 	const wanted = viewLeaf ?? headLeaf;
 	const leaf = hist.later ? hist.shown : wanted && fam.idx.byId.has(wanted) ? wanted : (hist.shown ?? wanted);
+	const atHead = !hist.later && (!viewLeaf || viewLeaf === headLeaf) && leaf === headLeaf;
 	const pathTracker = useMemo(() => new PathTracker(), []);
 	const path = useMemo(() => pathTracker.path(fam.idx, leaf), [pathTracker, fam, leaf]);
 	// What the entries above the stretch leave, for what is read from the whole path (the goal, the model, the providers).
@@ -1014,16 +1019,50 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	const chatBottom = useChatBottom();
 	const scroller = useRef<HTMLDivElement>(null);
 	const transcript = useRef<TranscriptHandle>(null);
-	/** Whether the reader follows the end (`following` is `atBottom` a render sooner: a resize does not wait for one). */
-	const { following, atEnd: atBottom, setAtEnd: setAtBottom, pin, scrolled, settle } = useFollowEnd();
-	/** Show the end of the conversation and stay with it as it grows: what sending a message does, wherever the reader was. */
+	const returning = useRef<AbortController | null>(null);
+	const [jump, setJump] = useState<"idle" | "loading" | "ready" | "error">("idle");
+	const cancelReturn = useCallback(() => {
+		returning.current?.abort();
+		returning.current = null;
+		setJump("idle");
+	}, []);
+	const browse = useCallback(() => {
+		cancelReturn();
+		setAtBottom(false);
+	}, [cancelReturn, setAtBottom]);
+	// A destination change retires a pending jump even when the view component survives (a fork).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: destination identity is the cancellation boundary.
+	useLayoutEffect(() => {
+		cancelReturn();
+		return () => returning.current?.abort();
+	}, [currentFile, viewLeaf, cancelReturn]);
+	const showLatest = hist.showLatest;
+	const needsTail = hist.later;
+	/** Sending is independent of fetching. Pin only after the actual end is reachable in a committed render. */
 	const pinToBottom = useCallback(() => {
-		setAtBottom(true);
-		// A window around a search hit does not reach the end: the latest messages take its place.
-		transcript.current?.showLatest();
-		const el = scroller.current;
-		if (el) pin(el);
-	}, [setAtBottom, pin]);
+		if (returning.current) return;
+		setFocusId(null);
+		if (!needsTail) {
+			// Supersede an outstanding search or walk to the start even while the old end is visible.
+			void showLatest();
+			transcript.current?.showLatest();
+			setJump("ready");
+			return;
+		}
+		const request = new AbortController();
+		returning.current = request;
+		setJump("loading");
+		void showLatest(request.signal).then((ok) => {
+			if (request.signal.aborted || returning.current !== request) return;
+			returning.current = null;
+			if (!ok) {
+				setJump("error");
+				return;
+			}
+			transcript.current?.showLatest();
+			setJump("ready");
+		});
+	}, [needsTail, showLatest]);
 	const send = useCallback(
 		async (text: string, images: ImageAttachment[], mode: SendMode): Promise<boolean> => {
 			// The message and the reply that follow it belong on screen, however far up the reader was.
@@ -1390,29 +1429,59 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	const scrolledFor = useRef<string | null | undefined>(undefined);
 	/** Where Back puts the reader, until the transcript has been drawn once. */
 	const resuming = useRef(restore?.anchor ?? null);
-	/** A place put back stays put while what is above it settles (a picture decodes), until the reader moves it. */
-	const settling = useRef<{ segment: string; top: number; until: number } | null>(null);
-	// Stick to the bottom while new content streams in, and jump to the end when a conversation opens: the place the
-	// reader left it at, when they come back.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `atBottom` is a trigger: coming within reach of the end snaps to it.
+	// Returning, restoring and following are mutually exclusive. The measured list handles all subsequent
+	// height corrections above a reader; neither ResizeObserver nor a delayed network answer owns intent.
 	useLayoutEffect(() => {
 		const el = scroller.current;
-		if (!el || (!path.length && !overlay.length)) return;
+		const shown = transcript.current;
+		if (!el || !shown || (!path.length && !overlay.length)) return;
 		const fresh = scrolledFor.current !== currentFile;
 		scrolledFor.current = currentFile;
-		const back = fresh ? resuming.current : null;
-		if (fresh) resuming.current = null;
-		if (back && placeAnchor(el, back)) {
-			setAtBottom(false);
-			settling.current = { ...back, until: performance.now() + SETTLE_MS };
+		const back = resuming.current;
+		resuming.current = null;
+		if (jump === "ready") {
+			if (!shown.endShown()) {
+				shown.showLatest();
+				return;
+			}
+			// The following range mounts the actual last rows. Wait for that commit:
+			// pinning against estimates can land several rows short in WebKit.
+			if (!atBottom) {
+				setAtBottom(true);
+				return;
+			}
+			setJump("idle");
+			pin(el);
 			return;
 		}
-		// `following` is `atBottom` a render sooner: an effect that runs twice (StrictMode) must not undo what the first did.
-		// A conversation that opens is followed from its end: not left to the scroll event of the pin to say so, which the
-		// content growing meanwhile makes no promise of (the view keeps its state when it shows another file, as a fork does).
-		if (fresh) setAtBottom(true);
-		if (following.current || fresh) pin(el);
-	}, [path, overlay, atBottom, currentFile, setAtBottom, pin]);
+		if (jump !== "idle") return;
+		if (fresh && back && placeAnchor(el, back)) {
+			setAtBottom(false);
+			return;
+		}
+		if (focusId || !shown.endShown()) {
+			if (following.current) setAtBottom(false);
+			return;
+		}
+		// ResizeObserver handles later size changes. An unrelated render between a
+		// wheel event and its scroll event must never overwrite the reader's movement.
+		if (fresh) {
+			setAtBottom(true);
+			pin(el);
+		}
+	});
+	const lastSeen = useRef(headLeaf);
+	if ((atBottom && atHead) || !lastSeen.current) lastSeen.current = headLeaf;
+	const latestLabel =
+		jump === "loading"
+			? t("chat.latestLoading")
+			: jump === "error"
+				? t("chat.latestRetry")
+				: !viewLeaf && streaming
+					? t("chat.latestStreaming")
+					: !viewLeaf && headLeaf && lastSeen.current && lastSeen.current !== headLeaf
+						? t("chat.latestNew")
+						: null;
 	// The layout around the transcript changes with what is going on (the line under the message box is two lines of
 	// disclaimer on a phone, one of "Working…" while a message is on its way), and the browser cuts the view's position
 	// back each time the view gets taller: noted after every render, while the layout is that, so that the scroll event a
@@ -1436,17 +1505,22 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	);
 
 	// Reveal a focused entry (from search): show its branch, then scroll to it and flash it.
-	const [focusId, setFocusId] = useState(focus ?? null);
 	const focusHistory = hist.focus;
 	// The same hit picked again names the same entry: `focusAt` is what tells a new request from the old one.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `focusAt` is the trigger.
 	useEffect(() => {
-		if (focus) setFocusId(focus);
-	}, [focus, focusAt]);
+		if (focus) {
+			browse();
+			setFocusId(focus);
+		}
+	}, [focus, focusAt, browse]);
 	/** The entry that is flashing and when it stops: asked for again, it flashes for a fresh 2.5 s. */
 	const flash = useRef<{ el: HTMLElement; timer: number } | null>(null);
 	/** The entry whose window is on its way: the page asks for it once. */
 	const focusing = useRef<string | null>(null);
+	useLayoutEffect(() => {
+		if (focusing.current !== focusId) focusing.current = null;
+	}, [focusId]);
 	useEffect(() => {
 		if (!focusId || !family) return;
 		if (!fam.idx.byId.has(focusId)) {
@@ -1454,10 +1528,11 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 			if (focusing.current === focusId) return;
 			focusing.current = focusId;
 			void focusHistory(focusId).then((where) => {
+				if (focusing.current !== focusId) return;
 				focusing.current = null;
 				// No window, or one that does not hold the entry either: there is nothing more to ask for.
 				if (!where?.holds) setFocusId(null);
-				else setViewLeaf(where.leaf === where.head ? null : where.leaf);
+				else setViewLeaf(where.leaf === viewLeaf || where.leaf !== where.head ? where.leaf : null);
 			});
 			return;
 		}
@@ -1467,6 +1542,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 			else if (dest) setView({ kind: "chat", file: dest.file, liveId: null, leaf: dest.leaf, focus: focusId });
 			return;
 		}
+		let release = 0;
 		const raf = requestAnimationFrame(() => {
 			const el = scroller.current?.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(focusId)}"]`);
 			if (!el) return;
@@ -1485,10 +1561,15 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 					flash.current = null;
 				}, 2500),
 			};
-			setFocusId(null);
+			// The virtual range catches up on the scroll event. Keep the highlighted node
+			// mounted until then so it is not replaced between scrollIntoView and paint.
+			release = requestAnimationFrame(() => setFocusId(null));
 		});
-		return () => cancelAnimationFrame(raf);
-	}, [focusId, family, fam, path, currentFile, headLeaf, focusHistory, setViewLeaf, setView, setAtBottom]);
+		return () => {
+			cancelAnimationFrame(raf);
+			cancelAnimationFrame(release);
+		};
+	}, [focusId, family, fam, path, currentFile, headLeaf, focusHistory, viewLeaf, setViewLeaf, setView, setAtBottom]);
 
 	// ------------------------------------------------------------------ render
 
@@ -1513,22 +1594,12 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 		const content = el?.firstElementChild;
 		if (!el || !content) return;
 		const keepEnd = new ResizeObserver(() => {
-			if (following.current) pin(el);
-			else if (settling.current && performance.now() < settling.current.until) placeAnchor(el, settling.current);
+			if (following.current && transcript.current?.endShown()) pin(el);
 		});
 		keepEnd.observe(el);
 		keepEnd.observe(content);
-		// The reader moving the view ends the settling: what they scroll to is theirs.
-		const moved = () => {
-			settling.current = null;
-		};
-		const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-		for (const type of inputs) el.addEventListener(type, moved, { passive: true });
-		return () => {
-			keepEnd.disconnect();
-			for (const type of inputs) el.removeEventListener(type, moved);
-		};
-	}, [ready, pin]);
+		return () => keepEnd.disconnect();
+	}, [ready, pin, following]);
 	const retryLoad = () => setAttempt((n) => n + 1);
 	const loadErrorBox = !loadError ? null : hist.gone ? (
 		<LoadError title={t("chat.goneTitle")} error={t("chat.goneHint")} />
@@ -1756,10 +1827,14 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 										path={path}
 										idx={fam.idx}
 										toolResults={toolResults}
-										live={live}
-										streaming={streaming || maybeRunning}
+										live={atHead ? live : undefined}
+										streaming={atHead && (streaming || maybeRunning)}
 										actions={readOnly ? READ_ONLY_ACTIONS : actions}
 										focusId={focusId}
+										restoreId={resuming.current?.segment ?? null}
+										following={atBottom && !resuming.current && !focusId}
+										onBrowse={browse}
+										cancelReturn={cancelReturn}
 										hasFile={Boolean(currentFile)}
 										commandNotes={commandNotes}
 										onReopen={currentFile && !readOnly ? reopen : null}
@@ -1781,21 +1856,23 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 									/>
 								</CompletionContext.Provider>
 							</div>
-							{!atBottom ? (
+							{!atBottom || jump === "loading" || jump === "error" ? (
 								<button
 									type="button"
 									aria-label={t("chat.scrollToBottom")}
-									className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-border bg-surface p-2 text-muted shadow-lg hover:text-fg max-sm:static max-sm:flex max-sm:h-9 max-sm:w-full max-sm:shrink-0 max-sm:translate-x-0 max-sm:items-center max-sm:justify-center max-sm:gap-1.5 max-sm:rounded-none max-sm:border-x-0 max-sm:border-b-0 max-sm:p-0 max-sm:text-xs max-sm:shadow-none"
-									// A glide to the end (smooth) aims at where the end is when it starts: while the conversation grows it ends
-									// short, still not following. A conversation that is growing is gone to at once.
-									onClick={() =>
-										running || transcript.current?.endShown() === false
-											? pinToBottom()
-											: scroller.current && glideToEnd(scroller.current)
-									}
+									aria-busy={jump === "loading"}
+									disabled={jump === "loading"}
+									className={cx(
+										"absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center justify-center gap-1.5 rounded-full border border-border bg-surface p-2 text-xs text-muted shadow-lg hover:text-fg max-sm:static max-sm:h-9 max-sm:w-full max-sm:shrink-0 max-sm:translate-x-0 max-sm:rounded-none max-sm:border-x-0 max-sm:border-b-0 max-sm:p-0 max-sm:shadow-none",
+										latestLabel && "px-3 text-fg",
+										jump === "error" && "text-danger",
+									)}
+									onClick={pinToBottom}
 								>
-									<ArrowDown size={16} />
-									<span className="sm:hidden">{t("chat.scrollToBottom")}</span>
+									{jump === "loading" ? <Spinner size={16} /> : <ArrowDown size={16} />}
+									<span aria-live="polite" className={latestLabel ? undefined : "sm:hidden"}>
+										{latestLabel ?? t("chat.scrollToBottom")}
+									</span>
 								</button>
 							) : null}
 							{/* Live animations: a burst over the end of the transcript when a turn or a goal ends well. */}

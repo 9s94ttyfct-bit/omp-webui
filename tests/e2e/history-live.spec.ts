@@ -1,5 +1,11 @@
 import { realpathSync, rmSync } from "node:fs";
-import { answerText, type LongConversation, promptText, writeLongConversation } from "../support/long-history.ts";
+import {
+	answerText,
+	type LongConversation,
+	promptText,
+	readingPlace,
+	writeLongConversation,
+} from "../support/long-history.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
@@ -49,7 +55,7 @@ function watchFamily(page: Page) {
 async function startProcess(page: Page, said: string) {
 	await page.getByTestId("composer").fill(`!echo ${said}-$((6*7))`);
 	await page.getByTestId("composer").press("Enter");
-	await expect(page.getByTestId("transcript").getByText(`${said}-42`)).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByTestId("transcript").getByText(`${said}-42`)).toBeInViewport({ timeout: 30_000 });
 }
 
 test("a search hit far back is shown while a process runs on the conversation, and asked for once", async ({
@@ -58,7 +64,7 @@ test("a search hit far back is shown while a process runs on the conversation, a
 	const family = watchFamily(page);
 	await page.goto(urlOf(hit));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(299))).toBeVisible();
+	await expect(transcript.getByText(answerText(299))).toBeInViewport();
 	await startProcess(page, "live-hit-seen");
 	await page.keyboard.press("ControlOrMeta+k");
 	await page.getByTestId("palette-input").fill(NEEDLE);
@@ -69,31 +75,33 @@ test("a search hit far back is shown while a process runs on the conversation, a
 	await expect(target).toHaveAttribute("data-focused", "true");
 	await expect(target).toBeInViewport();
 	// Not a loop: the window around the hit was asked for once, and the page did not blank.
-	await page.waitForTimeout(2500);
-	expect(family.count("around")).toBeLessThan(3);
-	expect(await transcript.locator("[data-segment]").count()).toBeGreaterThan(0);
+	await expect(target).not.toHaveAttribute("data-focused", "true");
+	await expect(target).toBeInViewport();
+	expect(family.count("around")).toBe(1);
 });
 
 test("a reader going up through more than the page keeps, with a process on the conversation, never loses the transcript", async ({
 	page,
 }) => {
-	test.setTimeout(300_000);
 	const family = watchFamily(page);
 	await page.goto(urlOf(back));
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answerText(699))).toBeVisible();
+	await expect(transcript.getByText(answerText(699))).toBeInViewport();
 	await startProcess(page, "live-back-seen");
 	await transcript.hover();
-	await page.mouse.wheel(0, -40);
-	const blank: number[] = [];
-	// Up to the first message, through more pages than the page keeps (a page holds at most 1,200 entries, a page is about 200).
-	for (let rounds = 0; rounds < 400 && (await page.getByTestId("show-earlier").count()) > 0; rounds++) {
-		await page.mouse.wheel(0, -6000);
-		await page.waitForTimeout(150);
-		if ((await transcript.locator("[data-segment]").count()) === 0) blank.push(family.count("before"));
-	}
-	expect(family.count("before"), "the reader went up through more than the page keeps").toBeGreaterThanOrEqual(8);
-	expect(blank, "the page was blank after these pages").toEqual([]);
-	await expect(transcript.getByText(promptText(0))).toBeVisible();
-	expect(await transcript.locator("[data-segment]").count()).toBeGreaterThan(0);
+	// While the process is open, make it all the way through more pages than can be retained.
+	await expect
+		.poll(
+			async () => {
+				await page.mouse.wheel(0, -100_000);
+				const place = await readingPlace(transcript);
+				expect(await transcript.locator("[data-segment]").count()).toBeLessThan(80);
+				return place.id;
+			},
+			{ timeout: 60_000, intervals: [0] },
+		)
+		.toBe("u0");
+	expect(family.count("before")).toBeGreaterThanOrEqual(8);
+	expect(family.count("whole")).toBe(0);
+	await expect(transcript.getByText(promptText(0))).toBeInViewport();
 });

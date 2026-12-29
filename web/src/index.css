@@ -792,17 +792,9 @@ html[data-full-view] .app-shell {
 		background 0.4s;
 }
 
-/*
- * A page of the transcript (see Transcript.tsx) keeps the height it was last drawn with (`auto` below: the browser
- * remembers it while the page is drawn), and once it has been drawn it may be skipped while it is off screen: what a
- * streamed token or a scroll costs does not grow with the messages that were opened. The text stays searchable, and a
- * search hit or a measurement draws the page again.
- */
-[data-page] {
-	contain-intrinsic-block-size: auto 600px;
-}
-[data-page][data-drawn] {
-	content-visibility: auto;
+/* Recycled history is not new output. Replaying entrance motion on a scroll would also shift the text being read. */
+[data-virtual-history] .fade-in {
+	animation: none;
 }
 
 /*

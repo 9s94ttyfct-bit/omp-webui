@@ -13,7 +13,7 @@ import {
 	SquareTerminal,
 	Wrench,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { fmtInt } from "../lib/format.ts";
 import "../i18n/later.ts";
 import { t, useT } from "../i18n/index.ts";
@@ -33,7 +33,6 @@ import { type AgentMessage, imagesOf, textOf } from "../lib/messages.ts";
 import { useScrolls } from "../lib/scrolls.ts";
 import { serverOffsetMs } from "../lib/server-clock.ts";
 import { taskItemsOf } from "../lib/subagent-assignment.ts";
-import { rememberToolChoice, toolChoice } from "../lib/tool-choice.ts";
 import { argsShownInHeader, headerPath } from "../lib/tool-header.ts";
 import { atEnd, outputTail, toolOpen } from "../lib/tool-open.ts";
 import { timerWanted, toolStartedAt, toolTimer } from "../lib/tool-time.ts";
@@ -45,6 +44,7 @@ import { TaskAssignments } from "./Assignment.tsx";
 import { DiffView, PathLabel } from "./DiffView.tsx";
 import { CopyButton } from "./Markdown.tsx";
 import { MdOpenButton } from "./md/MdOpenButton.tsx";
+import { RowPart, useRowChoice, useRowToggle } from "./RowState.tsx";
 import { StartTime } from "./StartTime.tsx";
 import { CallStops } from "./SubagentStop.tsx";
 import { ToolImages } from "./ToolImages.tsx";
@@ -169,8 +169,12 @@ export function ToolCard({
 	// What "Guard dangerous commands" decided about this call, when it has: a lookup here, the words in a chunk of their own.
 	const verdict = useGuard((s) => s.byCall[id]);
 	// Open while the tool runs (its output streams in) and folded when it is done, like a thinking block; a click wins.
-	const [chosen, setChosen] = useState<boolean | null>(() => toolChoice(id));
-	const [showRaw, setShowRaw] = useState(false);
+	const [chosen, setChosen] = useRowChoice("tool", id);
+	const [showRaw, toggleRaw] = useRowToggle("raw");
+	// Reading a subagent's assignment or opening a picture by hand keeps its card open when the tool ends.
+	const keepOpen = () => {
+		if (chosen === null) setChosen(true);
+	};
 	const running = !result && !!exec && !exec.done;
 	// A call that has no result and is not over: running, or about to start. Frozen while the conversation is paused.
 	const unfinished = !result && !exec?.done;
@@ -238,10 +242,11 @@ export function ToolCard({
 	const showsOutput = open && (!structured || showRaw);
 	const output = !showsOutput ? "" : result ? textOf(result) : resultText(live);
 	const argsSection = showsArgs ? (
-		<Section title={t("chat.toolArguments")} text={JSON.stringify(shownArgs ?? {}, null, 2)} />
+		<Section control="arguments" title={t("chat.toolArguments")} text={JSON.stringify(shownArgs ?? {}, null, 2)} />
 	) : null;
 	const outputSection = output ? (
 		<Section
+			control="output"
 			title={running ? t("chat.toolOutputStreaming") : t("chat.toolOutput")}
 			text={output}
 			error={isError}
@@ -254,7 +259,7 @@ export function ToolCard({
 			data-testid="tool-raw-toggle"
 			aria-expanded={showRaw}
 			className="inline-flex min-h-6 items-center text-xs text-accent hover:underline"
-			onClick={() => setShowRaw((r) => !r)}
+			onClick={toggleRaw}
 		>
 			{showRaw ? t("chat.toolRawHide") : t("chat.toolRawShow")}
 		</button>
@@ -274,10 +279,7 @@ export function ToolCard({
 				className="flex w-full items-center gap-2 px-3 py-2 text-left"
 				disabled={hideContent}
 				aria-expanded={hideContent ? undefined : open}
-				onClick={() => {
-					rememberToolChoice(id, !open);
-					setChosen(!open);
-				}}
+				onClick={() => setChosen(!open)}
 			>
 				<ChevronRight
 					size={14}
@@ -370,18 +372,7 @@ export function ToolCard({
 			) : null}
 			{open && (structured || assigned || name === "task" || argsSection || outputSection || images.length > 0) ? (
 				<div className="space-y-2 border-t border-border px-3 py-2">
-					{name === "task" ? (
-						<TaskAssignments
-							args={args}
-							details={details}
-							onOpen={() => {
-								// Reading a subagent's assignment is a choice to keep the card open, as opening it by hand is.
-								if (chosen !== null) return;
-								rememberToolChoice(id, true);
-								setChosen(true);
-							}}
-						/>
-					) : null}
+					{name === "task" ? <TaskAssignments args={args} details={details} onOpen={keepOpen} /> : null}
 					{structured && view ? (
 						<FileBody view={view} texts={result ? resultTexts(result) : resultTexts(live)}>
 							{rawToggle}
@@ -400,7 +391,7 @@ export function ToolCard({
 							{outputSection}
 						</>
 					)}
-					{images.length > 0 ? <ToolImages images={images} tool={name} /> : null}
+					{images.length > 0 ? <ToolImages images={images} tool={name} onOpen={keepOpen} /> : null}
 				</div>
 			) : null}
 			{progress ? (
@@ -492,7 +483,9 @@ function FileBody({ view, texts, children }: { view: FileView; texts: string[]; 
 			{anyDiff ? (
 				changes.files.map((f, i) => (
 					// biome-ignore lint/suspicious/noArrayIndexKey: files are a static list, never reordered
-					<FileSection key={i} file={f} rows={rows[i]} many={changes.files.length > 1} />
+					<RowPart key={i} id={`file-${i}`}>
+						<FileSection file={f} rows={rows[i]} many={changes.files.length > 1} />
+					</RowPart>
 				))
 			) : (
 				<>
@@ -522,11 +515,13 @@ function FileBody({ view, texts, children }: { view: FileView; texts: string[]; 
 }
 
 function Section({
+	control,
 	title,
 	text,
 	error,
 	streaming,
 }: {
+	control: string;
 	title: string;
 	text: string;
 	error?: boolean;
@@ -534,7 +529,7 @@ function Section({
 	streaming?: boolean;
 }) {
 	const t = useT();
-	const [full, setFull] = useState(false);
+	const [full, toggle] = useRowToggle(control);
 	const box = useRef<HTMLPreElement>(null);
 	const [scrollRef, scrolls] = useScrolls<HTMLPreElement>();
 	const setBox = useCallback(
@@ -577,7 +572,7 @@ function Section({
 				<button
 					type="button"
 					className="inline-flex min-h-6 items-center text-xs text-accent hover:underline"
-					onClick={() => setFull((f) => !f)}
+					onClick={toggle}
 				>
 					{full ? t("chat.toolShowLess") : t("chat.toolShowAll", { n: fmtInt(text.length) })}
 				</button>

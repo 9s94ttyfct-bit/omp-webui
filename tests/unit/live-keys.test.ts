@@ -1,6 +1,7 @@
 import "./browser-globals.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { LiveKeys } from "../../web/src/lib/live-keys.ts";
+import { appended } from "../../web/src/lib/lineage.ts";
+import { LiveKeys, pendingMessages } from "../../web/src/lib/live-keys.ts";
 import type { AgentMessage } from "../../web/src/lib/messages.ts";
 import type { OverlayMessage } from "../../web/src/store/live.ts";
 import { assistant, user } from "../support/session-entries.ts";
@@ -44,6 +45,64 @@ test("the claim outlives the streamed message: the overlay is gone when the save
 	keys.note([streamed("m-7", stamp, true)]);
 	keys.note([]);
 	expect(keys.entry(assistant("a7", "u1", 7, {}))).toBe("live:m-7");
+});
+
+test("a prompt saved at the same millisecond cannot hide an answer, even as a path grows or the reader changes branches", () => {
+	const timestamp = Date.UTC(2026, 0, 20, 10, 0, 5);
+	const prompt = user("u", null, 5, "question");
+	const answer = streamed("reply", timestamp, true);
+	const overlay = [{ messageId: "ask", message: { role: "user", timestamp }, ended: true }, answer];
+	const before = [prompt];
+	expect(pendingMessages(overlay, before)).toEqual([answer]);
+	const after = appended(before, [assistant("a", "u", 5, { text: "answer" })]);
+	expect(pendingMessages(overlay, after)).toEqual([]);
+	// Neither a snapshot of the old path nor another path inherited the new answer.
+	expect(pendingMessages(overlay, before)).toEqual([answer]);
+	expect(pendingMessages(overlay, [prompt, assistant("other", "u", 6, {})])).toEqual([answer]);
+});
+
+test("the user's streamed skill prompt disappears when the corresponding skill is saved", () => {
+	const timestamp = Date.UTC(2026, 0, 20, 10, 0, 5);
+	const skill = {
+		customType: "skill-prompt",
+		attribution: "user",
+		content: "Instructions",
+		details: { name: "notes" },
+	};
+	const message = { role: "custom", ...skill, timestamp } as AgentMessage;
+	const overlay = [{ message, messageId: "skill", ended: true }];
+	const row = { ...user("u", null, 5, "prompt"), type: "custom_message", ...skill, display: true };
+	expect(pendingMessages(overlay, [row])).toEqual([]);
+});
+
+test("tool calls keep their streamed keys without a timestamp and cannot claim a different call at the same time", () => {
+	const keys = new LiveKeys();
+	const first = assistant("one", "u", 5, { calls: { first: "bash" } });
+	const timestamp = (first.message as AgentMessage).timestamp;
+	const step = (id: string, at?: number): OverlayMessage => ({
+		messageId: `m-${id}`,
+		ended: true,
+		message: { role: "assistant", timestamp: at, content: [{ type: "toolCall", id, name: "bash" }] },
+	});
+	const untimed = step("first");
+	const a = step("a", timestamp);
+	const b = step("b", timestamp);
+	// Before the call's arguments are complete the only identity is its timestamp.
+	keys.note([streamed("m-a", timestamp)]);
+	keys.note([untimed, a, b]);
+	const second = assistant("two", "one", 5, { calls: { a: "bash" } });
+	const third = assistant("three", "two", 5, { calls: { b: "bash" } });
+	expect(pendingMessages([untimed, a, b], [first, second])).toEqual([b]);
+	keys.note([]);
+	expect(keys.entry(first)).toBe("live:m-first");
+	expect(keys.entry(second)).toBe("live:m-a");
+	expect(keys.entry(third)).toBe("live:m-b");
+	const text = assistant("text", "three", 5, { text: "done" });
+	expect(keys.entry(text)).toBe("text");
+	keys.note([streamed("m-text", timestamp)]);
+	expect(keys.entry(text)).toBe("live:m-text");
+	// Even where two saved text messages would otherwise have the same key, only one can take the claim.
+	expect(keys.entry(assistant("other", "text", 5, { text: "later" }))).toBe("other");
 });
 
 test("a message streamed again under a new id is drawn under the new one", () => {

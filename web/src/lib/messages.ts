@@ -387,17 +387,41 @@ export function isVisible(e: SessionEntry): boolean {
 	);
 }
 
-/** The timestamps of the messages a path holds: which streamed messages the saved transcript has by now. */
-export function savedTimestamps(path: SessionEntry[]): ReadonlySet<number> {
-	return timestamps.run(path);
+/** The first call identifies the whole assistant step, even if its time is absent or another step started that millisecond. */
+export function messageIdentity(message: AgentMessage): number | string | undefined {
+	if (message.role === "assistant" && Array.isArray(message.content)) {
+		for (const block of message.content) {
+			if (block?.type === "toolCall" && typeof block.id === "string" && block.id) return block.id;
+		}
+	}
+	return Number.isFinite(message.timestamp) ? message.timestamp : undefined;
 }
 
-const timestamps = new Fold<SessionEntry, Set<number>>(
-	() => new Set(),
+/** A prompt or tool result can have the very same time as the reply. Keep each role's identities separate. */
+export function hasSavedMessage(path: SessionEntry[], message: AgentMessage): boolean {
+	if (!path.length) return false;
+	const m =
+		message.role === "custom"
+			? (skillPromptOf(message, message as unknown as Record<string, unknown>) ?? message)
+			: message;
+	const id = messageIdentity(m);
+	return id !== undefined && saved.run(path).get(m.role)?.has(id) === true;
+}
+
+const saved = new Fold<SessionEntry, Map<string, Set<number | string>>>(
+	() => new Map(),
 	(seen, path, from) => {
 		for (let i = from; i < path.length; i++) {
-			const at = messageOf(path[i])?.timestamp;
-			if (at) seen.add(at);
+			const m = messageOf(path[i]);
+			if (!m) continue;
+			const id = messageIdentity(m);
+			if (id === undefined) continue;
+			let ids = seen.get(m.role);
+			if (!ids) {
+				ids = new Set();
+				seen.set(m.role, ids);
+			}
+			ids.add(id);
 		}
 		return seen;
 	},

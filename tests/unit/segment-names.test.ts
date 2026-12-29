@@ -84,6 +84,14 @@ test("a turn joined at its head and then grown at its end keeps one name", () =>
 	expect(show(segmenter, longer).keys).toEqual(["a4", "p1", "b1"]);
 });
 
+test("a step shared by successive windows keeps the turn open even after its original first step was retired", () => {
+	const segmenter = new Segmenter();
+	const name = show(segmenter, all.slice(0, 4)).keys[1];
+	expect(show(segmenter, all.slice(2, 5)).keys).toEqual([name]);
+	expect(show(segmenter, all.slice(4)).keys).toEqual([name, "p1", "b1"]);
+	expect(show(segmenter, all).positions.get(name)).toBe(1);
+});
+
 test("another path (the first row of the old first segment is not in it) is not the same turn", () => {
 	const segmenter = new Segmenter();
 	show(segmenter, all.slice(4));

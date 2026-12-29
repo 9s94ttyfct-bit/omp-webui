@@ -67,16 +67,20 @@ test("a token costs the page the same with hundreds of messages opened as with t
 	await costPerToken(page, tap, liveId, 30);
 	const latest = await costPerToken(page, tap, liveId, 150);
 	const shown = await segments.count();
-	// Every page of the history in ("Go to the first message" brings them all, and shows from the first), then every message mounted.
+	// Walk back, then through the held history. Only the vicinity of the viewport should still be mounted.
 	await page.getByTestId("show-first").click();
 	await expect(page.getByTestId("show-earlier")).toHaveCount(0, { timeout: 60_000 });
 	// Every window of what is held, one press at a time.
 	const later = page.getByTestId("show-later");
 	for (let n = 0; (await later.count()) > 0 && n < 100; n++) await later.click();
 	await expect(page.getByTestId("show-later")).toHaveCount(0);
+	await page.getByTestId("transcript").evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expect(page.locator(`[data-entry-id="t${TURNS - 1}r"]`)).toBeInViewport();
 	const opened = await segments.count();
 	const all = await costPerToken(page, tap, liveId, 150);
 	console.log(`ms per token: ${latest.toFixed(2)} with ${shown} messages, ${all.toFixed(2)} with ${opened}`);
-	expect(opened).toBeGreaterThan(shown * 10);
+	expect(opened).toBeLessThan(100);
 	expect(all).toBeLessThan(latest * 1.5 + 0.5);
 });

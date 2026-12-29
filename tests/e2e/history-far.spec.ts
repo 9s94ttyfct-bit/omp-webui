@@ -1,4 +1,5 @@
 import { appendFileSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import type { Route } from "@playwright/test";
 import { appReady } from "../support/live.ts";
 import {
 	answerText,
@@ -6,6 +7,11 @@ import {
 	type LongTurns,
 	longPrompt,
 	promptText,
+	readingPlace,
+	scrollToEntry,
+	settleTranscript,
+	showMore,
+	stepId,
 	writeLongConversation,
 	writeLongTurns,
 } from "../support/long-history.ts";
@@ -134,7 +140,7 @@ async function openHit(page: Page, title: string) {
 
 test("the header's cost at a hit far from the end is the whole file's, once its figures came", async ({ page }) => {
 	await page.goto(urlOf(cost));
-	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeInViewport();
 	const chip = page.getByTestId("session-cost");
 	await expect(chip).toContainText("0.06");
 	await expect(chip).not.toHaveAttribute("data-partial", "");
@@ -150,18 +156,18 @@ test("the header's cost at a hit far from the end is the whole file's, once its 
 test("the header's cost is the whole file's after the far end was let go", async ({ page }) => {
 	test.setTimeout(180_000);
 	await page.goto(urlOf(trimmed));
-	await expect(page.getByTestId("transcript").getByText(answerText(699))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(answerText(699))).toBeInViewport();
 	await expect(page.getByTestId("session-cost")).toContainText("0.14");
 	await page.getByTestId("show-first").click();
 	await expect(page.getByTestId("show-earlier")).toHaveCount(0, { timeout: 60_000 });
-	await expect(page.getByTestId("transcript").getByText(promptText(0))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(promptText(0))).toBeInViewport();
 	const chip = page.getByTestId("session-cost");
 	await expect.poll(async () => Number(await chip.getAttribute("data-cost")), { timeout: 15_000 }).toBeCloseTo(0.14, 3);
 });
 
 test("the composer at a hit before the model changed shows the model the conversation ends with", async ({ page }) => {
 	await page.goto(urlOf(model));
-	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeInViewport();
 	await expect(page.getByTestId("model-picker")).toContainText("opus");
 	await openHit(page, "Far model");
 	await expect(page.locator(`[data-entry-id="u${NEEDLE_TURN}"]`)).toHaveAttribute("data-focused", "true");
@@ -170,37 +176,37 @@ test("the composer at a hit before the model changed shows the model the convers
 
 test("Retry is the end of the conversation's, not of a window that stops at a failed turn", async ({ page }) => {
 	await page.goto(urlOf(retry));
-	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeInViewport();
 	await expect(page.getByTestId("retry-button")).toHaveCount(1);
-	await page.route(/view=after/, () => {});
+	const pending = Promise.withResolvers<Route>();
+	await page.route(/\/api\/family\?.*view=after/, (r) => pending.resolve(r), { times: 1 });
 	await openHit(page, "Far retry");
-	await expect(page.locator('[data-entry-id="u150"]')).toHaveAttribute("data-focused", "true");
-	await page.waitForTimeout(1500);
-	// Reveal what is held below the hit, up to the window's last message.
+	const hit = page.locator('[data-entry-id="u150"]');
+	await expect(hit).toHaveAttribute("data-focused", "true");
+	await expect(hit).toBeInViewport();
+	// Read to the last held failure, keeping the next server page on the wire.
 	const later = page.getByTestId("show-later");
-	for (
-		let i = 0;
-		i < 20 && /Show later/.test((await later.textContent({ timeout: 3000 }).catch(() => "")) ?? "");
-		i++
-	) {
-		await later.click();
-		await page.waitForTimeout(150);
+	while (Number(/\((\d+)\)/.exec((await later.textContent()) ?? "")?.[1]) > 0) {
+		await showMore(page, "later");
 	}
-	await page.waitForTimeout(500);
-	expect(await page.getByTestId("retry-button").count(), "Retry offered mid-conversation").toBe(0);
+	await later.click();
+	const route = await pending.promise;
+	await settleTranscript(page.getByTestId("transcript"));
+	await expect(page.getByTestId("msg-assistant").last()).toBeInViewport();
+	await expect(page.getByTestId("retry-button"), "Retry offered mid-conversation").toHaveCount(0);
+	await route.continue();
 });
 
-/** The older branch of the branched conversation: the hit is on it; then the pages below it, to the end of that branch. */
+/** Continue from the hit to the leaf of its branch without switching to the newer branch. */
 async function openOlderBranchEnd(page: Page) {
-	await openHit(page, "Far branched");
-	await expect(page.locator(`[data-entry-id="u${BRANCH_NEEDLE_TURN}"]`)).toHaveAttribute("data-focused", "true");
+	await expect(page.locator(`[data-entry-id="u${BRANCH_NEEDLE_TURN}"]`)).toBeInViewport();
 	const later = page.getByTestId("show-later");
-	for (let i = 0; i < 60 && (await later.count()) > 0; i++) {
-		await later.click().catch(() => {});
-		await page.waitForTimeout(200);
-	}
+	for (let i = 0; i < 12 && (await later.count()); i++) await showMore(page, "later");
 	await expect(later).toHaveCount(0);
-	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeVisible();
+	await page.getByTestId("transcript").evaluate((el) => {
+		el.scrollTop = el.scrollHeight;
+	});
+	await expect(page.getByTestId("transcript").getByText(answerText(299))).toBeInViewport();
 }
 
 test("the header's cost on an older branch is the whole file's, at a hit and at the branch's end", async ({ page }) => {
@@ -225,35 +231,40 @@ test("the composer on an older branch shows the model of the file's last entry, 
 	await expect(page.getByTestId("model-picker")).toContainText("opus");
 });
 
-test("the long turn a reader is going up through is not let go when the page above it joins", async ({ page }) => {
-	test.setTimeout(180_000);
-	const before = { count: 0 };
+test("an expanded giant turn is still open when the reader scrolls into the previous turn and back", async ({
+	page,
+}) => {
+	let pages = 0;
 	page.on("request", (r) => {
 		const u = new URL(r.url());
-		if (u.pathname === "/api/family" && u.searchParams.get("view") === "before") before.count++;
+		if (u.pathname === "/api/family" && u.searchParams.get("view") === "before") pages++;
 	});
 	await page.goto(urlOf(giant));
-	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText("Long run 6 is done.")).toBeVisible();
-	await transcript.hover();
-	await page.mouse.wheel(0, -40);
-	let insideTurn = false;
-	let vanishedAt = -1;
-	for (let round = 0; round < 600; round++) {
-		await page.mouse.wheel(0, -500);
-		await page.waitForTimeout(250);
-		// One look at the page, not three: pages keep joining while the reader goes up, and three counts made one after another
-		// can see the turn's prompt before the page above came and the turn before it after, a turn that never went.
-		const { hasPrompt, hasSteps, hasOlder } = await page.evaluate(() => ({
-			hasPrompt: document.querySelector('[data-entry-id="u3"]') !== null,
-			hasSteps: document.querySelector('[data-segment^="s3_"]') !== null,
-			hasOlder: document.querySelector('[data-entry-id="u2"]') !== null,
-		}));
-		if (hasPrompt || hasSteps) insideTurn = true;
-		if (hasOlder && !hasPrompt && insideTurn && vanishedAt < 0) vanishedAt = before.count;
-		if (hasOlder && round > 20 && before.count > 0) break;
+	const view = page.getByTestId("transcript");
+	await expect(view.getByText("Long run 6 is done.")).toBeInViewport();
+	// The first summary is the part of turn 3 held at the head of the initial history window.
+	await view.getByTestId("work-summary").first().click();
+	let oldest = 700;
+	for (let n = 0; n < 20; n++) {
+		await view.evaluate((el) => {
+			el.scrollTop = 0;
+		});
+		const place = await readingPlace(view);
+		if (!place.id.startsWith("s3_")) break;
+		const step = Number(place.id.slice(3));
+		expect(step, "newly revealed work is earlier than the previous page").toBeLessThan(oldest);
+		oldest = step;
+		await showMore(page, "earlier");
 	}
-	expect(insideTurn, "the reader was inside the long turn").toBe(true);
-	expect(vanishedAt, "the long turn disappeared while the reader went up out of it").toBe(-1);
-	expect(longPrompt(3)).toContain("Long run 3");
+	expect(oldest).toBeLessThan(700);
+	expect(pages).toBeGreaterThan(1);
+	await scrollToEntry(view, "u3", "later");
+	await expect(view.getByText(longPrompt(3))).toBeInViewport();
+	// The prompt can be the page boundary even when the previous turn is already prefetched.
+	if (await view.getByTestId("show-earlier").count()) await showMore(page, "earlier");
+	await scrollToEntry(view, "u2", "earlier");
+	await expect(view.getByText(longPrompt(2))).toBeInViewport();
+	// An offscreen row can be unmounted, but the expanded work must be there again on return.
+	await scrollToEntry(view, stepId(3, 0), "later");
+	await expect(view.locator(`[data-entry-id="${stepId(3, 0)}"]`).getByTestId("tool-card")).toBeInViewport();
 });

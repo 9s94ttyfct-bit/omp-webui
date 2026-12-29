@@ -1,6 +1,7 @@
 import { rmSync } from "node:fs";
 import { type ChatTurn, writeChatSession } from "../support/chat-session.ts";
 import { appReady } from "../support/live.ts";
+import { expectSamePlace, readingPlace, scrollToEntry, showMore } from "../support/long-history.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
@@ -30,15 +31,6 @@ async function pickHit(page: Page, needle: string) {
 	await hit.click();
 }
 
-const prompts = (page: Page) => page.getByTestId("msg-user");
-
-const offsetOf = (page: Page, entry: string): Promise<number> =>
-	page.evaluate((id) => {
-		const view = document.querySelector('[data-testid="transcript"]') as HTMLElement;
-		const el = view.querySelector(`[data-entry-id="${id}"]`) as HTMLElement;
-		return el.getBoundingClientRect().top - view.getBoundingClientRect().top;
-	}, entry);
-
 test("a hit near the start mounts a window around it, Show later adds more below without moving the reader, and scroll-to-bottom shows the latest", async ({
 	page,
 }) => {
@@ -55,8 +47,8 @@ test("a hit near the start mounts a window around it, Show later adds more below
 		await expect(hit).toHaveAttribute("data-focused", "true");
 		await expect(hit).toBeInViewport();
 
-		// 3 messages above the hit, 30 below: 17 prompts of 400, not the 380 between the hit and the latest.
-		await expect(prompts(page)).toHaveCount(17);
+		const view = page.getByTestId("transcript");
+		expect(await view.getByTestId("msg-user").count()).toBeLessThan(40);
 		const later = page.getByTestId("show-later");
 		await expect(later).toBeVisible();
 		// What is held below the window: the page the server answered around the hit (a window of the history, not the file).
@@ -69,18 +61,18 @@ test("a hit near the start mounts a window around it, Show later adds more below
 		// The reader is at the end of the window, where the button is. One step of 30 more messages (15 prompts) goes
 		// below it, and the last message on screen has not moved.
 		await later.scrollIntoViewIfNeeded();
-		const before = await offsetOf(page, "t35r");
-		await later.click();
-		await expect(prompts(page)).toHaveCount(32);
+		const before = await readingPlace(view, '[data-entry-id="t35r"]');
+		await showMore(page, "later");
 		await expect(later).toHaveText(`Show later messages (${held - 30})`);
-		expect(Math.abs((await offsetOf(page, "t35r")) - before)).toBeLessThan(2);
-		await expect(page.locator('[data-entry-id="t36p"]')).toBeAttached();
+		await expectSamePlace(view, before);
+		await scrollToEntry(view, "t36p", "later");
+		await scrollToEntry(view, "t50r", "later");
 
 		// The latest messages are one click away, and then there is no later window.
 		await page.getByRole("button", { name: "Scroll to bottom" }).click();
 		await expect(page.locator('[data-entry-id="t399r"]')).toBeInViewport();
 		await expect(page.getByTestId("show-later")).toHaveCount(0);
-		await expect(prompts(page)).toHaveCount(15);
+		expect(await page.getByTestId("msg-user").count()).toBeLessThan(40);
 	} finally {
 		rmSync(file, { force: true });
 	}
@@ -96,7 +88,7 @@ test("a hit among the latest messages shows them as it always did, with no Show 
 		await expect(hit).toHaveAttribute("data-focused", "true");
 		await expect(hit).toBeInViewport();
 		await expect(page.getByTestId("show-later")).toHaveCount(0);
-		await expect(prompts(page)).toHaveCount(15);
+		expect(await page.getByTestId("msg-user").count()).toBeLessThan(40);
 	} finally {
 		rmSync(file, { force: true });
 	}

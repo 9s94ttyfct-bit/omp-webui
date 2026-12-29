@@ -56,7 +56,15 @@ async function runTurn(page: Page, tap: SocketTap, liveId: string) {
 	}
 	save(all.length);
 	await expect(page.getByText("Everything is done.")).toBeVisible();
-	return { frame, card: (i: number) => page.locator('[data-testid="tool-card"]', { hasText: `run fold-t${i}` }) };
+	const next = () => {
+		all.push(
+			user("queued", "fold-final", 20, "Queued work"),
+			assistant("queued-step", "queued", 21, { text: "Starting queued work" }),
+		);
+		frame({ type: "agent_start" });
+		save(all.length);
+	};
+	return { frame, next, card: (i: number) => page.locator('[data-testid="tool-card"]', { hasText: `run fold-t${i}` }) };
 }
 
 async function open(page: Page, n: number, title: string) {
@@ -81,7 +89,7 @@ async function readTo(page: Page, card: Locator): Promise<void> {
 		});
 	await scroller(page).hover();
 	await page.mouse.wheel(0, (await offset()) - 40);
-	await expect.poll(offset).toBeLessThan(60);
+	await expect.poll(async () => Math.abs((await offset()) - 40)).toBeLessThan(20);
 }
 
 test("a turn that ends under a reader who scrolled up into it stays open: the card they read does not move", async ({
@@ -154,6 +162,17 @@ test("a reader a little short of the end when the turn ends is not at it: the tu
 		el.scrollTop = el.scrollHeight;
 	});
 	await expect(summary(page)).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a queued follow-up cannot fold the previous step being read", async ({ page }) => {
+	const { tap, liveId } = await open(page, 0x96, "Queued fold probe");
+	const { frame, card, next } = await runTurn(page, tap, liveId);
+	await readTo(page, card(2));
+	frame({ type: "agent_end" });
+	await expect(summary(page)).toHaveAttribute("aria-expanded", "true");
+	next();
+	await expect(page.getByText("Starting queued work")).toBeAttached();
+	await expect(card(2)).toBeInViewport();
 });
 
 test("a reader who follows the end sees the turn fold when it ends", async ({ page }) => {

@@ -10,8 +10,10 @@ import type { Queue } from "../lib/compact-queue.ts";
 import {
 	type AgentMessage,
 	type ContentBlock,
+	hasSavedMessage,
 	isAgentMessage,
 	blocks as messageBlocks,
+	messageIdentity,
 	messageOf,
 	type RetryRecovery,
 } from "../lib/messages.ts";
@@ -325,8 +327,8 @@ export interface LiveState {
 	/**
 	 * The process's `LiveInfo.revision` as of what this page has read of its entries: `entries` can hold nothing omp has
 	 * rewritten since, so an attach that finds the same revision reads only what came after the last one. Moved by the
-	 * frames this page hears (each is stamped with it) and set by a full read; null while the page does not know (never
-	 * read, or a full read is pending), in which case an attach reads everything again and frames do not move it.
+	 * frames this page hears (each is stamped with it) and set by a resync; null while the page does not know (never
+	 * read, or a resync is pending), in which case an attach replays the tail again and frames do not move it.
 	 */
 	revision: number | null;
 	/**
@@ -442,6 +444,9 @@ export function leaveSession(s: LiveState): LiveState {
 		...s,
 		goal: null,
 		continuing: false,
+		entries: [],
+		leafId: null,
+		revision: null,
 		subagents: {},
 		tools: {},
 		overlay: [],
@@ -1127,7 +1132,32 @@ export function applyFrame(s: LiveState, f: OmpFrame): LiveState {
 	}
 }
 
-/** After a durable refresh, drop overlays whose messages are now in `entries`. */
-export function settleOverlay(s: LiveState, endedBefore: Set<string>): OverlayMessage[] {
-	return s.overlay.filter((o) => !(o.ended && endedBefore.has(o.messageId)));
+/** Only a finished, identifiable assistant reply needs a saved replacement. Interrupted attempts may never have one. */
+export function awaitsEntry({ ended, message }: OverlayMessage): boolean {
+	return (
+		ended &&
+		message.role === "assistant" &&
+		messageIdentity(message) !== undefined &&
+		Boolean(message.content?.length) &&
+		message.stopReason !== "aborted" &&
+		message.stopReason !== "error" &&
+		message.display !== false
+	);
+}
+
+/**
+ * A successful read is not proof that omp has saved a reply yet. Keep it until the entries actually contain it. For
+ * transient messages a read after their end is enough. A message that ended during this read gets a read of its own.
+ */
+export function settleOverlay(
+	overlay: OverlayMessage[],
+	before: OverlayMessage[],
+	entries: SessionEntry[],
+): OverlayMessage[] {
+	if (!before.length || !overlay.length) return overlay;
+	const previous = before === overlay ? null : new Set(before);
+	const left = overlay.filter(
+		(o) => !o.ended || (previous && !previous.has(o)) || (awaitsEntry(o) && !hasSavedMessage(entries, o.message)),
+	);
+	return left.length === overlay.length ? overlay : left;
 }

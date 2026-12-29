@@ -57,7 +57,7 @@ test("the figures of the whole file that failed once are asked for again, and th
 	});
 	await page.goto(urlOf(failed));
 	await appReady(page);
-	await expect(page.getByTestId("transcript").getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(answerText(TURNS - 1))).toBeInViewport();
 	const cost = page.getByTestId("session-cost");
 	// The first answer was a failure: what is shown is the part held, and says so.
 	await expect(cost).toHaveAttribute("data-partial", "");
@@ -84,7 +84,7 @@ test("figures that end at an entry the page does not hold are asked for again, a
 	});
 	await page.goto(urlOf(behind));
 	await appReady(page);
-	await expect(page.getByTestId("transcript").getByText(answerText(TURNS - 1))).toBeVisible();
+	await expect(page.getByTestId("transcript").getByText(answerText(TURNS - 1))).toBeInViewport();
 	const cost = page.getByTestId("session-cost");
 	await expect(cost).toHaveAttribute("data-partial", "");
 	await expect(cost).not.toHaveAttribute("data-partial", "", { timeout: 20_000 });

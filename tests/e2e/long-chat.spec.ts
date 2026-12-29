@@ -2,6 +2,7 @@ import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIXTURE_BUCKET, FIXTURE_CWD } from "../support/fixtures.ts";
 import { appReady } from "../support/live.ts";
+import { expectSamePlace, readingPlace, scrollToEntry, showMore } from "../support/long-history.ts";
 import { expect, test } from "./fixtures.ts";
 
 /**
@@ -119,9 +120,10 @@ const answer = (t: number) => `Answer ${t}: item ${t} is fine.`;
 test("a long conversation opens on its latest messages, with a small page", async ({ page }) => {
 	await page.goto(openUrl());
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answer(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answer(TURNS - 1))).toBeInViewport();
 	// The latest messages are there, the first are not, and the way to them is.
-	await expect(transcript.getByText(answer(TURNS - 10))).toHaveCount(1);
+	await scrollToEntry(transcript, `a${TURNS - 10}y`, "earlier");
+	await expect(transcript.getByText(answer(TURNS - 10))).toBeInViewport();
 	await expect(transcript.getByText("Long conversation turn 0:")).toHaveCount(0);
 	await expect(page.getByTestId("show-earlier")).toContainText(/Show earlier messages \(\d+\)/);
 	const elements = await transcript.evaluate((el) => el.getElementsByTagName("*").length);
@@ -134,7 +136,7 @@ test("Show earlier messages adds earlier ones above without moving what is being
 }) => {
 	await page.goto(openUrl());
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answer(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answer(TURNS - 1))).toBeInViewport();
 	await transcript.evaluate((el) => {
 		el.scrollTop = 0;
 	});
@@ -144,28 +146,20 @@ test("Show earlier messages adds earlier ones above without moving what is being
 	const more = page.getByTestId("show-earlier");
 	await expect(more).toBeVisible();
 
-	// The first message on screen, and where it sits in the window. A row slides in for 180 ms when it mounts
-	// (`fade-in`, a 4 px translate that any box read meanwhile includes) and this is read a few dozen ms after the
-	// page mounted, so wait for the message to arrive: what must not move is the layout, not the slide.
-	const shown = page.getByTestId("msg-user").first();
-	await shown.evaluate(async (el) => {
-		await Promise.all(el.getAnimations().map((a) => a.finished));
-	});
-	const entry = await shown.getAttribute("data-entry-id");
-	const top = async () => (await page.locator(`[data-entry-id="${entry}"]`).boundingBox())?.y ?? Number.NaN;
-	const before = await top();
-	const countBefore = await page.getByTestId("msg-user").count();
-
-	await more.click();
-	await expect.poll(() => page.getByTestId("msg-user").count()).toBeGreaterThan(countBefore);
-	// What was on screen stays where it was; the new messages are above it.
-	expect(Math.abs((await top()) - before)).toBeLessThan(3);
+	const place = await readingPlace(transcript);
+	await showMore(page, "earlier");
+	await expectSamePlace(transcript, place);
 	expect(await transcript.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
-	// Keep going: the first message of the conversation comes, and the button goes.
-	while (await more.isVisible()) await more.click();
-	await expect(transcript.getByText("Long conversation turn 0:")).toHaveCount(1);
-	await expect(page.getByTestId("msg-user")).toHaveCount(TURNS);
+	// Visit the beginning rather than expecting it to remain mounted while reading later messages.
+	for (let n = 0; n < 5 && (await more.count()); n++) await showMore(page, "earlier");
+	await expect(more).toHaveCount(0);
+	await transcript.evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	await expect(transcript.getByText("Long conversation turn 0:")).toBeInViewport();
+	await expect(transcript.getByText(answer(TURNS - 1))).toHaveCount(0);
+	expect(await transcript.getByTestId("msg-user").count()).toBeLessThan(TURNS / 2);
 });
 
 test("Go to the first message shows the start of a long conversation in one click, and the latest is one click back", async ({
@@ -173,7 +167,7 @@ test("Go to the first message shows the start of a long conversation in one clic
 }) => {
 	await page.goto(openUrl());
 	const transcript = page.getByTestId("transcript");
-	await expect(transcript.getByText(answer(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answer(TURNS - 1))).toBeInViewport();
 	await page.getByTestId("show-first").click();
 	// The first messages are drawn from the top of the view, not the ones the reader was at.
 	const first = transcript.getByText("Long conversation turn 0:");
@@ -185,7 +179,7 @@ test("Go to the first message shows the start of a long conversation in one clic
 	await expect(page.getByTestId("show-later")).toContainText(/Show later messages \(\d+\)/);
 	await expect(transcript.getByText(answer(TURNS - 1))).toHaveCount(0);
 	await page.getByRole("button", { name: "Scroll to bottom" }).click();
-	await expect(transcript.getByText(answer(TURNS - 1))).toBeVisible();
+	await expect(transcript.getByText(answer(TURNS - 1))).toBeInViewport();
 });
 
 test("a search hit among the earlier messages is shown, scrolled to and highlighted", async ({ page }) => {
@@ -199,5 +193,7 @@ test("a search hit among the earlier messages is shown, scrolled to and highligh
 	await expect(target).toBeInViewport();
 	await expect(page.getByTestId("chat-title")).toBeVisible();
 	// The messages around it are there to scroll through.
-	await expect(page.getByTestId("transcript").getByText(answer(2))).toHaveCount(1);
+	const transcript = page.getByTestId("transcript");
+	await scrollToEntry(transcript, "a2y", "earlier");
+	await expect(transcript.getByText(answer(2))).toBeInViewport();
 });

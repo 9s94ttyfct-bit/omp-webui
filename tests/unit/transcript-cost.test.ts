@@ -1,11 +1,12 @@
 import "./browser-globals.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { SessionEntry } from "../../shared/protocol.ts";
-import { pinnedRange, sameTurn, windowAround, windowOf, windowStart } from "../../web/src/components/AgentTurn.tsx";
+import { describeTurn, sameTurn } from "../../web/src/components/AgentTurn.tsx";
 import { sameRow } from "../../web/src/components/Message.tsx";
-import type { AgentMessage } from "../../web/src/lib/messages.ts";
+import { type AgentMessage, isVisible } from "../../web/src/lib/messages.ts";
 import { indexTree } from "../../web/src/lib/tree.ts";
 import { type Segment, segmentTranscript, shareSegments } from "../../web/src/lib/turns.ts";
+import { visibleRange } from "../../web/src/lib/virtual-range.ts";
 import { applyFrame, initialLive, type ToolExec } from "../../web/src/store/live.ts";
 import { installGlobals, restoreGlobals } from "./browser-globals.ts";
 
@@ -56,73 +57,29 @@ function conversation(steps: number): SessionEntry[] {
 }
 const split = (rows: SessionEntry[]): Segment[] => segmentTranscript(rows, indexTree(rows));
 
-test("a turn of thousands of rows draws a few dozen, and its window moves a block at a time", () => {
-	// Shown whole while it fits.
-	expect(windowStart(40, 60)).toBe(0);
-	expect(windowStart(60, 60)).toBe(0);
-	expect(windowStart(119, 60)).toBe(0);
-	// Then the last 60 or a block more, so the first row drawn does not change with every row added.
-	expect(windowStart(120, 60)).toBe(60);
-	expect(windowStart(150, 60)).toBe(60);
-	expect(windowStart(179, 60)).toBe(60);
-	expect(windowStart(180, 60)).toBe(120);
-	// What is drawn is never more than two blocks, however long the turn.
-	for (const total of [500, 3448, 10_000]) expect(total - windowStart(total, 60)).toBeLessThan(120);
-	// "Show earlier steps" asks for a block more, and gets it.
-	expect(windowStart(3448, 60 + 60)).toBe(windowStart(3448, 60) - 60);
-});
-
-test("what streams at the end of a turn is windowed with its rows: a page behind the run draws no more for it", () => {
-	// A page behind a fast run reads the entries back late, and the messages it has not saved pile up at the end. A CI
-	// runner's page drew 151 rows of a turn for a moment: a window of the saved ones, and about thirty streamed after it.
-	for (const saved of [0, 59, 119, 120, 600, 3448])
-		for (const streamed of [0, 1, 2, 30, 61, 200]) {
-			const w = windowOf(saved, streamed, 60);
-			const drawn = saved - w.savedFrom + streamed - w.streamedFrom;
-			expect(drawn, `${saved} saved, ${streamed} streaming`).toBeLessThan(120);
-			expect(w.start).toBe(windowStart(saved + streamed, 60));
-		}
-	// A message that is saved leaves the end and joins the rows: the window stays where it was.
-	expect(windowOf(179, 1, 60)).toEqual(windowOf(180 - 30, 30, 60));
-	expect(windowOf(179, 1, 60).start).toBe(windowOf(180, 0, 60).start);
-	// A few streamed messages after a short turn: everything is drawn.
-	expect(windowOf(40, 2, 60)).toEqual({ start: 0, savedFrom: 0, streamedFrom: 0 });
-	// More streamed than the window holds: the saved rows are not drawn, and only the last of what streams is.
-	expect(windowOf(10, 200, 60)).toEqual({ start: 120, savedFrom: 10, streamedFrom: 110 });
-});
-
-test("a search hit among the rows that are not drawn gets a block of rows of its own, not everything from there to the end", () => {
-	// Drawn already: nothing to do.
-	expect(windowAround(3448, 60, 3440)).toBeNull();
-	expect(windowAround(3448, 60, windowStart(3448, 60))).toBeNull();
-	expect(windowAround(100, 60, 5)).toBeNull();
-	expect(windowAround(3448, 60, -1)).toBeNull();
-	// Hidden: the block it is in, with a few rows before it and at most two blocks in all.
-	expect(windowAround(3448, 60, 100)).toEqual({ from: 60, to: 180 });
-	expect(windowAround(3448, 60, 62)).toEqual({ from: 0, to: 120 });
-	expect(windowAround(3448, 60, 1000)).toEqual({ from: 960, to: 1080 });
-	for (const hit of [0, 3, 59, 60, 61, 62, 63, 500, 3000]) {
-		const w = windowAround(3448, 60, hit);
-		if (!w) continue;
-		expect(w.from).toBeLessThanOrEqual(hit);
-		expect(w.to).toBeGreaterThan(hit);
-		expect(w.to - w.from).toBeLessThanOrEqual(120);
+test("a step a reader is on stays reachable as the live turn grows and when it ends", () => {
+	for (const count of [119, 120, 3448]) {
+		const [, segment] = split(conversation(count).filter(isVisible));
+		if (segment.kind !== "turn") throw new Error("no turn");
+		const turn = segment.turn;
+		const open = describeTurn(turn, true, new Map(), {}, null, false);
+		expect(open.rows[2].id).toBe("a2");
+		expect(open.rows.at(-1)?.id).toBe(`a${count - 1}`);
+		const held = describeTurn(turn, false, new Map(), {}, true, false);
+		expect(held.rows[2].id).toBe("a2");
+		const folded = describeTurn(turn, false, new Map(), {}, null, false);
+		expect(folded.rows.some((e) => e.id === "a2")).toBe(false);
+		expect(folded.rows.at(-1)?.id).toBe(`a${count - 1}`);
 	}
-	// Near the end of a turn that is not long: the window stops at the last row.
-	expect(windowAround(130, 60, 20)).toEqual({ from: 0, to: 120 });
 });
 
-test("a window kept for a hit is found among the rows by its ids, so it stays where it is as the turn grows", () => {
-	const rows = Array.from({ length: 300 }, (_, i) => ({ id: `r${i}` }));
-	expect(pinnedRange(rows, { from: "r60", to: "r179" })).toEqual({ start: 60, end: 180 });
-	expect(pinnedRange(rows, { from: "r60", to: null })).toEqual({ start: 60, end: 300 });
-	// More rows are added at the end: the window did not move.
-	const grown = [...rows, ...Array.from({ length: 50 }, (_, i) => ({ id: `n${i}` }))];
-	expect(pinnedRange(grown, { from: "r60", to: "r179" })).toEqual({ start: 60, end: 180 });
-	// Its first row is gone (another branch): no window.
-	expect(pinnedRange(rows, { from: "gone", to: null })).toBeNull();
-	// Its last row is gone: it reaches the end.
-	expect(pinnedRange(rows, { from: "r60", to: "gone" })).toEqual({ start: 60, end: 300 });
+test("a jump into a long transcript keeps active controls and a selection without mounting the intervening history", () => {
+	for (const count of [10_000, 100_000]) {
+		const range = { startIndex: 320, endIndex: 330, overscan: 5, count };
+		const mounted = visibleRange(range, [8, 321, count - 1], [305, 308]);
+		expect(mounted).toEqual([8, 305, 306, 307, 308, ...Array.from({ length: 21 }, (_, i) => 315 + i), count - 1]);
+		expect(visibleRange(range, [], null)).toEqual(Array.from({ length: 21 }, (_, i) => 315 + i));
+	}
 });
 
 test("a turn that has not changed is the same object when the transcript is split again after an entry is added", () => {
@@ -215,8 +172,8 @@ test("a turn is drawn again when one of its own tool calls changed, not for anot
 	const mine = { ...base, tools: { call1: exec("call1") } };
 	expect(sameTurn(base, mine)).toBe(false);
 	expect(sameTurn(base, { ...base, live: true })).toBe(false);
-	// The live turn gets its streaming messages as `tail`, a new element for every render: it is drawn for each.
-	expect(sameTurn({ ...base, tail: null }, { ...base, tail: null })).toBe(true);
+	// When the same turn receives new streaming rows the display must update.
+	expect(sameTurn(base, { ...base, overlay: [] })).toBe(false);
 });
 
 test("a process remembers the tools it is running and the last few it finished, not every one it ever ran", () => {

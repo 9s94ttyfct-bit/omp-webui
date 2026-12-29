@@ -20,6 +20,11 @@ export function rememberVisit(held: Held, reading: Reading): void {
 	let entries = held.entries.length + held.above.carry.length;
 	for (const member of held.members) if (member.file !== held.file) entries += member.entries.length;
 	for (const group of held.versions) entries += group.entries.length;
+	// A visit may also have a detached end for the same leaf. Charge it to the same cache budget and lifetime.
+	if (held.latest) {
+		entries += held.latest.entries.length + held.latest.above.carry.length;
+		for (const group of held.latest.versions) entries += group.entries.length;
+	}
 	recent.keep(key(held.file, held.asked), { held, reading }, entries);
 }
 

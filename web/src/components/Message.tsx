@@ -49,6 +49,7 @@ import { FileChips } from "./FileChips.tsx";
 import { CopyButton, Markdown } from "./Markdown.tsx";
 import { FallbackNote, LiveNoticeRow, NoteRow, RuleNote, TypedNote } from "./NoticeRows.tsx";
 import { RestartDivider } from "./RestartNotes.tsx";
+import { RowPart, useRowChoice, useRowDraft, useRowPin, useRowToggle } from "./RowState.tsx";
 import { SlashNotice } from "./SlashNotice.tsx";
 import { StartTime } from "./StartTime.tsx";
 import { ToolCard } from "./ToolCard.tsx";
@@ -140,7 +141,7 @@ function SiblingNav({
  */
 function InterviewChip({ request, text }: { request: InterviewRequest; text: string }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("instructions");
 	const id = useId();
 	return (
 		<div className="text-sm" data-testid="interview-chip">
@@ -156,7 +157,7 @@ function InterviewChip({ request, text }: { request: InterviewRequest; text: str
 					aria-expanded={open}
 					aria-controls={id}
 					data-testid="interview-instructions-toggle"
-					onClick={() => setOpen(!open)}
+					onClick={toggle}
 				>
 					<ChevronDown size={14} className={cx("transition-transform", open && "rotate-180")} />
 				</IconButton>
@@ -195,7 +196,7 @@ function SkillPromptText({ skill }: { skill: SkillInvocation }) {
 /** The text omp gave the model for the skill, folded under the bubble. */
 function SkillBody({ skill }: { skill: SkillInvocation }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("skill");
 	const id = useId();
 	if (!skill.body.trim()) return null;
 	const lines = skill.lineCount ?? skill.body.split("\n").length;
@@ -206,7 +207,7 @@ function SkillBody({ skill }: { skill: SkillInvocation }) {
 				aria-expanded={open}
 				aria-controls={id}
 				className="inline-flex items-center gap-1 rounded px-1 text-xs text-muted hover:text-fg"
-				onClick={() => setOpen((o) => !o)}
+				onClick={toggle}
 				data-testid="user-skill-body-toggle"
 			>
 				{open ? t("chat.userSkillHide") : t("chat.userSkillShow", { n: lines })}
@@ -227,13 +228,16 @@ function SkillBody({ skill }: { skill: SkillInvocation }) {
 
 function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) {
 	const t = useT();
-	const [editing, setEditing] = useState(false);
+	const [revision, setDraft] = useRowDraft();
+	const [openedHere, setOpenedHere] = useState(false);
+	const editing = revision !== null;
+	useRowPin(editing);
 	const text = textOf(message);
 	const interview = parseInterviewPrompt(text);
 	// What was typed, and the text files attached to it (#617): the files show as chips, and the edit is of the words
 	// alone. Copy and everything else keep the full text.
 	const { typed, files } = useMemo(() => userParts(text), [text]);
-	const [draft, setDraft] = useState(typed);
+	const draft = revision ?? typed;
 	const source = useCompletionSource();
 	// A `/name` omp would not run is held back, as the composer holds it: for this text, and the way it was to be sent.
 	const [held, setHeld] = useState<{ name: string; text: string; here: boolean } | null>(null);
@@ -248,7 +252,7 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 			return;
 		}
 		setHeld(null);
-		setEditing(false);
+		setDraft(null);
 		// The attached files' blocks are put back as they were: editing the words never loses them.
 		const next = editedMessage(draft.trim(), files);
 		if (here) actions.editHere?.(entry, next);
@@ -271,7 +275,7 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 						source={source}
 						aria-label={t("chat.userEditMessage")}
 						onChange={setDraft}
-						autoFocus
+						autoFocus={openedHere}
 						data-testid="user-edit-text"
 					/>
 					{actions.edit ? null : (
@@ -286,7 +290,7 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 							variant="ghost"
 							onClick={() => {
 								setHeld(null);
-								setEditing(false);
+								setDraft(null);
 							}}
 						>
 							{t("common.cancel")}
@@ -347,7 +351,7 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
 							size="sm"
 							onClick={() => {
 								setDraft(typed);
-								setEditing(true);
+								setOpenedHere(true);
 							}}
 						>
 							<Pencil size={14} />
@@ -371,10 +375,10 @@ function UserMessage({ entry, message, actions, siblings, readOnly }: RowProps) 
  * A thinking block: open while the model is thinking and folded once it answers, unless
  * Settings › Keep thinking expanded is on. A click always wins for that block.
  */
-function Thinking({ text, streaming }: { text: string; streaming?: boolean }) {
+function Thinking({ control, text, streaming }: { control: string; text: string; streaming?: boolean }) {
 	const t = useT();
 	const keepOpen = useApp((s) => s.keepThinkingOpen);
-	const [chosen, setChosen] = useState<boolean | null>(null);
+	const [chosen, setChosen] = useRowChoice(control);
 	const open = chosen ?? (keepOpen || Boolean(streaming));
 	return (
 		<div className="my-1.5" data-testid="thinking">
@@ -461,35 +465,36 @@ function AssistantMessage({ entry, message, toolResults, tools, actions, streami
 				</div>
 			) : null}
 			{bs.map((b, i) => {
+				// Within this message omp identifies a block by `contentIndex` (see `applyDelta`). Unlike the call id,
+				// it stays the same from the first frame of a pending call to the saved message.
 				const key = `${i}-${b.type}`;
 				// A thinking block omp marks `narration` is prose for the user: the answer, not the thought process.
 				if (b.type === "thinking" && b.narration)
 					return b.thinking?.trim() ? <Markdown key={key} text={b.thinking} /> : null;
 				if (b.type === "thinking" && b.thinking?.trim())
-					return <Thinking key={key} text={b.thinking} streaming={streaming && i === bs.length - 1} />;
+					return <Thinking key={key} control={key} text={b.thinking} streaming={streaming && i === lastBlock} />;
 				if (b.type === "text" && b.text)
 					return <Markdown key={key} text={b.text} caret={writing && i === lastBlock ? motion : null} />;
 				if (b.type === "toolCall" && b.id) {
 					const result = toolResults.get(b.id);
 					const exec = tools[b.id];
 					const ask = b.name === "ask" ? answeredAsk(b.arguments, result, exec) : null;
-					// Keyed by its place, like the other blocks: while the arguments stream the call has a stand-in id
-					// (`pending-<i>`, see `applyDelta`). An ask's raw card keeps that key next to its exchange.
 					const card = (
-						<ToolCard
-							key={key}
-							id={b.id}
-							name={b.name ?? "tool"}
-							args={b.arguments}
-							result={result}
-							exec={exec}
-							idle={idle}
-							hideContent={ask?.hideToolContent}
-							calledAt={message.completedAt}
-							paused={actions.paused}
-							onOpenSubagent={actions.openSubagent}
-							subagentOwner={actions.subagentOwner}
-						/>
+						<RowPart key={key} id={key}>
+							<ToolCard
+								id={b.id}
+								name={b.name ?? "tool"}
+								args={b.arguments}
+								result={result}
+								exec={exec}
+								idle={idle}
+								hideContent={ask?.hideToolContent}
+								calledAt={message.completedAt}
+								paused={actions.paused}
+								onOpenSubagent={actions.openSubagent}
+								subagentOwner={actions.subagentOwner}
+							/>
+						</RowPart>
 					);
 					return ask ? (
 						<Fragment key={key}>

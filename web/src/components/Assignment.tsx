@@ -4,6 +4,7 @@ import "../i18n/later.ts";
 import { useT } from "../i18n/index.ts";
 import { type Assignment, type TaskItem, taskItemsOf } from "../lib/subagent-assignment.ts";
 import { CopyButton, Markdown } from "./Markdown.tsx";
+import { RowPart, useRowToggle } from "./RowState.tsx";
 import { Badge, cx } from "./ui.tsx";
 
 /**
@@ -18,9 +19,9 @@ const CUT = "max-h-48 overflow-hidden";
 const FADE = "[mask-image:linear-gradient(to_bottom,black_70%,transparent)]";
 
 /** `children` (the rendered text), cut to a few lines with a "Show more" when they do not fit. */
-function Clipped({ text, children }: { text: string; children: ReactNode }) {
+function Clipped({ control, text, children }: { control: string; text: string; children: ReactNode }) {
 	const t = useT();
-	const [full, setFull] = useState(false);
+	const [full, toggle] = useRowToggle(control);
 	const [clipped, setClipped] = useState(false);
 	const box = useRef<HTMLDivElement>(null);
 	// Whether the text is taller than the box it is cut to; measured while it is cut, kept while it is open.
@@ -38,13 +39,13 @@ function Clipped({ text, children }: { text: string; children: ReactNode }) {
 			>
 				{children}
 			</div>
-			{clipped ? (
+			{clipped || full ? (
 				<button
 					type="button"
 					className="inline-flex min-h-6 items-center text-xs text-accent hover:underline"
 					aria-expanded={full}
 					data-testid="assignment-more"
-					onClick={() => setFull((f) => !f)}
+					onClick={toggle}
 				>
 					{full ? t("panel.agentTextLess") : t("panel.agentTextMore")}
 				</button>
@@ -62,7 +63,7 @@ function TaskText({ text }: { text: string }) {
 				<h4 className="text-xs font-medium text-faint">{t("panel.agentTask")}</h4>
 				<CopyButton text={text} label={t("panel.agentCopyTask")} />
 			</div>
-			<Clipped text={text}>
+			<Clipped control="full-task" text={text}>
 				<Markdown text={text} />
 			</Clipped>
 		</section>
@@ -72,7 +73,7 @@ function TaskText({ text }: { text: string }) {
 /** The context every subagent of the call got: the same text for each, so it stays closed until asked for. */
 function ContextText({ text }: { text: string }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("context");
 	return (
 		<section data-testid="assignment-context">
 			<div className="flex items-center justify-between">
@@ -80,7 +81,7 @@ function ContextText({ text }: { text: string }) {
 					type="button"
 					className="inline-flex min-h-6 items-center gap-1 text-xs font-medium text-faint hover:text-fg"
 					aria-expanded={open}
-					onClick={() => setOpen((o) => !o)}
+					onClick={toggle}
 				>
 					<ChevronRight size={12} className={cx("shrink-0 transition-transform", open && "rotate-90")} />
 					{t("panel.agentContext")}
@@ -88,7 +89,7 @@ function ContextText({ text }: { text: string }) {
 				<CopyButton text={text} label={t("panel.agentCopyContext")} />
 			</div>
 			{open ? (
-				<Clipped text={text}>
+				<Clipped control="full-context" text={text}>
 					<Markdown text={text} />
 				</Clipped>
 			) : null}
@@ -153,7 +154,7 @@ function previewOf(task: string): string {
 
 function TaskItemRow({ item, index, onOpen }: { item: TaskItem; index: number; onOpen?: () => void }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("assignment");
 	return (
 		<li data-testid="task-item" data-name={item.name}>
 			<button
@@ -162,7 +163,7 @@ function TaskItemRow({ item, index, onOpen }: { item: TaskItem; index: number; o
 				aria-expanded={open}
 				onClick={() => {
 					if (!open) onOpen?.();
-					setOpen(!open);
+					toggle();
 				}}
 			>
 				<ChevronRight size={12} className={cx("shrink-0 text-faint transition-transform", open && "rotate-90")} />
@@ -197,7 +198,9 @@ export function TaskAssignments({ args, details, onOpen }: { args: unknown; deta
 		>
 			{items.map((item, i) => (
 				// biome-ignore lint/suspicious/noArrayIndexKey: an item is its place in the call; names may repeat or not yet exist
-				<TaskItemRow key={i} item={item} index={i} onOpen={onOpen} />
+				<RowPart key={i} id={`assignment-${i}`}>
+					<TaskItemRow item={item} index={i} onOpen={onOpen} />
+				</RowPart>
 			))}
 		</ul>
 	);

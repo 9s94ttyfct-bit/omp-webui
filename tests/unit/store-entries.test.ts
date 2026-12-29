@@ -1,5 +1,5 @@
 import "./browser-globals.ts";
-import { afterAll, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { LiveInfo, SessionEntry, SessionSummary } from "../../shared/protocol.ts";
 import type { Answer } from "../../web/src/lib/answer.ts";
 import { api } from "../../web/src/lib/api.ts";
@@ -135,6 +135,189 @@ test("a pull that brings entries adds them after what the page has", async () =>
 	expect(ids()).toEqual(["a", "b"]);
 	expect(useApp.getState().lives.L1.leafId).toBe("b");
 });
+
+const answerMessage = {
+	role: "assistant",
+	timestamp: 42,
+	content: [{ type: "text", text: "the answer" }],
+	stopReason: "stop",
+};
+const prompt = { ...entry("u", null), message: { role: "user", timestamp: 42, content: "question" } };
+const savedReply = { ...entry("a", "u"), message: answerMessage };
+
+function endMessage(message: Record<string, unknown>, messageId = "reply") {
+	onServer({ t: "frame", liveId: "L1", frame: { type: "message_end", messageId, message } });
+}
+
+/** The prompt is already saved; the first read after the reply ends still has just the prompt. */
+async function withSlowSave(run: () => Promise<void>) {
+	const { connected, syncSignal } = useApp.getState();
+	const round = new AbortController();
+	useApp.setState({
+		connected: true,
+		syncSignal: round.signal,
+		lives: { L1: { ...initialLive(info), entries: [prompt], leafId: "u" } },
+	});
+	answer = () => ({ entries: [], leafId: "u" });
+	jest.useFakeTimers();
+	try {
+		await run();
+	} finally {
+		round.abort();
+		jest.useRealTimers();
+		useApp.setState({ connected, syncSignal });
+	}
+}
+
+test("message_end keeps an answer through an unchanged read, then picks up its saved row without another event", () =>
+	withSlowSave(async () => {
+		endMessage(answerMessage);
+		await drain();
+		expect(useApp.getState().lives.L1.overlay.map((o) => o.message)).toEqual([answerMessage]);
+		answer = () => ({ entries: [savedReply], leafId: "a" });
+		jest.advanceTimersByTime(10_000);
+		await drain();
+		expect(ids()).toEqual(["u", "a"]);
+		expect(useApp.getState().lives.L1.overlay).toEqual([]);
+		expect(useApp.getState().lives.L1.leafId).toBe("a");
+		expect(sent).toEqual([
+			{ type: "get_entries", since: "u" },
+			{ type: "get_entries", since: "u" },
+		]);
+	}));
+
+test("a missing reply stays visible after bounded reads; an unrelated refresh can still finish the handoff", () =>
+	withSlowSave(async () => {
+		endMessage(answerMessage);
+		await drain();
+		for (let i = 0; i < 10; i++) {
+			jest.advanceTimersByTime(60_000);
+			await drain();
+		}
+		expect(entriesCalls().length).toBeGreaterThan(1);
+		expect(entriesCalls().length).toBeLessThan(10);
+		expect(useApp.getState().lives.L1.overlay.map((o) => o.message)).toEqual([answerMessage]);
+		answer = () => ({ entries: [savedReply], leafId: "a" });
+		const done = refreshEntries("L1");
+		await drain();
+		await done;
+		expect(ids()).toEqual(["u", "a"]);
+		expect(useApp.getState().lives.L1.overlay).toEqual([]);
+	}));
+
+test("an untimed tool step waits for the saved call, not a different tool's result", () =>
+	withSlowSave(async () => {
+		const step = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "bash-1" }] };
+		answer = () => ({
+			entries: [{ ...entry("r", "u"), message: { role: "toolResult", toolCallId: "another" } }],
+			leafId: "r",
+		});
+		endMessage(step);
+		await drain();
+		expect(useApp.getState().lives.L1.overlay.map((o) => o.message)).toEqual([step]);
+		answer = () => ({
+			entries: [{ ...entry("call", "r"), message: { ...step, timestamp: 42 } }],
+			leafId: "call",
+		});
+		jest.advanceTimersByTime(10_000);
+		await drain();
+		expect(ids()).toEqual(["u", "r", "call"]);
+		expect(useApp.getState().lives.L1.overlay).toEqual([]);
+	}));
+
+test("transient, interrupted and unidentifiable messages do not leave ghost replies or start a poll", () =>
+	withSlowSave(async () => {
+		endMessage({ role: "custom", timestamp: 5, content: "notice" }, "notice");
+		endMessage({ ...answerMessage, stopReason: "aborted" }, "stopped");
+		endMessage({ ...answerMessage, timestamp: undefined }, "untimed");
+		endMessage({ ...answerMessage, stopReason: "error", errorMessage: "failed" }, "failed");
+		await drain();
+		const reads = entriesCalls().length;
+		jest.advanceTimersByTime(60_000);
+		await drain();
+		expect(useApp.getState().lives.L1.overlay).toEqual([]);
+		expect(entriesCalls()).toHaveLength(reads);
+	}));
+
+test("a stale read cannot block the reconnected reader or settle its reply against the old conversation", () =>
+	withSlowSave(async () => {
+		const round = new AbortController();
+		const fresh = useApp.getState().syncSignal;
+		useApp.setState({ syncSignal: round.signal });
+		const first = refreshEntries("L1");
+		const stale = waiting.shift();
+		round.abort();
+		useApp.setState({ syncSignal: fresh });
+		endMessage(answerMessage);
+		await drain();
+		expect(entriesCalls()).toHaveLength(2);
+		answer = () => ({ entries: [{ ...savedReply, id: "stale" }], leafId: "stale" });
+		stale?.(undefined);
+		await first;
+		expect(ids()).toEqual(["u"]);
+		expect(useApp.getState().lives.L1.overlay.map((o) => o.message)).toEqual([answerMessage]);
+		answer = () => ({ entries: [savedReply], leafId: "a" });
+		jest.advanceTimersByTime(10_000);
+		await drain();
+		expect(ids()).toEqual(["u", "a"]);
+	}));
+
+test("detaching stops the reads; reattaching to the same conversation can still finish a delayed handoff", () =>
+	withSlowSave(async () => {
+		const { view } = useApp.getState();
+		const post = spyOn(socket, "post").mockImplementation(() => {});
+		const attached = spyOn(socket, "request").mockResolvedValue(info);
+		try {
+			useApp.setState({ view: { kind: "new" } });
+			endMessage(answerMessage);
+			await drain();
+			onServer({ t: "frame", liveId: "L1", frame: { type: "session_settled" } });
+			await drain();
+			jest.advanceTimersByTime(10_000);
+			await drain();
+			expect(entriesCalls()).toHaveLength(1);
+			const done = attachLive("L1", true);
+			await drain();
+			await done;
+			expect(ids()).toEqual(["u"]);
+			expect(useApp.getState().lives.L1.overlay.map((o) => o.message)).toEqual([answerMessage]);
+			answer = () => ({ entries: [savedReply], leafId: "a" });
+			jest.advanceTimersByTime(10_000);
+			await drain();
+			expect(ids()).toEqual(["u", "a"]);
+			expect(useApp.getState().lives.L1.overlay).toEqual([]);
+		} finally {
+			onServer({ t: "live_exit", liveId: "L1", code: 0, stderr: "" });
+			useApp.setState({ view });
+			attached.mockRestore();
+			post.mockRestore();
+		}
+	}));
+
+test("reattaching to a different file in the same process leaves no old pending reply or delayed read there", () =>
+	withSlowSave(async () => {
+		endMessage(answerMessage);
+		await drain();
+		const attached = spyOn(socket, "request").mockResolvedValue({
+			...info,
+			sessionFile: "/x/switched.jsonl",
+			sessionId: "switched",
+		});
+		try {
+			answer = () => ({ entries: [entry("new", null)], leafId: "new" });
+			const done = attachLive("L1", true);
+			await drain();
+			await done;
+			const reads = entriesCalls().length;
+			jest.advanceTimersByTime(10_000);
+			await drain();
+			expect(entriesCalls()).toHaveLength(reads);
+			expect(useApp.getState().lives.L1.overlay).toEqual([]);
+			expect(ids()).toEqual(["new"]);
+		} finally {
+			attached.mockRestore();
+		}
+	}));
 
 /** The `retryRecovery` omp wrote on an entry's message, if it did. */
 function recoveryOf(e: SessionEntry | undefined): unknown {
@@ -294,6 +477,27 @@ test("when the server cannot answer for the end, the process is asked for everyt
 	expect(ids()).toEqual(["a"]);
 });
 
+test("a listed file whose replacement cursor is also stale recovers from the process without a cursor", async () => {
+	const file = "/x/replaced.jsonl";
+	useApp.setState({
+		sessions: [row(file)],
+		lives: { L1: { ...initialLive({ ...info, sessionFile: file }), entries: [entry("old", null)] } },
+	});
+	const asked = spyOn(api, "history").mockResolvedValue(endOf(file, [entry("also-old", null)]));
+	rpc.mockImplementation((async (_id: string, command: Record<string, unknown>) => {
+		sent.push(command);
+		if (command.since) throw new ReplyError("replaced", "unknown_since");
+		return { entries: [entry("current", null)], leafId: "current" };
+	}) as typeof socket.rpc);
+	try {
+		await refreshEntries("L1");
+		expect(ids()).toEqual(["current"]);
+		expect(entriesCalls().map((c) => c.since)).toEqual(["old", "also-old", undefined]);
+	} finally {
+		asked.mockRestore();
+	}
+});
+
 test("when omp does not know the entry the page continues from, the page asks for everything", async () => {
 	noteSavedEntries(FILE, [entry("gone", null)]);
 	answer = (c) => {
@@ -415,6 +619,22 @@ test("a page whose connection was lost reads everything omp holds even at the re
 	sent.length = 0;
 	await attach(5);
 	expect(entriesCalls()).toEqual([{ type: "get_entries", since: "a2" }]);
+});
+
+test("reconnecting to a long conversation replays the recent rewrite from a cursor without discarding earlier entries", async () => {
+	const held = Array.from({ length: 450 }, (_, i) => entry(`p${i}`, i ? `p${i - 1}` : null));
+	held.push(entry("u1", "p449"));
+	const before = [...held, failed()];
+	useApp.setState({ lives: { L1: { ...initialLive(at(5)), revision: 5, entries: before, leafId: "a1" } } });
+	ompHolding([...held, failed({ retryRecovery: recovery }), retried()]);
+	await reconnect(5);
+	const [read] = entriesCalls();
+	expect(read.since).toBeString();
+	const shown = useApp.getState().lives.L1.entries;
+	expect(shown[0]).toBe(before[0]);
+	expect(shown.map((e) => e.id)).toEqual([...held.map((e) => e.id), "a1", "a2"]);
+	expect(recoveryOf(shown.at(-2))).toEqual(recovery);
+	expect(useApp.getState().lives.L1.leafId).toBe("a2");
 });
 
 test("the frames of a process keep the page's revision current: what they were stamped with is the revision it has seen", async () => {

@@ -1,9 +1,10 @@
 import type { LiveInfo } from "@shared/protocol.ts";
 import type { RestartMessage, RestartRefusal } from "@shared/restart.ts";
 import { ChevronDown, RotateCcw, TriangleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { useId } from "react";
 import "../i18n/later.ts";
 import { type MessageKey, useT } from "../i18n/index.ts";
+import { useRowToggle } from "./RowState.tsx";
 import { cx, IconButton } from "./ui.tsx";
 
 /**
@@ -29,7 +30,7 @@ const REFUSAL_KEY: Record<RestartRefusal, MessageKey> = {
  */
 export function RestartDivider({ restart, entryId }: { restart: RestartMessage; entryId?: string }) {
 	const t = useT();
-	const [open, setOpen] = useState(false);
+	const [open, toggle] = useRowToggle("restart");
 	const id = useId();
 	const restarted = restart.kind === "restarted";
 	const title = restarted
@@ -61,7 +62,7 @@ export function RestartDivider({ restart, entryId }: { restart: RestartMessage; 
 							aria-expanded={open}
 							aria-controls={id}
 							data-testid="restart-divider-toggle"
-							onClick={() => setOpen(!open)}
+							onClick={toggle}
 						>
 							<ChevronDown size={13} className={cx("transition-transform", open && "rotate-180")} />
 						</IconButton>

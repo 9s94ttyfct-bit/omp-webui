@@ -1,6 +1,7 @@
 import { realpathSync, rmSync } from "node:fs";
 import { type ChatTurn, writeChatSession } from "../support/chat-session.ts";
 import { appReady, ownSession, sessionRow } from "../support/live.ts";
+import { scrollToEntry, settleTranscript, showMore } from "../support/long-history.ts";
 import { expect, type Page, test } from "./fixtures.ts";
 
 /**
@@ -14,8 +15,6 @@ const turns: ChatTurn[] = Array.from({ length: 80 }, (_, i) => ({
 	prompt: `Question ${i}: what does item ${i} do?`,
 	reply: `Item ${i} does thing ${i}. `.repeat(6),
 }));
-
-const prompts = (page: Page) => page.getByTestId("msg-user");
 
 /** The native window onto another Mac has the viewing bridge, not the local app's notification bridge. */
 async function remoteWindow(page: Page) {
@@ -48,16 +47,15 @@ test("Back reopens a conversation with the messages that were shown and the plac
 	try {
 		await page.goto(`/#/s/${encodeURIComponent(file)}`);
 		await appReady(page);
-		await expect(page.locator('[data-entry-id="t79r"]')).toBeVisible();
-		// A window of the latest messages: 30 of them are 15 prompts.
-		await expect(prompts(page)).toHaveCount(15);
+		const view = page.getByTestId("transcript");
+		await expect(page.locator('[data-entry-id="t79r"]')).toBeInViewport();
 
-		// Read further back: two steps of "Show earlier messages", then a message from the middle at a place of its own.
-		await page.getByTestId("show-earlier").click();
-		await page.getByTestId("show-earlier").click();
-		await expect(prompts(page)).toHaveCount(45);
+		// Reveal two pages and read from the middle, outside the initial latest page.
+		await showMore(page, "earlier");
+		await showMore(page, "earlier");
 		const target = page.locator('[data-entry-id="t60p"]');
-		await target.scrollIntoViewIfNeeded();
+		await scrollToEntry(view, "t60p", "later");
+		await settleTranscript(view);
 		await page.getByTestId("transcript").evaluate((view, id) => {
 			const el = view.querySelector(`[data-entry-id="${id}"]`) as HTMLElement;
 			view.scrollTop += el.getBoundingClientRect().top - view.getBoundingClientRect().top - 180;
@@ -72,17 +70,21 @@ test("Back reopens a conversation with the messages that were shown and the plac
 		await expect(page.locator('[data-entry-id="t60p"]')).toHaveCount(0);
 		await page.goBack();
 
-		await expect(target).toBeVisible();
-		await expect(prompts(page)).toHaveCount(45);
-		// The messages fade in again (a 4 px slide for 0.18 s moves their boxes): the place is compared once that is over.
+		await expect(target).toBeInViewport();
+		await settleTranscript(view);
 		await expect.poll(async () => Math.abs((await offsetOf(page, "t60p")) - left)).toBeLessThan(1);
+		// The older page was retained too: no further "Show earlier" press is needed to read its first prompt.
+		await view.evaluate((el) => {
+			el.scrollTop = 0;
+		});
+		await expect(page.locator('[data-entry-id="t35p"]')).toBeInViewport();
 
 		// Forward and then the sidebar: a conversation opened from the list is shown from its end, as it always was.
 		await page.goForward();
 		await expect(page.getByText("Back elsewhere.", { exact: true })).toBeVisible();
 		await sessionRow(page, TITLE).click();
 		await expect(page.locator('[data-entry-id="t79r"]')).toBeInViewport();
-		await expect(prompts(page)).toHaveCount(15);
+		await expect(view).toHaveAttribute("data-following", "true");
 	} finally {
 		rmSync(file, { force: true });
 	}
@@ -141,6 +143,7 @@ test("a remote Mac returns to the earlier page before the network answers, witho
 
 test("a remote Mac can revisit a ninth short chat immediately and validate it without downloading it", async ({
 	page,
+	browserName,
 }) => {
 	await remoteWindow(page);
 	const title = "Mac visit ";
@@ -159,8 +162,12 @@ test("a remote Mac can revisit a ninth short chat immediately and validate it wi
 	}
 	const matches = tailOf(files[0]);
 	const release = Promise.withResolvers<void>();
+	// WebKit reports cache hits as 200 and rejects a fulfilled 304. Check the same
+	// conditional request on the wire there, then let the browser revalidate normally.
+	let wireStatus: number | undefined;
 	await page.route(matches, async (route) => {
 		await release.promise;
+		if (browserName === "webkit") wireStatus = (await route.fetch()).status();
 		await route.continue();
 	});
 	const revalidated = page.waitForResponse((r) => matches(new URL(r.url())));
@@ -171,7 +178,9 @@ test("a remote Mac can revisit a ninth short chat immediately and validate it wi
 	} finally {
 		release.resolve();
 	}
-	expect((await revalidated).status()).toBe(304);
+	const response = await revalidated;
+	expect(wireStatus ?? response.status()).toBe(304);
+	await expect(page.getByText("Answer 0", { exact: true })).toBeVisible();
 });
 
 test("a remote Mac follows new messages at the end and recovers automatically from network loss", async ({ page }) => {
@@ -245,7 +254,7 @@ test("Back to a conversation left at its end opens it at its end, following new 
 		await expect(page.getByText("Back other end.", { exact: true })).toBeVisible();
 		await page.goBack();
 		await expect(page.locator('[data-entry-id="t39r"]')).toBeInViewport();
-		await expect(prompts(page)).toHaveCount(15);
+		await expect(page.getByTestId("transcript")).toHaveAttribute("data-following", "true");
 		// At the end it is followed: the scroll-to-bottom button is not offered.
 		await expect(page.getByRole("button", { name: "Scroll to bottom" })).toHaveCount(0);
 	} finally {
