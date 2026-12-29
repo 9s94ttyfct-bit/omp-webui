@@ -64,6 +64,13 @@ html,
 body {
 	overflow: hidden;
 }
+/* A sideways pull in the touch layout belongs to the drawers, not the browser's history. */
+@media (any-pointer: coarse) and (width < 64rem) {
+	html,
+	body {
+		overscroll-behavior-x: none;
+	}
+}
 @supports (overflow: clip) {
 	#root,
 	.app-shell {

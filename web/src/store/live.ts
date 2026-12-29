@@ -276,6 +276,8 @@ export interface LiveState {
 	statuses: Record<string, string>;
 	widgets: Record<string, string[]>;
 	commands: SlashCommand[];
+	/** Only shown while there is no usable catalog. */
+	commandLoad?: "loading" | "failed";
 	/** What commands printed, each placed after the entry saved last when it came (see `withLiveNotices`); the latest 50. */
 	commandOutput: CommandNote[];
 	btw: Record<string, BtwRecord>;
@@ -950,7 +952,7 @@ export function applyFrame(s: LiveState, f: OmpFrame): LiveState {
 				},
 			};
 		case "available_commands_update":
-			return Array.isArray(f.commands) ? { ...s, commands: f.commands as SlashCommand[] } : s;
+			return Array.isArray(f.commands) ? { ...s, commands: f.commands as SlashCommand[], commandLoad: undefined } : s;
 		case "command_output": {
 			const note: CommandNote = {
 				kind: "command",

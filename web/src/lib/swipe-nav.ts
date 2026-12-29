@@ -2,6 +2,7 @@ import { useApp } from "../store/app.ts";
 import { fullViewOpen } from "./agent-full.ts";
 import { DRAWER_QUERY, PANEL_SHEET_QUERY } from "./media.ts";
 import { chooseSheetTab } from "./panel-panes.ts";
+import { isApple } from "./platform.ts";
 
 /**
  * Sideways swipes on a phone or a narrow window (#swipe): the sidebar and the side panel are pulled out with the finger
@@ -18,7 +19,7 @@ import { chooseSheetTab } from "./panel-panes.ts";
  * block, a table, the tab strip), a text field, a terminal, an editor, a slider, or a part marked `data-no-swipe` (the
  * page the Browser tab shows). Nor while text is selected, another dialog or full screen is up, or a conversation's row is
  * being dragged. The page only says it is a swipe once the finger has gone further sideways than up or down, so scrolling
- * and taps are untouched: nothing is prevented before that.
+ * and taps are untouched, except for the narrow iOS navigation edges described below.
  *
  * The parts that move are found by their `data-swipe` mark, and moved by writing their transform once a frame, so a drag
  * renders nothing in React. The sidebar and the panel are not on the page while closed: `swipeMount` puts the one being
@@ -37,6 +38,8 @@ export const FLICK_PX_MS = 0.4;
 export const SETTLE_MS = 220;
 /** How much of a swipe past the last tab still moves it (it springs back). */
 const EDGE_RESIST = 0.25;
+/** iOS may take an edge swipe for history before the first cancelable move. Reserve only the outer strip. */
+const HISTORY_EDGE = 20;
 
 export type Axis = "x" | "y" | null;
 
@@ -302,6 +305,7 @@ function candidates(target: Element): { right: (() => Drag) | null; left: (() =>
 
 /** Listen for swipes on the whole page; the returned function stops. */
 export function mountSwipeNav(): () => void {
+	const appleTouch = isApple && navigator.maxTouchPoints > 0;
 	let start: { id: number; x: number; y: number; target: Element } | null = null;
 	let axis: Axis = null;
 	let drag: Drag | null = null;
@@ -324,6 +328,17 @@ export function mountSwipeNav(): () => void {
 		if (selection && !selection.isCollapsed) return;
 		if (pageTaken() || leftToTarget(e.target)) return;
 		const t = e.touches[0];
+		// Waiting for axisOf here loses the touch to Safari. Keep controls tappable and let nested scrollers,
+		// selections, editors and dialogs (checked above) own their gestures, even at the edge.
+		if (
+			appleTouch &&
+			e.cancelable &&
+			(t.clientX <= HISTORY_EDGE || t.clientX >= window.innerWidth - HISTORY_EDGE) &&
+			!e.target.closest('button, a, label, summary, [role="button"], [role="tab"], [data-swipe$="-backdrop"]')
+		) {
+			const ways = candidates(e.target);
+			if (t.clientX <= HISTORY_EDGE ? ways?.right : ways?.left) e.preventDefault();
+		}
 		start = { id: t.identifier, x: t.clientX, y: t.clientY, target: e.target };
 		last = { x: t.clientX, t: e.timeStamp };
 		velocity = 0;
@@ -365,7 +380,7 @@ export function mountSwipeNav(): () => void {
 		reset();
 	};
 	const opts = { capture: true, passive: false } as const;
-	document.addEventListener("touchstart", onStart, { capture: true, passive: true });
+	document.addEventListener("touchstart", onStart, { capture: true, passive: !appleTouch });
 	document.addEventListener("touchmove", onMove, opts);
 	document.addEventListener("touchend", onEnd, { capture: true, passive: true });
 	document.addEventListener("touchcancel", onCancel, { capture: true, passive: true });

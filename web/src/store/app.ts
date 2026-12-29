@@ -939,11 +939,19 @@ function readGoal(liveId: string, tries = GOAL_TRIES): Promise<void> {
 		});
 }
 
-function readCommands(liveId: string): Promise<void> {
-	return socket
-		.rpc<{ commands: SlashCommand[] }>(liveId, { type: "get_available_commands" })
-		.then((r) => patchLive(liveId, (s) => ({ ...s, commands: r.commands })))
-		.catch(() => {});
+/** A failed first read leaves an explicit retry in the menu. A catalog pushed during the read is newer. */
+export async function readCommands(liveId: string, user = false): Promise<void> {
+	const previous = useApp.getState().lives[liveId]?.commands;
+	if (!previous?.length) patchLive(liveId, (s) => ({ ...s, commandLoad: "loading" }));
+	const query = { type: "get_available_commands" };
+	try {
+		const { commands } = await (user
+			? socket.act<{ commands: SlashCommand[] }>(liveId, query)
+			: socket.rpc<{ commands: SlashCommand[] }>(liveId, query));
+		patchLive(liveId, (s) => (s.commands === previous ? { ...s, commands, commandLoad: undefined } : s));
+	} catch {
+		patchLive(liveId, (s) => (s.commandLoad === "loading" ? { ...s, commandLoad: "failed" } : s));
+	}
 }
 
 /** The reads of omp's registry of subagents under way, by process: a resume and a Retry now that come together read it once. */

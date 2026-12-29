@@ -90,7 +90,8 @@ export function commandPrefix(text: string, commands: SlashCommand[]): { name: s
  */
 export function slashAt(text: string, caret: number): { start: number; query: string; rest: string } | null {
 	if (caret <= 0 || caret > text.length || (caret < text.length && !/\s/.test(text[caret]))) return null;
-	const m = /(^|\s)\/([A-Za-z][\w.:-]*)?$/.exec(text.slice(0, caret));
+	// Both keyboards can ask for suggestions. Only a pick writes an ASCII slash; sending and chip parsing stay literal.
+	const m = /(^|\s)[/／]([A-Za-z][\w.:-]*)?$/.exec(text.slice(0, caret));
 	if (!m) return null;
 	const start = m.index + m[1].length;
 	if (start === 0) return null;

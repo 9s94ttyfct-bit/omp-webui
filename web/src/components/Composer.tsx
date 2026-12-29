@@ -28,7 +28,7 @@ import { actsOnPick, commandPrefix, loadedCommands, loadedSlash, unknownSlash } 
 import type { UploadScope } from "../lib/upload.ts";
 import { socket } from "../lib/ws.ts";
 import { useApp } from "../store/app.ts";
-import type { SlashCommand } from "../store/live.ts";
+import type { LiveState, SlashCommand } from "../store/live.ts";
 import { type Suggestion, useCompletion } from "./Completion.tsx";
 import type { QueueKind } from "./QueueChip.tsx";
 import { cx, IconButton, Kbd, Tip } from "./ui.tsx";
@@ -119,6 +119,9 @@ function wrapsOntoLines(row: HTMLElement): boolean {
 
 interface Props {
 	commands: SlashCommand[];
+	commandLoad?: LiveState["commandLoad"];
+	/** Only a press, never a slash or Enter, asks a stopped chat to start for its commands. */
+	onLoadCommands?: () => void;
 	/** Working directory for `@file` completions. */
 	cwd?: string;
 	/** Shows what the conversation has loaded; where it is given, `/status`, `/extensions` and `/skills` do that instead of being held back. */
@@ -177,6 +180,8 @@ interface Props {
 
 export function Composer({
 	commands,
+	commandLoad,
+	onLoadCommands,
 	onLoaded,
 	cwd,
 	streaming,
@@ -302,6 +307,9 @@ export function Composer({
 	);
 	const completion = useCompletion(text, caret, offered, cwd, hasChip);
 	const { suggestions, sel, listId } = completion;
+	const loadCommands = !disabled && !offline ? onLoadCommands : undefined;
+	const offerLoad = completion.commandQuery && (commandLoad === "loading" || !!loadCommands);
+	const menuOpen = !notice && (suggestions.length > 0 || offerLoad);
 	// A queued message is edited with omp's own commands only: it goes to omp, and opening a dialog from it makes no sense.
 	const queueSource = useMemo(() => ({ commands, cwd }), [commands, cwd]);
 
@@ -426,7 +434,7 @@ export function Composer({
 		}, 90);
 		return () => clearTimeout(t);
 	}, [text, predictLive]);
-	const ghostRest = suggestions.length ? null : remaining(ghost, text);
+	const ghostRest = menuOpen ? null : remaining(ghost, text);
 	const acceptGhost = (withSpace: boolean): boolean => {
 		const r = accept(ghostRef.current, text, withSpace);
 		if (!r) return false;
@@ -509,6 +517,8 @@ export function Composer({
 	const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		// Enter that confirms an input-method composition is the IME's, whichever order the browser delivers it in.
 		if (ime.imeKey(e)) return;
+		// The software keyboard has no Shift+Return. Return inserts a newline even with a suggestion highlighted.
+		if (softKeyboard && e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) return;
 		// Backspace in front of the arguments turns the command chip back into text, the caret after it.
 		const before = e.currentTarget;
 		if (chip && e.key === "Backspace" && before.selectionStart === 0 && before.selectionEnd === 0) {
@@ -516,7 +526,12 @@ export function Composer({
 			unchip();
 			return;
 		}
-		const menu = completion.menuKey(e);
+		if (menuOpen && !suggestions.length && matches("menuDismiss", e)) {
+			e.preventDefault();
+			completion.dismiss(text);
+			return;
+		}
+		const menu = menuOpen && completion.menuKey(e);
 		if (menu === "handled") return;
 		if (menu) {
 			choose(menu);
@@ -566,9 +581,7 @@ export function Composer({
 				return;
 			}
 		}
-		// A phone's Return key has no Shift+Return beside it: there it makes a new line, and the Send button sends (#370).
-		const returnKey = softKeyboard && e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
-		if ((matches("send", e) && !returnKey) || matches("steer", e)) {
+		if (matches("send", e) || matches("steer", e)) {
 			e.preventDefault();
 			void submit(streaming ? (matches("steer", e) ? "steer" : "followUp") : "normal");
 			return;
@@ -664,10 +677,13 @@ export function Composer({
 					/>
 				</Suspense>
 			) : null}
-			{suggestions.length ? (
+			{menuOpen && box ? (
 				<Suspense fallback={null}>
 					<CompletionMenu
 						completion={completion}
+						anchor={box}
+						commandLoad={offerLoad ? commandLoad : undefined}
+						onLoadCommands={offerLoad ? loadCommands : undefined}
 						onChoose={(s) => {
 							choose(s);
 							ta.current?.focus();
@@ -766,8 +782,8 @@ export function Composer({
 							// A textarea takes no combobox role: as a text box it says it completes from the list it controls,
 							// and which entry of it Tab or Enter would insert, while the keyboard stays here.
 							aria-autocomplete="list"
-							aria-controls={suggestions.length ? listId : undefined}
-							aria-activedescendant={suggestions[sel] ? `${listId}-${sel}` : undefined}
+							aria-controls={menuOpen && suggestions.length ? listId : undefined}
+							aria-activedescendant={menuOpen && suggestions[sel] ? `${listId}-${sel}` : undefined}
 							data-testid="composer"
 							enterKeyHint={softKeyboard ? "enter" : "send"}
 							placeholder={

@@ -87,6 +87,7 @@ import {
 	liveFor,
 	NO_BASH,
 	openLive,
+	readCommands,
 	refreshEntries,
 	refreshState,
 	runBash,
@@ -991,6 +992,8 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 	const savedApproval = useSavedApproval(currentFile, !liveId);
 	/** The controls that need omp can be used: omp runs, or can be started from the conversation's file. */
 	const canAct = Boolean(liveId || currentFile);
+	const retryCommands = liveId && live?.commandLoad === "failed" ? () => readCommands(liveId, true) : undefined;
+	const loadCommands = !liveId && currentFile ? startLive : retryCommands;
 
 	/** Make the process's leaf match what the user is looking at before continuing. */
 	const alignLeaf = useCallback(
@@ -2005,7 +2008,9 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 										ref={composer}
 										history={history}
 										draftKey={currentFile ?? liveIdProp}
-										commands={live?.commands ?? []}
+										commands={liveId && live ? live.commands : NO_COMMANDS}
+										commandLoad={liveId ? live?.commandLoad : busy ? "loading" : undefined}
+										onLoadCommands={loadCommands}
 										onLoaded={openLoaded}
 										cwd={cwd}
 										predictLive={liveId}

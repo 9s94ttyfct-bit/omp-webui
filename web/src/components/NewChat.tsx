@@ -31,7 +31,7 @@ import {
 import { selectMode, useMode } from "../lib/offline.ts";
 import { setPref } from "../lib/prefs.ts";
 import { ReplyError, socket } from "../lib/ws.ts";
-import { closeLive, openLive, refreshState, runBash, useApp } from "../store/app.ts";
+import { closeLive, openLive, readCommands, refreshState, runBash, useApp } from "../store/app.ts";
 import { Composer, type ComposerHandle, type ImageAttachment, NARROW_COMPOSER_PX } from "./Composer.tsx";
 import { ErrorBoundary } from "./ErrorBoundary.tsx";
 import { NewChatFolderMenu } from "./NewChatFolder.tsx";
@@ -782,6 +782,8 @@ export function NewChat({ cwd: openedIn, project }: { cwd?: string; project?: st
 					ref={composer}
 					draftKey="new"
 					commands={live?.commands ?? []}
+					commandLoad={!warmId && cwd && !warmError ? "loading" : live?.commandLoad}
+					onLoadCommands={warmId && live?.commandLoad === "failed" ? () => readCommands(warmId, true) : undefined}
 					cwd={cwd}
 					predictLive={warmId}
 					uploadScope={warmId ? { live: warmId, file: null } : null}

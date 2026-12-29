@@ -126,6 +126,16 @@ test("a command omp runs, once a space follows it, is the chip in front of the m
 	expect(commandPrefix("see /context ", catalog)).toBeNull();
 });
 
+test("a full-width slash offers completion at a word boundary but never turns unpicked text into a command", () => {
+	expect(slashAt("说明 ／rev 文件", 7)).toEqual({ start: 3, query: "rev", rest: "说明 文件" });
+	expect(slashAt("第一行\n／", 5)).toEqual({ start: 4, query: "", rest: "第一行" });
+	expect(slashAt("目录／rev", 6)).toBeNull();
+	expect(slashAt("目录 ／a/b", 7)).toBeNull();
+	expect(commandPrefix("／context arg", catalog)).toBeNull();
+	expect(loadedSlash("／status", catalog)).toBe(false);
+	expect(isCommand("／context", false, catalog)).toBe(false);
+});
+
 test("a /name typed after the start is found up to the caret, and the text around it is what is left", () => {
 	expect(slashAt("review this /sk", 15)).toEqual({ start: 12, query: "sk", rest: "review this" });
 	// A lone slash opens the whole menu; the caret may be in the middle of the text.

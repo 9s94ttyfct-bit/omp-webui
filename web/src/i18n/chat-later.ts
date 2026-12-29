@@ -9,6 +9,9 @@ export const en = {
 	composerMore: "More controls",
 	// The `/` and `@` menu of a message field (loaded the first time it lists something)
 	composerCommands: "Commands",
+	composerCommandsLoad: "Load all commands",
+	composerCommandsLoading: "Loading commands…",
+	composerCommandsRetry: "Retry loading commands",
 	composerFiles: "Files",
 	// The notice of a `/name` omp would not run (loaded when it is shown)
 	slashUnknownTitle: "“/{name}” is not available here",

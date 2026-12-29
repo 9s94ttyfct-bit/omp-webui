@@ -1,3 +1,4 @@
+import { writeChatSession } from "../support/chat-session.ts";
 import { FIXTURE } from "../support/fixtures.ts";
 import { newChatIn } from "../support/new-chat.ts";
 import { expect, type Page, test } from "./fixtures.ts";
@@ -55,6 +56,55 @@ test("a swipe right anywhere pulls the sidebar out, a swipe left pushes it back;
 
 	await swipe(page, [250, 420], [20, 425]);
 	await expect(drawer).toBeHidden();
+});
+
+test("the phone can claim either navigation edge before movement without taking taps or changing history", async ({
+	page,
+}) => {
+	// CDP delivers real touch events but has no iOS browser chrome. Observe cancellation at touchstart, not after a move.
+	await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "iPhone" }));
+	await openConversation(page);
+	const chat = page.url();
+	const starts: boolean[] = [];
+	await page.exposeFunction("recordStart", (claimed: boolean) => starts.push(claimed));
+	await page.evaluate(() =>
+		document.addEventListener("touchstart", (event) => {
+			(window as unknown as { recordStart: (claimed: boolean) => void }).recordStart(event.defaultPrevented);
+		}),
+	);
+	await swipe(page, [3, 420], [265, 421]);
+	await expect(page.getByTestId("sidebar-drawer")).toHaveCSS("transform", "none");
+	await swipe(page, [235, 400], [21, 401]);
+	await expect(page.getByTestId("sidebar-drawer")).toBeHidden();
+	await swipe(page, [387, 420], [90, 420]);
+	await expect(page.getByTestId("right-panel")).toHaveCSS("transform", "none");
+	expect(starts).toEqual([true, false, true]);
+	expect(page.url()).toBe(chat);
+	await page.keyboard.press("Escape");
+	await expect(page.getByTestId("right-panel")).toBeHidden();
+	await page.getByTestId("show-sidebar").tap({ position: { x: 5, y: 10 } });
+	await expect(page.getByTestId("sidebar-drawer")).toBeVisible();
+	expect(starts.at(-1)).toBe(false);
+});
+
+test("wide code blocks and tables scroll instead of opening tools", async ({ page }) => {
+	const code = `\`\`\`ts\nconst text = "${"words ".repeat(60)}";\n\`\`\``;
+	const table = `| ${"long column ".repeat(10)} | Value |\n| --- | --- |\n| One | Two |`;
+	const file = writeChatSession(process.env.OMPW_E2E_AGENT_DIR as string, {
+		n: 0x84,
+		title: "Code gesture",
+		turns: [{ prompt: "Show code and a table", reply: `${code}\n\n${table}` }],
+	});
+	await page.goto(`/#/s/${encodeURIComponent(file)}`);
+	// After syntax highlighting the scrolling box wraps the pre, replacing the initial plain pre.
+	const transcript = page.getByTestId("transcript");
+	for (const block of [transcript.locator(".overflow-x-auto:has(> pre.shiki)"), transcript.locator("table")]) {
+		await expect(block).toBeVisible();
+		const y = await block.evaluate((el) => el.getBoundingClientRect().top + el.clientHeight / 2);
+		await swipe(page, [310, y], [90, y]);
+		await expect.poll(() => block.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+		await expect(page.getByTestId("right-panel")).toBeHidden();
+	}
 });
 
 test("a swipe left pulls the side panel out; inside it a swipe turns the tab, and right on the first tab closes it", async ({
