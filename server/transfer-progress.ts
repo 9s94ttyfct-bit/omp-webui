@@ -20,7 +20,7 @@ export interface Tracker {
 interface Entry {
 	who: string;
 	state: DownloadState;
-	stop: () => void;
+	stop: (() => void) | null;
 	endedAt: number | null;
 	/** Cancelled before its request came (the browser can send it a moment after the page named it): it is stopped as it starts. */
 	early?: true;
@@ -45,7 +45,7 @@ export class DownloadProgress {
 	 * Follow the download `id` of `who`, of `total` bytes (null: not known before it is made, a ZIP); `stop` ends it when
 	 * the page cancels. Null when the page named none, or one that cannot be followed (a bad id, one in use, too many).
 	 */
-	start(id: string | null, who: string, total: number | null, stop: () => void): Tracker | null {
+	start(id: string | null, who: string, total: number | null, stop: (() => void) | null): Tracker | null {
 		if (id === null || !ID.test(id)) return null;
 		this.#prune();
 		const before = this.#entries.get(id);
@@ -57,7 +57,7 @@ export class DownloadProgress {
 		this.#entries.set(id, entry);
 		// Cancelled by the page that named it before it came: stopped once the answer has begun (the stream is set up then).
 		// Another asker's early cancel of this name stops nothing.
-		if (before?.who === who) queueMicrotask(stop);
+		if (stop && before?.who === who) queueMicrotask(stop);
 		return {
 			add: (n) => {
 				entry.state.sent += n;
@@ -94,10 +94,10 @@ export class DownloadProgress {
 			for (const other of this.#entries.values()) if (other.who === who) mine++;
 			if (mine >= PER_ASKER) return false;
 			const state: DownloadState = { id, sent: 0, total: null, state: "aborted" };
-			this.#entries.set(id, { who, state, stop: () => {}, endedAt: this.#now(), early: true });
+			this.#entries.set(id, { who, state, stop: null, endedAt: this.#now(), early: true });
 			return true;
 		}
-		if (e.who !== who || e.endedAt !== null) return false;
+		if (e.who !== who || e.endedAt !== null || !e.stop) return false;
 		e.stop();
 		return true;
 	}

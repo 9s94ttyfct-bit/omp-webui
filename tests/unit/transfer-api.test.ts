@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ERROR_HEADER, TRANSFER_LIMITS } from "../../shared/transfer.ts";
 import { en } from "../../web/src/i18n/files.ts";
 import { registerStrings } from "../../web/src/i18n/index.ts";
+import { type DownloadRow, sampleDownload } from "../../web/src/lib/download-progress.ts";
 import {
 	downloadUrl,
 	failureOf,
@@ -83,6 +84,41 @@ function fake(
 const blob = (size: number) => new Blob([new Uint8Array(size)]);
 const item = (size: number, name = "report.bin", dir = "") => ({ file: blob(size), dir, name, size });
 const signal = () => new AbortController().signal;
+
+test("download speed excludes time in Save As, drops on a stall and recovers without a stale ETA", () => {
+	const start: DownloadRow = {
+		id: "file",
+		key: "chat",
+		name: "report.zip",
+		total: 12_000,
+		sent: 0,
+		source: "mac",
+		state: "running",
+		heard: false,
+		choosing: false,
+		started: 0,
+		moved: 0,
+		sampled: 0,
+		speed: null,
+	};
+	const choosing = sampleDownload(start, { id: "file", state: "choosing", sent: 0 }, 35_000);
+	const first = sampleDownload(choosing, { id: "file", state: "running", sent: 2000 }, 36_000);
+	expect(first.speed).toBe(2000);
+	expect(first.total).toBe(12_000);
+	const burst = sampleDownload(first, { id: "file", state: "running", sent: 6000 }, 37_000);
+	expect(burst.speed).toBeGreaterThan(2000);
+	expect(burst.speed).toBeLessThan(4000);
+	const stalled = sampleDownload(burst, { id: "file", state: "running", sent: 6000 }, 42_000);
+	expect(stalled.speed).toBe(0);
+	const resumed = sampleDownload(stalled, { id: "file", state: "running", sent: 7000 }, 43_000);
+	expect(resumed.speed).toBe(1000);
+	const saving = sampleDownload(resumed, { id: "file", state: "running", sent: 12_000 }, 44_000);
+	expect(saving.state).toBe("running");
+	expect(sampleDownload(saving, { id: "file", state: "failed", sent: 12_000 }, 45_000)).toMatchObject({
+		state: "failed",
+		speed: null,
+	});
+});
 
 describe("addresses", () => {
 	test("a download names the conversation and the path, encoded", () => {

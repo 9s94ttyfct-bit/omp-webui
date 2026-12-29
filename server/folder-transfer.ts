@@ -120,7 +120,7 @@ export class TransferService {
 	/** How the page's download named in `url` (`?progress=<id>`) is followed, for the page to show and cancel. */
 	#follow(url: URL, env: TransferEnv) {
 		const id = url.searchParams.get("progress");
-		return <T extends number | null>(total: T, stop: () => void) => this.progress.start(id, env.who, total, stop);
+		return (total: number | null, stop: (() => void) | null) => this.progress.start(id, env.who, total, stop);
 	}
 
 	/** A file the built-in browser downloaded (`/api/browser/downloads/<id>/file`), sent as a download of a folder is. */

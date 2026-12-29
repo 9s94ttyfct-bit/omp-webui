@@ -11,6 +11,7 @@ import WebKit
 //
 //   pure <dir> [webkit]  everything that is plain values; `dir` is a scratch directory (it holds `vectors.json`, the addresses and names to try, and the saved-list files); `webkit` also has WebKit compile the blocker
 //   client <live> <dead> <hang>  the app's client of the server's routes against the test's stub on port `live`, a port nothing listens on, and a stub that never answers
+//   download <port> <dir>  a real WebKit download to a scratch directory, paused by the server after the first chunk
 //   order <port>         a windowless web view on the test's http server: the order of the delegate's calls for a redirect chain, a page's
 //                        own navigations and a chain that passes the Mac's own address, replayed through the navigator
 //   vectors <0|1> <ports> [blank]  a windowless web view whose page tries 16 ways to reach 127.0.0.1 (one port each, comma separated),
@@ -1338,6 +1339,51 @@ func order(port: String) -> [String: Any] {
 	return report
 }
 
+// MARK: download
+
+/// Follow the same <a download> as a message link. No window, save sheet, or Finder; the test server holds
+/// back the second part until we've read the first part from the receiver, not the server's progress API.
+final class DownloadPage: NSObject, WKNavigationDelegate {
+	let delegate: DownloadSaver
+	init(_ delegate: DownloadSaver) { self.delegate = delegate }
+
+	func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+		decisionHandler(action.shouldPerformDownload ? .download : .allow)
+	}
+	func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+		download.delegate = delegate
+	}
+}
+
+func downloadRun(port: String, directory: URL) -> [String: Any] {
+	let web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+	var downloads = RemoteDownloads()
+	let id = "ab1234567890ab1234567890"
+	let file = directory.appendingPathComponent("chosen-name.zip")
+	var finished = false
+	var failed = ""
+	var stages: [String] = []
+	let page = DownloadPage(DownloadSaver(
+		choose: { _, done in done(file) }, saved: { _ in finished = true }, failed: { _, detail in failed = detail },
+		language: { .en }, report: { download, stage in
+			guard download.webView === web else { return }
+			stages.append(stage.rawValue)
+			downloads.note(download, stage: stage)
+		}))
+	web.navigationDelegate = page
+	return withExtendedLifetime(page) {
+		web.load(URLRequest(url: URL(string: "http://127.0.0.1:\(port)/")!))
+		runLoop(until: { (downloads.read([id]).first?["sent"] as? Int64 ?? 0) > 0 || !failed.isEmpty }, seconds: 12)
+		let first = downloads.read([id])
+		web.evaluateJavaScript("void fetch('/release')", completionHandler: nil)
+		runLoop(until: { finished || !failed.isEmpty }, seconds: 12)
+		return [
+			"stages": stages, "first": first, "last": downloads.read([id]), "other": downloads.read(["another"]),
+			"failed": failed, "size": (try? Data(contentsOf: file).count) ?? -1,
+		]
+	}
+}
+
 // MARK: client
 
 /// The app's client of the server's routes against the test's stubs on loopback (the test records what reaches the live one): every
@@ -1617,6 +1663,13 @@ func windows(directory: URL, portsA: [String], portsB: [String]) -> [String: Any
 	) { result in notifyAnswer = (try? result.get()) as? String ?? "no answer" }
 	runLoop(until: { notifyAnswer != nil }, seconds: 10)
 	out["remoteNotifyRefused"] = notifyAnswer ?? "timed out"
+	var downloadsAnswer: String?
+	window.web.callAsyncJavaScript(
+		"try { await window.webkit.messageHandlers.ompwDownloads.postMessage([]); return 'allowed' } catch (e) { return e.message }",
+		arguments: [:], in: nil, in: .page
+	) { result in downloadsAnswer = (try? result.get()) as? String ?? "no answer" }
+	runLoop(until: { downloadsAnswer != nil }, seconds: 10)
+	out["remoteDownloadsRefused"] = downloadsAnswer ?? "timed out"
 	window.web.evaluateJavaScript(
 		"window.webkit.messageHandlers.ompwView.postMessage({type:'connection',state:'connected'})", completionHandler: nil)
 	spin(0.1)
@@ -1856,6 +1909,9 @@ if mode == "pure" {
 } else if mode == "client" {
 	let ports = CommandLine.arguments[2...4].map { Int($0)! }
 	print(json(clientRun(live: ports[0], dead: ports[1], hang: ports[2])))
+} else if mode == "download" {
+	NSApplication.shared.setActivationPolicy(.prohibited)
+	print(json(downloadRun(port: CommandLine.arguments[2], directory: URL(fileURLWithPath: CommandLine.arguments[3]))))
 } else if mode == "order" {
 	let app = NSApplication.shared
 	app.setActivationPolicy(.prohibited)

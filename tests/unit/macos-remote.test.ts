@@ -1270,6 +1270,65 @@ test.skipIf(!mac)(
 	},
 );
 
+test.skipIf(!windowServer)(
+	"the remote Mac counts actual bytes in a chunked download and only then confirms the selected file was saved",
+	async () => {
+		const id = "ab1234567890ab1234567890";
+		const chunk = 256 * 1024;
+		let pending: ReadableStreamDefaultController<Uint8Array> | undefined;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(req) {
+				switch (new URL(req.url).pathname) {
+					case "/":
+						return new Response(
+							`<a download="report.zip" href="/api/folder/download?progress=${id}">Download</a><script>document.querySelector('a').click()</script>`,
+							{ headers: { "content-type": "text/html" } },
+						);
+					case "/api/folder/download":
+						return new Response(
+							new ReadableStream<Uint8Array>({
+								start(controller) {
+									pending = controller;
+									controller.enqueue(new Uint8Array(chunk));
+								},
+							}),
+							{
+								headers: {
+									"content-disposition": "attachment; filename=report.zip",
+									"content-type": "application/octet-stream",
+								},
+							},
+						);
+					case "/release":
+						pending?.enqueue(new Uint8Array(chunk));
+						pending?.close();
+						return new Response(null);
+					default:
+						return new Response(null, { status: 404 });
+				}
+			},
+		});
+		try {
+			const folder = mkdtempSync(join(dir, "download-"));
+			const out = JSON.parse(await run(["download", String(server.port), folder]));
+			expect(out.failed).toBe("");
+			expect(out.stages).toEqual(["choosing", "running", "ok"]);
+			expect(out.first).toMatchObject([{ id, state: "running" }]);
+			expect(out.first[0].sent).toBeGreaterThan(0);
+			expect(out.first[0].sent).toBeLessThanOrEqual(chunk);
+			expect(out.last).toMatchObject([{ id, state: "ok", sent: chunk * 2 }]);
+			expect(out.size).toBe(chunk * 2);
+			expect(out.other).toEqual([]);
+			expect(JSON.stringify(out)).not.toContain("chosen-name");
+		} finally {
+			server.stop(true);
+		}
+	},
+	40_000,
+);
+
 test.skipIf(!windowServer)("WebKit accepts the blocker", () => {
 	expect(report.compiles).toEqual({ ok: true, error: "none" });
 });
@@ -1383,6 +1442,7 @@ test.skipIf(!windowServer)(
 			expect(w.themeRefused).toBe(true);
 			// Nor by the one that answers: the Settings page of another site cannot read or turn the Mac's notifications.
 			expect(w.remoteNotifyRefused).toBe("refused: Not available to this page.");
+			expect(w.remoteDownloadsRefused).toBe("Not available to this page.");
 			expect(w.remoteNotifyParse).toEqual([true, true, true, true]);
 			expect(w.falseConnectionRefused).toBe(true);
 			expect(w.readyForSync).toBe(2);

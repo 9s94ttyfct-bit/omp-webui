@@ -1446,6 +1446,18 @@ describe("how far a download has got (`?progress`, `progress`, `progress/cancel`
 			e,
 		);
 
+	test("an empty file completes on GET, not on the HEAD before it", async () => {
+		const w = world();
+		write(join(w.proj, "empty.txt"), "");
+		const url = "download?path=empty.txt&progress=dl-empty-0001";
+		await w.call(url, { method: "HEAD" });
+		expect(await progress(w, "dl-empty-0001")).toEqual([]);
+		const r = await w.call(url);
+		expect(r.status).toBe(200);
+		expect(await r.text()).toBe("");
+		expect(await progress(w, "dl-empty-0001")).toEqual([{ id: "dl-empty-0001", state: "ok", sent: 0, total: 0 }]);
+	});
+
 	test("a file's download counts what was sent of its size, says when it ended, and only to who started it", async () => {
 		const w = world();
 		write(join(w.proj, "big.bin"), new Uint8Array(1000));

@@ -150,6 +150,8 @@ export const PREF = {
 	 * pixels; unset is 1280×800 (`DESKTOP_SIZE`, `shared/browser-protocol.ts`). See `parseBrowserSize`.
 	 */
 	browserSize: "ompw.browserSize",
+	/** Hide the built-in browser's console below the page: `on` or `off` (the default). */
+	browserConsoleHidden: "ompw.browserConsoleHidden",
 	/**
 	 * Whether the built-in browser is used at all (v0.18.4): `on` (the default) or `off`. Off, the side panel has no Browser
 	 * tab, no conversation is given its endpoint and omp's own browser tool is turned off (`browser.enabled: false` in each
@@ -179,7 +181,7 @@ export const isPrefKey = (k: unknown): k is PrefKey => (PREF_KEYS as readonly un
 
 /**
  * The keys that belong to the device the page is shown on: its look (theme, palette, language) and its layout (the widths
- * of the sidebar and the side panel, the side panel's panes, the sidebar footer's fold). A phone, or a browser on another
+ * of the sidebar and the side panel, the panes, the footer and browser console folds). A phone, or a browser on another
  * computer, is in another light, another language and on another screen than this computer, and a choice made there must
  * not repaint the pages here (nor the other way round). The server still keeps them, for the pages of this computer
  * alone: those are on one device whatever port they are on (see above). See `pageSnapshot`.
@@ -192,6 +194,7 @@ export const DEVICE_PREF_KEYS: readonly PrefKey[] = [
 	PREF.panelWidth,
 	PREF.panelPanes,
 	PREF.navFolded,
+	PREF.browserConsoleHidden,
 ];
 
 export const isDevicePref = (k: unknown): k is PrefKey => (DEVICE_PREF_KEYS as readonly unknown[]).includes(k);
@@ -296,6 +299,7 @@ const VALID: Partial<Record<PrefKey, (value: string) => boolean>> = {
 	[PREF.animations]: switchValue,
 	[PREF.animationIntensity]: oneOf(ANIMATION_INTENSITIES),
 	[PREF.browserSize]: (v) => parseBrowserSize(v) !== null,
+	[PREF.browserConsoleHidden]: switchValue,
 	[PREF.browser]: switchValue,
 	[PREF.browserAutoUpdate]: switchValue,
 	[PREF.extensionsAutoUpdate]: switchValue,

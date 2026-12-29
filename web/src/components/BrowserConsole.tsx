@@ -1,5 +1,5 @@
 import type { ConsoleEntry, PageInfo } from "@shared/browser-protocol.ts";
-import { Eraser, Send } from "lucide-react";
+import { ChevronDown, Eraser, Send } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { type MessageKey, useT } from "../i18n/index.ts";
 import { insertIntoComposer } from "../lib/composer-bridge.ts";
@@ -31,7 +31,7 @@ export const consoleErrorText = (url: string, text: string): string => `Console 
  * by the server (a conversation never sees another conversation's page's output). An error can be put into the message box
  * for the agent.
  */
-export function BrowserConsole({ page }: { page: PageInfo }) {
+export function BrowserConsole({ page, onHide }: { page: PageInfo; onHide: () => void }) {
 	const t = useT();
 	const toast = useApp((s) => s.toast);
 	const entries = useScreen((s) => s.console[page.targetId] ?? NO_ENTRIES);
@@ -47,8 +47,17 @@ export function BrowserConsole({ page }: { page: PageInfo }) {
 			aria-label={t("browser.consoleLabel")}
 			data-testid="browser-console"
 		>
-			<div className="flex items-center gap-2 px-2 py-1">
-				<span className="flex-1 font-semibold text-muted">{t("browser.consoleLabel")}</span>
+			<div className="flex shrink-0 items-center gap-2 pr-2">
+				<button
+					type="button"
+					className="flex flex-1 items-center gap-1 px-2 py-2 font-semibold text-muted hover:text-fg"
+					aria-label={t("browser.consoleHide")}
+					title={t("browser.consoleHide")}
+					onClick={onHide}
+				>
+					<ChevronDown size={14} aria-hidden />
+					{t("browser.consoleLabel")}
+				</button>
 				<IconButton
 					size="xs"
 					label={t("browser.consoleClear")}

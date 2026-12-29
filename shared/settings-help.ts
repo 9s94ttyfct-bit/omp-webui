@@ -90,6 +90,7 @@ export const PREF_CLASS: Readonly<Record<PrefKey, SettingClass>> = {
 	[PREF.graphStatus]: "normal",
 	[PREF.graphTime]: "normal",
 	[PREF.browserSize]: "normal",
+	[PREF.browserConsoleHidden]: "normal",
 	// Whether conversations have a browser tool at all; the server refuses it to a page that may not manage the browser.
 	[PREF.browser]: "sensitive",
 	// Whether the browser downloads and switches to new versions by itself; the same gate as the browser's switch.

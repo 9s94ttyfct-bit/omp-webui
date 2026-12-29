@@ -248,6 +248,34 @@ test.describe("downloading", () => {
 		// The app is where it was: the preview is still on screen, and the page was not navigated.
 		expect(page.url()).toBe(url);
 		await expect(page.getByTestId("file-preview")).toBeVisible();
+		await page.getByTestId("file-back").click();
+		await openTransfer(page);
+		await expect(page.getByTestId("download-row-state")).toContainText("Ready to share");
+	});
+
+	test("a streaming ZIP with no size shows bytes and speed, never an invented percentage or ETA", async ({ page }) => {
+		let finished = false;
+		await page.route("**/api/folder/progress?**", (route) => {
+			if (finished) return route.continue();
+			const id = new URL(route.request().url()).searchParams.get("ids");
+			return route.fulfill({ json: { downloads: [{ id, state: "running", sent: 8192, total: null }] } });
+		});
+		await openFiles(page);
+		await openTransfer(page);
+		await page.getByTestId("transfer-zip").click();
+		const [download] = await Promise.all([
+			page.waitForEvent("download"),
+			page.getByTestId("transfer-plan-download").click(),
+		]);
+		await download.path();
+		const meter = page.getByTestId("download-row");
+		await expect(meter).toContainText("8.2 KB sent");
+		await expect(meter).toContainText(/KB\/s/);
+		await expect(meter).not.toContainText(/%|left/);
+		await expect(meter.getByRole("progressbar")).toBeVisible();
+		await expect(meter.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+		finished = true;
+		await expect(meter).toContainText("Sent by host");
 	});
 
 	test("a folder is a ZIP: what it holds is said first, hidden things are left out unless asked, and the ZIP has the rest", async ({

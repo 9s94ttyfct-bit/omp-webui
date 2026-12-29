@@ -12,6 +12,7 @@ The **Files** tab of a conversation's side panel shows the folder the conversati
 
 - **Browse**: a tree of the folder, with git marks when it is in a repository, and **Show hidden files** (dotfiles, dependency and build folders are hidden by default). Expanded folders are watched (up to 64 per page) and refresh when files change.
 - **Filter files**: finds files by name (up to 200 matches; a very large folder may be searched only partly).
+- **Remote downloads**: a download started from a message link shows its progress and speed under the conversation title, with an estimated time left when the size is known. The result stays in **Transfer files**. A remote Mac window confirms when the file is saved. An iPhone or iPad Home Screen app tells you when the file is ready to share. In a browser or an older Mac app, **Sent by host** means the host finished sending; check the browser's downloads for the saved file.
 - **Changes**: the files that differ from the last commit (Working tree), or the changes by turn, with a per-file diff.
 - **Preview**: text/code, Markdown and SVG (first 1 MB of text shown), images (up to 25 MB), PDF and Word documents (up to 25 MB); **Open large in the main area**.
 - **Edit**: text files up to 1 MB can be edited and saved (**Edit**, **Save**). If the file changed on disk after it was opened, a save is refused and the editor offers **Reload** or **Overwrite**. Non-UTF-8 files are not rewritten.

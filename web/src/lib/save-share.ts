@@ -2,7 +2,7 @@ import { en } from "../i18n/files.ts";
 import { registerStrings, t } from "../i18n/index.ts";
 import { useApp } from "../store/app.ts";
 import { formatBytes } from "./app-update.ts";
-import { useDownloads } from "./download-progress.ts";
+import { shareCounter, useDownloads } from "./download-progress.ts";
 
 /**
  * Saving a file in an iPhone or iPad Home Screen app (`homeScreenApp` in save.ts): the share sheet, whose *Save to Files*
@@ -21,6 +21,7 @@ export const MAX_SHARE_BYTES = 512 * 1024 * 1024;
 
 /** Fetch the file at `url` (a download the Transfer list follows by its `progress` name) and offer it as `name`. */
 export async function shareDownload(url: string, name: string): Promise<void> {
+	const counter = shareCounter(url);
 	let file: File;
 	try {
 		const res = await fetch(url);
@@ -39,6 +40,7 @@ export async function shareDownload(url: string, name: string): Promise<void> {
 			const { done, value } = await reader.read();
 			if (done) break;
 			size += value.length;
+			if (counter) counter.sent = size;
 			if (size > MAX_SHARE_BYTES) {
 				await reader.cancel().catch(() => {});
 				toast("error", t("files.shareTooLarge", { name, size: formatBytes(MAX_SHARE_BYTES) }));
@@ -47,12 +49,15 @@ export async function shareDownload(url: string, name: string): Promise<void> {
 			chunks.push(value);
 		}
 		file = new File(chunks, name, { type: res.headers.get("content-type") ?? "" });
+		if (counter) counter.state = "ok";
 	} catch (e) {
 		// Stopped from the Transfer list: its row says so already.
 		const id = new URL(url, location.href).searchParams.get("progress");
 		if (id && useDownloads.getState().rows.some((r) => r.id === id && r.state === "aborted")) return;
 		toast("error", t("files.shareFailed", { name, reason: e instanceof Error ? e.message : String(e) }));
 		return;
+	} finally {
+		if (counter?.state === "running") counter.state = "failed";
 	}
 	await shareFile(file, name);
 }

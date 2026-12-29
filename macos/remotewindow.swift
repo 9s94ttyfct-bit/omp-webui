@@ -182,6 +182,56 @@ final class RemoteContentView: NSView {
 	}
 }
 
+// MARK: - Downloads
+
+private let remoteDownloadsHandlerName = "ompwDownloads"
+
+/// WebKit counts bytes received on this Mac, even when a tunnel has already taken the whole file from the server.
+/// Only the window that started the download can ask, by the random `progress` id in its link. Neither the local
+/// filename nor the save location crosses the bridge. Keep the last few results for a backgrounded page.
+struct RemoteDownloads {
+	private struct Entry {
+		let id: String
+		let stage: DownloadSaver.Stage
+		let progress: Progress?
+		let received: Int64
+		let total: Int64
+
+		var ended: Bool { stage != .choosing && stage != .running }
+	}
+	private var entries: [Entry] = []
+
+	mutating func note(_ download: WKDownload, stage: DownloadSaver.Stage) {
+		guard let url = download.originalRequest?.url,
+			url.path == "/api/folder/download" || url.path.hasPrefix("/api/folder/archive/"),
+			let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "progress" })?.value,
+			id.utf8.count == 24, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+		else { return }
+		if let i = entries.firstIndex(where: { $0.id == id }) {
+			// Refusing the destination can itself result in a later cancellation callback.
+			guard !entries[i].ended else { return }
+			entries.remove(at: i)
+		}
+		if entries.count >= 32, let i = entries.firstIndex(where: \.ended) { entries.remove(at: i) }
+		let progress = download.progress
+		entries.append(Entry(
+			id: id, stage: stage, progress: stage == .running ? progress : nil,
+			received: progress.completedUnitCount, total: progress.totalUnitCount))
+	}
+
+	func read(_ ids: [String]) -> [[String: Any]] {
+		ids.prefix(32).compactMap { id in
+			guard let entry = entries.first(where: { $0.id == id }) else { return nil }
+			let received = entry.progress?.completedUnitCount ?? entry.received
+			let total = entry.progress?.totalUnitCount ?? entry.total
+			var item: [String: Any] = ["id": id, "state": entry.stage.rawValue, "sent": max(0, received)]
+			// On a chunked GET, the page has the size from its HEAD. A streaming ZIP has no size at all.
+			if total > 0 { item["total"] = total }
+			return item
+		}
+	}
+}
+
 // MARK: - A window
 
 @available(macOS 14.0, *)
@@ -190,6 +240,7 @@ final class RemoteWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUI
 	let window: NSWindow
 	let web: WKWebView
 	private let content: RemoteContentView
+	var downloads = RemoteDownloads()
 	let isPopOut: Bool
 	/// What the window makes of its page's navigations (see `RemoteNavigator`); `phase` is where it is.
 	private var navigator = RemoteNavigator() {
@@ -669,7 +720,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
 	}
 }
 
-/// The bridge that answers (`ompwRemoteNotify`), wired to the session for the same reason.
+/// The bridges that answer (`ompwRemoteNotify`, `ompwDownloads`), wired to the session for the same reason.
 @available(macOS 14.0, *)
 private final class WeakReplyHandler: NSObject, WKScriptMessageHandlerWithReply {
 	weak var target: RemoteMacSession?
@@ -736,7 +787,11 @@ final class RemoteMacSession: NSObject {
 				alert.informativeText = detail
 				alert.beginSheetModal(for: anchor)
 			}
-		}, language: language)
+		}, language: language,
+		report: { [weak self] download, stage in
+			guard let self, let web = download.webView, remoteIsOwn(download.originalRequest?.url, site: self.site) else { return }
+			self.windows.first(where: { $0.web === web })?.downloads.note(download, stage: stage)
+		})
 
 	/// The window a sheet of this Mac hangs from.
 	var anchorWindow: NSWindow? {
@@ -790,6 +845,8 @@ final class RemoteMacSession: NSObject {
 		configuration.userContentController.add(handler, name: "ompwView")
 		configuration.userContentController.addScriptMessageHandler(
 			WeakReplyHandler(self), contentWorld: .page, name: remoteNotifyHandlerName)
+		configuration.userContentController.addScriptMessageHandler(
+			WeakReplyHandler(self), contentWorld: .page, name: remoteDownloadsHandlerName)
 		configuration.userContentController.addUserScript(
 			WKUserScript(source: AppDelegate.themeScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 		configuration.mediaTypesRequiringUserActionForPlayback = .all
@@ -829,16 +886,20 @@ final class RemoteMacSession: NSObject {
 		}
 	}
 
-	/// A message that is answered, from the same pages only: the Settings page of the Mac's window asks whether notifications of this
-	/// Mac's conversations are on, and turns them on or off, as the Macs menu does (`RemoteMacsController.setNotify`). Nil: refused.
+	/// A message that is answered, from the same pages only: download progress or notification settings. Nil: refused.
 	func received(_ message: WKScriptMessage, reply: @escaping ([String: Any]?) -> Void) {
 		guard let web = message.webView, let window = windows.first(where: { $0.web === web }) else { return reply(nil) }
 		let origin = message.frameInfo.securityOrigin
 		guard
 			isRemotePage(
 				isMainFrame: message.frameInfo.isMainFrame, scheme: origin.protocol, host: origin.host, port: origin.port,
-				site: site, phase: window.phase),
-			let owner, let request = parseRemoteNotifyRequest(message.body)
+				site: site, phase: window.phase)
+		else { return reply(nil) }
+		if message.name == remoteDownloadsHandlerName {
+			guard let ids = message.body as? [String] else { return reply(nil) }
+			return reply(["downloads": window.downloads.read(ids)])
+		}
+		guard message.name == remoteNotifyHandlerName, let owner, let request = parseRemoteNotifyRequest(message.body)
 		else { return reply(nil) }
 		switch request {
 		case .status: owner.notifyState(mac.id, done: reply)
@@ -924,6 +985,8 @@ final class RemoteMacSession: NSObject {
 			controller.removeScriptMessageHandler(forName: "ompwTheme")
 			controller.removeScriptMessageHandler(forName: "ompwWindow")
 			controller.removeScriptMessageHandler(forName: "ompwView")
+			controller.removeScriptMessageHandler(forName: remoteDownloadsHandlerName, contentWorld: .page)
+			controller.removeScriptMessageHandler(forName: remoteNotifyHandlerName, contentWorld: .page)
 			controller.removeAllUserScripts()
 		}
 		configuration = nil

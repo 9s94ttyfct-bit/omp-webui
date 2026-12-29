@@ -12,6 +12,7 @@ import {
 	Plus,
 	RotateCw,
 	SquareCode,
+	SquareTerminal,
 	TriangleAlert,
 	X,
 } from "lucide-react";
@@ -21,7 +22,7 @@ import { registerStrings, useT } from "../i18n/index.ts";
 import { storedBrowserSize } from "../lib/browser-size.ts";
 import { closeBrowserWindow, useBrowserWindowOpen } from "../lib/browser-window.ts";
 import { useWindowFullScreen } from "../lib/fullscreen.ts";
-import { onPrefsChanged } from "../lib/prefs.ts";
+import { onPrefsChanged, setPref } from "../lib/prefs.ts";
 import { hasBrowserBridge, postBrowserBridge } from "../lib/shell-notify.ts";
 import { exitFull, popOutBrowser, showBrowserFull } from "../store/agents.ts";
 import { useApp } from "../store/app.ts";
@@ -67,6 +68,8 @@ function useDesktopSize(): Size {
 	useEffect(() => onPrefsChanged((keys) => keys.includes(PREF.browserSize) && setSize(storedBrowserSize())), []);
 	return size;
 }
+
+const consoleHiddenNow = () => localStorage.getItem(PREF.browserConsoleHidden) === "on";
 
 /** The size of an element's box in CSS pixels, as it changes. */
 function useBoxSize(el: HTMLElement | null): Size | null {
@@ -138,6 +141,16 @@ function BrowserPages({ owner, place }: { owner: string; place: BrowserPlace }) 
 	const unavailable = useScreen((s) => s.unavailable);
 	const bridge = useMemo(hasBrowserBridge, []);
 	const desktop = useDesktopSize();
+	const [consoleHidden, setConsoleHidden] = useState(consoleHiddenNow);
+	const consoleToggle = useRef<HTMLButtonElement>(null);
+	useEffect(
+		() => onPrefsChanged((keys) => keys.includes(PREF.browserConsoleHidden) && setConsoleHidden(consoleHiddenNow())),
+		[],
+	);
+	const toggleConsole = () => {
+		setPref(PREF.browserConsoleHidden, consoleHidden ? "off" : "on");
+		setConsoleHidden(!consoleHidden);
+	};
 	const [selected, setSelected] = useState<string | null>(() => lastShown(owner));
 	/** The pages there were when the person asked for a new one: the first that was not is shown. */
 	const opening = useRef<Set<string> | null>(null);
@@ -339,7 +352,24 @@ function BrowserPages({ owner, place }: { owner: string; place: BrowserPlace }) 
 				) : null}
 				<PlaceButtons place={place} />
 			</div>
-			<SizeSwitch page={current} desktop={desktop} onMode={setMode} />
+			<div className="@container flex items-center gap-1.5 border-b border-border px-2 py-1 text-xs">
+				<SizeSwitch page={current} desktop={desktop} onMode={setMode} />
+				{current ? (
+					<button
+						ref={consoleToggle}
+						type="button"
+						aria-label={t("browser.consoleLabel")}
+						aria-expanded={!consoleHidden}
+						title={t(consoleHidden ? "browser.consoleShow" : "browser.consoleHide")}
+						className="ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg"
+						data-testid="browser-console-toggle"
+						onClick={toggleConsole}
+					>
+						<SquareTerminal size={14} aria-hidden />
+						<span className="hidden @[340px]:inline">{t("browser.consoleLabel")}</span>
+					</button>
+				) : null}
+			</div>
 			{unavailable ? (
 				<p
 					className="flex items-start gap-1.5 border-b border-border px-2.5 py-1.5 text-xs text-warning"
@@ -373,7 +403,15 @@ function BrowserPages({ owner, place }: { owner: string; place: BrowserPlace }) 
 					</div>
 				)}
 			</div>
-			{current ? <BrowserConsole page={current} /> : null}
+			{current && !consoleHidden ? (
+				<BrowserConsole
+					page={current}
+					onHide={() => {
+						toggleConsole();
+						consoleToggle.current?.focus({ preventScroll: true });
+					}}
+				/>
+			) : null}
 			{bridge && !current ? <HideNative /> : null}
 		</div>
 	);
@@ -456,8 +494,8 @@ function SizeSwitch({
 		{ mode: "phone", label: t("browser.sizePhone"), hint: t("browser.sizePhoneHint") },
 	];
 	return (
-		<div className="flex items-center gap-2 border-b border-border px-2 py-1 text-xs">
-			<fieldset className="flex rounded-md border border-border p-0.5" aria-label={t("browser.sizeLabel")}>
+		<>
+			<fieldset className="flex shrink-0 rounded-md border border-border p-0.5" aria-label={t("browser.sizeLabel")}>
 				{modes.map((m) => (
 					<button
 						key={m.mode}
@@ -466,7 +504,7 @@ function SizeSwitch({
 						disabled={!page}
 						title={m.hint}
 						className={cx(
-							"rounded px-2 py-0.5 disabled:opacity-40",
+							"rounded px-1.5 py-0.5 disabled:opacity-40 @[300px]:px-2",
 							page?.mode === m.mode ? "bg-hover font-medium text-fg" : "text-muted hover:text-fg",
 						)}
 						data-testid={`browser-size-${m.mode}`}
@@ -477,11 +515,11 @@ function SizeSwitch({
 				))}
 			</fieldset>
 			{page ? (
-				<span className="text-faint tabular-nums" data-testid="browser-page-size">
+				<span className="truncate text-faint tabular-nums" data-testid="browser-page-size">
 					{page.w}×{page.h}
 				</span>
 			) : null}
-		</div>
+		</>
 	);
 }
 

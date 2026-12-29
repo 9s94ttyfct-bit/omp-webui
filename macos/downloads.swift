@@ -9,6 +9,7 @@ import WebKit
 final class DownloadSaver: NSObject, WKDownloadDelegate {
 	/// Ask where to save `suggestedFilename`; nil when the user declines. Called on the main thread.
 	typealias Choose = (_ suggestedFilename: String, _ done: @escaping (URL?) -> Void) -> Void
+	enum Stage: String { case choosing, running, ok, failed, aborted }
 
 	private struct Saving {
 		let url: URL
@@ -21,23 +22,30 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 	private let failed: (_ title: String, _ detail: String) -> Void
 	/// The language of the alerts' titles: the page's (#232).
 	private let language: () -> ShellLanguage
+	private let report: ((WKDownload, Stage) -> Void)?
 	private var saving: [ObjectIdentifier: Saving] = [:]
 
 	init(
 		choose: @escaping Choose, saved: @escaping (URL) -> Void, failed: @escaping (_ title: String, _ detail: String) -> Void,
-		language: @escaping () -> ShellLanguage
+		language: @escaping () -> ShellLanguage, report: ((WKDownload, Stage) -> Void)? = nil
 	) {
 		self.choose = choose
 		self.saved = saved
 		self.failed = failed
 		self.language = language
+		self.report = report
 	}
 
 	private func words(en: String, zh: String) -> String { language() == .zh ? zh : en }
 
 	func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+		report?(download, .choosing)
 		choose(suggestedFilename) { [weak self] url in
-			guard let self, let url else { return completionHandler(nil) }
+			guard let self else { return completionHandler(nil) }
+			guard let url else {
+				self.report?(download, .aborted)
+				return completionHandler(nil)
+			}
 			let fileManager = FileManager.default
 			var previous: URL?
 			if fileManager.fileExists(atPath: url.path) {
@@ -48,11 +56,13 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 					previous = aside
 				} catch {
 					let name = url.lastPathComponent
+					self.report?(download, .failed)
 					self.failed(self.words(en: "Could not replace “\(name)”", zh: "无法替换“\(name)”"), error.localizedDescription)
 					return completionHandler(nil)
 				}
 			}
 			self.saving[ObjectIdentifier(download)] = Saving(url: url, previous: previous)
+			self.report?(download, .running)
 			completionHandler(url)
 		}
 	}
@@ -60,6 +70,7 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 	func downloadDidFinish(_ download: WKDownload) {
 		guard let saving = saving.removeValue(forKey: ObjectIdentifier(download)) else { return }
 		if let previous = saving.previous { try? FileManager.default.removeItem(at: previous) }
+		report?(download, .ok)
 		saved(saving.url)
 	}
 
@@ -67,6 +78,7 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 		guard let saving = saving.removeValue(forKey: ObjectIdentifier(download)) else {
 			// No destination yet: the user closed the save sheet, which cancels the download. Anything else is news.
 			let cancelled = (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+			report?(download, cancelled ? .aborted : .failed)
 			if !cancelled { failed(words(en: "The download failed", zh: "下载失败"), error.localizedDescription) }
 			return
 		}
@@ -74,6 +86,7 @@ final class DownloadSaver: NSObject, WKDownloadDelegate {
 		// What WebKit began writing is not a file worth keeping; the one that was there before is.
 		try? fileManager.removeItem(at: saving.url)
 		if let previous = saving.previous { try? fileManager.moveItem(at: previous, to: saving.url) }
+		report?(download, .failed)
 		let name = saving.url.lastPathComponent
 		failed(words(en: "Could not save “\(name)”", zh: "无法保存“\(name)”"), error.localizedDescription)
 	}

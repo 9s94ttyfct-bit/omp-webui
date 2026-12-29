@@ -185,6 +185,7 @@ test("a table download saves the original ZIP; pictures preview in place; missin
 	const [download] = await Promise.all([page.waitForEvent("download"), link(page, "Download").click()]);
 	expect(download.suggestedFilename()).toBe("Viewer.zip");
 	expect(readFileSync(await download.path())).toEqual(readFileSync(zip));
+	await expect(page.getByTestId("download-strip")).toHaveCount(0);
 	await link(page, "Gone").click();
 	await expect(page.getByTestId("toast").last()).toContainText("Couldn't download");
 	await page.getByTestId("composer").fill("Keep this draft");

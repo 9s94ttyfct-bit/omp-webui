@@ -36,6 +36,8 @@ export const en = {
 	openSettings: "Settings › Browser",
 	unavailable: "The browser cannot be used now: {reason}",
 	consoleLabel: "Console",
+	consoleHide: "Hide console",
+	consoleShow: "Show console",
 	consoleEmpty: "Nothing logged yet.",
 	consoleClear: "Clear the console",
 	downloads: "Downloads",

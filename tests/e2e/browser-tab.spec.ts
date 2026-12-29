@@ -173,7 +173,7 @@ const RED: [number, number, number] = [255, 0, 0];
 const BLUE: [number, number, number] = [0, 0, 255];
 const GREEN: [number, number, number] = [0, 255, 0];
 
-/** A picture of the page for a person to look at, when `OMPW_BROWSER_SHOTS` names a folder for it (never in CI). */
+/** A picture of the page for a person to look at, when `OMPW_BROWSER_SHOTS` names a folder for it. */
 async function shot(page: Page, name: string): Promise<void> {
 	const dir = process.env.OMPW_BROWSER_SHOTS;
 	if (dir) await page.screenshot({ path: join(dir, `${name}.png`) });
@@ -185,6 +185,7 @@ test("the tab lists the conversation's pages; an address opens one and the frame
 	await openTab(page);
 	await expect(page.getByTestId("browser-empty")).toBeVisible({ timeout: 30_000 });
 	await expect(tabs(page)).toHaveCount(0);
+	await expect(page.getByTestId("browser-console-toggle")).toHaveCount(0);
 
 	await go(page, "/red");
 	await expect(selectedTab(page)).toHaveAttribute("title", `${site}/red`, { timeout: 30_000 });
@@ -266,14 +267,42 @@ test("the console strip lists the page's console error, and Send to agent puts i
 	page,
 }) => {
 	await withPage(page, TITLE_CONSOLE);
+	const toggle = page.getByTestId("browser-console-toggle");
+	const strip = page.getByTestId("browser-console");
+	const frameHeight = () => page.getByTestId("browser-frame").evaluate((el) => el.clientHeight);
+	await expect(toggle).toHaveAccessibleName("Console");
+	await expect(toggle).toHaveAttribute("aria-expanded", "true");
+	const before = await frameHeight();
+	await strip.getByRole("button", { name: "Hide console" }).click();
+	await expect(toggle).toBeFocused();
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	await expect(strip).toBeHidden();
+	await expect.poll(frameHeight).toBeGreaterThan(before);
+
+	// New output does not open the console or get lost while the page has the whole frame.
 	await go(page, "/console");
 	await showing(page, "/console");
+	await expect(strip).toBeHidden();
+	await shot(page, "browser-console-hidden");
+	await toggle.press("Enter");
 	const entry = page.getByTestId("browser-console-entry").filter({ hasText: "boom from page" });
 	await expect(entry).toHaveAttribute("data-level", "error");
 	await entry.getByTestId("browser-console-send").click();
 	await expect(page.getByTestId("composer")).toHaveValue(`Console error on ${site}/console: boom from page `);
 	await expect(page.getByTestId("composer")).toBeFocused();
 	await shot(page, "browser-tab-desktop");
+	await toggle.click();
+	await page.getByTestId("browser-full-enter").click();
+	await expect(page.getByTestId("browser-full")).toBeVisible();
+	await expect(toggle).toHaveAttribute("aria-expanded", "false");
+	await expect(strip).toBeHidden();
+	await toggle.click();
+	await expect(entry).toBeVisible();
+	await page.getByTestId("browser-full-exit").click();
+	await expect(toggle).toHaveAttribute("aria-expanded", "true");
+	await expect(entry).toBeVisible();
+	await page.getByTestId("browser-console-clear").click();
+	await expect(strip).toContainText("Nothing logged yet.");
 });
 
 test("on a phone (iPhone 13) a tap lands on the button of a page laid out at 1280×800", async ({ browser }) => {
@@ -331,8 +360,10 @@ test("from the keyboard: Tab reaches the page, Enter gives it the keys, Ctrl+F6 
 	const keys = page.getByTestId("browser-keys");
 	const hint = page.getByTestId("browser-keys-hint");
 
-	// The page is the tab stop after the size switch, named for what Enter does.
+	// The page is the tab stop after the last toolbar button, named for what Enter does.
 	await page.getByTestId("browser-size-phone").focus();
+	await page.keyboard.press("Tab");
+	await expect(page.getByTestId("browser-console-toggle")).toBeFocused();
 	await page.keyboard.press("Tab");
 	await expect(screen).toBeFocused();
 	await expect(screen).toHaveAccessibleName("Page Keys — press Enter to type into it");
@@ -444,6 +475,16 @@ test("in the Mac app's window the tab places the native view instead of drawing 
 		"error",
 	);
 	await expect(page.getByTestId("browser-screen")).toHaveCount(0);
+	const height = () =>
+		page.getByTestId("browser-frame").evaluate((el) => Math.round(el.getBoundingClientRect().height));
+	const openHeight = await height();
+	const toggle = page.getByTestId("browser-console-toggle");
+	await toggle.click();
+	await expect.poll(height).toBeGreaterThan(openHeight);
+	const nativeHeight = async () => (await posts()).findLast((p) => p.type === "place")?.rect?.h;
+	await expect.poll(nativeHeight).toBe(await height());
+	await toggle.click();
+	await expect.poll(nativeHeight).toBe(openHeight);
 	// Another tab of the pane: the native view is put away.
 	await page.getByTestId("pane-tab-files").click();
 	await expect.poll(async () => (await posts()).at(-1)).toEqual({ type: "hide" });

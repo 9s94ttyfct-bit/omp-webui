@@ -2,7 +2,7 @@ import { type ArchivePlan, TRANSFER_LIMITS } from "@shared/transfer.ts";
 import { CircleAlert, FileArchive, FileUp, FolderUp, X } from "lucide-react";
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useLang, useT } from "../../i18n/index.ts";
-import { cancelDownload, clearDownloads, type DownloadRow, useDownloadRows } from "../../lib/download-progress.ts";
+import { clearDownloads, useDownloadRows } from "../../lib/download-progress.ts";
 import { fmtBytes } from "../../lib/files-rows.ts";
 import type { FolderScope } from "../../lib/folder-api.ts";
 import { downloadArchive, downloadFile, isAbort, planArchive, TransferError } from "../../lib/transfer-api.ts";
@@ -12,6 +12,7 @@ import { describeFailure, leftOutCount, leftOutText } from "../../lib/transfer-w
 import { useApp } from "../../store/app.ts";
 import { keyOf } from "../../store/files.ts";
 import { Button, IconButton, Modal, Spinner } from "../ui.tsx";
+import { DownloadItem } from "./DownloadItem.tsx";
 
 /**
  * Moving files between a page that is not on the computer the server runs on and the folder a conversation works in
@@ -467,10 +468,7 @@ export default function TransferPanel({
 	);
 }
 
-/**
- * The conversation's downloads (`lib/download-progress.ts`): each with how much the server has sent of it, of how much
- * (a ZIP is made as it is sent: only what was sent), and a way to stop one that runs.
- */
+/** The conversation's transfers, including past results no longer shown under the chat header. */
 function Downloads({ scope }: { scope: FolderScope }) {
 	const t = useT();
 	const key = keyOf(scope);
@@ -503,70 +501,6 @@ function Downloads({ scope }: { scope: FolderScope }) {
 				))}
 			</ul>
 		</section>
-	);
-}
-
-function DownloadItem({ row }: { row: DownloadRow }) {
-	const t = useT();
-	const pct = row.total ? Math.min(100, Math.round((100 * row.sent) / row.total)) : null;
-	const amount =
-		row.total === null
-			? t("files.downloadSent", { sent: fmtBytes(row.sent) })
-			: t("files.downloadSentOf", { sent: fmtBytes(row.sent), size: fmtBytes(row.total) });
-	const label = {
-		running: pct === null ? amount : `${pct}% · ${amount}`,
-		ok: t("files.downloadDone"),
-		failed: t("files.downloadFailed"),
-		aborted: t("files.downloadCancelled"),
-		expired: t("files.downloadFailed"),
-	}[row.state];
-	return (
-		<li
-			className="rounded-lg border border-border px-2 py-1.5"
-			data-testid="download-row"
-			data-state={row.state}
-			data-name={row.name}
-		>
-			<div className="flex items-center gap-2">
-				<span className="min-w-0 flex-1 truncate text-xs" title={row.name}>
-					{row.name}
-				</span>
-				<span
-					className={`shrink-0 text-xs tabular-nums ${row.state === "failed" || row.state === "expired" ? "text-danger" : "text-muted"}`}
-					data-testid="download-row-state"
-				>
-					{label}
-				</span>
-				{row.state === "running" ? (
-					<IconButton
-						label={t("files.downloadCancel", { name: row.name })}
-						size="sm"
-						data-testid="download-row-cancel"
-						onClick={() => void cancelDownload(row.id)}
-					>
-						<X size={12} />
-					</IconButton>
-				) : null}
-			</div>
-			{row.state === "running" ? (
-				<div
-					role="progressbar"
-					aria-label={`${t("files.downloadsTitle")}: ${row.name}`}
-					aria-valuemin={0}
-					aria-valuemax={100}
-					aria-valuenow={pct ?? undefined}
-					aria-valuetext={amount}
-					className="mt-1 h-1 overflow-hidden rounded-full bg-hover"
-					data-testid="download-row-bar"
-				>
-					{pct === null ? (
-						<div className="h-full w-1/3 animate-[live-progress_1.2s_ease-in-out_infinite] rounded-full bg-accent motion-reduce:animate-none" />
-					) : (
-						<div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${pct}%` }} />
-					)}
-				</div>
-			) : null}
-		</li>
 	);
 }
 

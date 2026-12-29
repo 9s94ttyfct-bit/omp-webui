@@ -108,6 +108,7 @@ import { CompletionContext } from "./CompletingField.tsx";
 import { Composer, type ComposerDraft, type ComposerHandle, type ImageAttachment, type SendMode } from "./Composer.tsx";
 import { ComposerMore } from "./ComposerMore.tsx";
 import { ErrorBoundary, ErrorScreen } from "./ErrorBoundary.tsx";
+import { DownloadStrip } from "./files/DownloadItem.tsx";
 import { GoalBar, GoalDialog } from "./Goal.tsx";
 import { GuidedGoalBar } from "./GuidedGoal.tsx";
 import { IsolatedBadge } from "./IsolatedBadge.tsx";
@@ -1718,6 +1719,7 @@ export function ChatView({ file, liveId: liveIdProp, initialLeaf, focus, focusAt
 								])}
 							/>
 						)}
+						{meta?.remote || inRemoteShell() ? <DownloadStrip chatKey={chatKey} /> : null}
 						{guardUnavailable ? (
 							<Suspense fallback={null}>
 								<GuardNotice homes={guardHomes} />

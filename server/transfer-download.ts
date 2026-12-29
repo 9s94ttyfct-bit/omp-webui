@@ -184,8 +184,8 @@ export interface DownloadDeps {
 	limits: Limits;
 	now: () => number;
 	hooks?: OpenHooks;
-	/** Follows a download the page named, of `total` bytes, for the page to show; `stop` ends it (`transfer-progress.ts`). */
-	follow?: (total: number, stop: () => void) => Tracker | null;
+	/** Follows a download the page named. An empty file has no stream to stop. */
+	follow?: (total: number, stop: (() => void) | null) => Tracker | null;
 }
 
 /** The download the request asks for (`HEAD` asks the same questions and gets the headers). */
@@ -291,7 +291,11 @@ async function send(
 		if (head || length === 0) {
 			// A HEAD is the page's question before it starts the download: it is told no when the GET would be (#342).
 			if (head && length > 0 && !deps.gate.free(env.who)) throw busy();
-			if (!head) record(deps.log, env, trace, "ok", { size: 0 });
+			if (!head) {
+				// An empty GET has no stream to report its completion. A HEAD is only a preflight.
+				deps.follow?.(0, null)?.end("ok");
+				record(deps.log, env, trace, "ok", { size: 0 });
+			}
 			return new Response(null, { status, headers });
 		}
 		const release = deps.gate.take(env.who);

@@ -31,6 +31,8 @@ export const zh: Record<keyof typeof en, string> = {
 	openSettings: "设置 › 浏览器",
 	unavailable: "浏览器现在无法使用：{reason}",
 	consoleLabel: "控制台",
+	consoleHide: "隐藏控制台",
+	consoleShow: "显示控制台",
 	consoleEmpty: "还没有输出。",
 	consoleClear: "清空控制台",
 	downloads: "下载",

@@ -30,7 +30,7 @@ settings: theme, palette, animations, animation-intensity, reset-layout, device-
 
 | Key | Values | Default | Effect |
 |---|---|---|---|
-| `ompw.devicePrefs` | `on`, `off` | unset (= `on`) | Synced preference. Whether the device preferences below (theme, palette, language, sidebar and side panel widths, panes, `ompw.navFolded`) are kept per device (`on`) or the same on every page (`off`). |
+| `ompw.devicePrefs` | `on`, `off` | unset (= `on`) | Synced preference. Whether theme, palette, language, sidebar and side panel widths, panes, `ompw.navFolded` and `ompw.browserConsoleHidden` are kept per device (`on`) or the same on every page (`off`). |
 | `ompw.theme` | `dark`, `light`, `system` | `dark` | Device preference. Light/dark mode; `system` follows the OS. |
 | `ompw.palette` | `claude`, `chatgpt`, `terminal`, `omp`, `hermes` | `claude` | Device preference. Colour palette of the whole app. |
 | `ompw.animations` | `on`, `off` | unset (= `off`) | Synced preference. Live animations (caret and running-time glow while generating, tool card bar, agent graph particles, completion burst). Off whatever it says while the system asks for reduced motion. |
