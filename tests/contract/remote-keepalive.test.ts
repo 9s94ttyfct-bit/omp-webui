@@ -115,12 +115,17 @@ async function opcodesOver(headers: Record<string, string>, ms: number): Promise
 			upgraded = true;
 			buffered = buffered.subarray(end + 4);
 		}
-		// Server frames are unmasked; the ones of an idle socket are short (hello, ping).
+		// A hello carrying the delivery scope can need an extended length. Wait for the complete
+		// unmasked frame, including any length bytes split across TCP reads, before looking for pings.
 		while (buffered.length >= 2) {
-			const length = (buffered[1] ?? 0) & 0x7f;
-			if (length > 125 || buffered.length < 2 + length) break;
+			const size = (buffered[1] ?? 0) & 0x7f;
+			const header = size === 126 ? 4 : size === 127 ? 10 : 2;
+			if (buffered.length < header) break;
+			const length =
+				size === 126 ? buffered.readUInt16BE(2) : size === 127 ? Number(buffered.readBigUInt64BE(2)) : size;
+			if (buffered.length < header + length) break;
 			opcodes.push((buffered[0] ?? 0) & 0x0f);
-			buffered = buffered.subarray(2 + length);
+			buffered = buffered.subarray(header + length);
 		}
 	});
 	await sleep(ms);

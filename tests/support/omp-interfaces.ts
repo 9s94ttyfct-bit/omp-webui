@@ -332,7 +332,7 @@ export function flagsOfArgv(argv: Argv): string[] {
 
 // ------------------------------------------------------------------ flags
 
-/** `--flag` written as a string in the source (a CSS custom property is not one: those are found in the stylesheets). */
+/** `--flag` strings, excluding CSS properties in stylesheets and inline style calls. */
 export function scanFlags(files: string[] = sourceFiles(), source: (file: string) => string = read): Found[] {
 	const css = new Set<string>();
 	for (const f of new Bun.Glob("web/src/**/*.css").scanSync({ cwd: ROOT }))
@@ -342,6 +342,7 @@ export function scanFlags(files: string[] = sourceFiles(), source: (file: string
 		const src = source(file);
 		for (const m of src.matchAll(/["'`](--[a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?=["'`=\s])/g)) {
 			if (inComment(src, m.index) || css.has(m[1]) || /^--shiki/.test(m[1])) continue;
+			if (src.endsWith("style.setProperty(", m.index) || src.endsWith("style.removeProperty(", m.index)) continue;
 			out.push({ value: m[1], at: `${file}:${lineOf(src, m.index)}` });
 		}
 	}

@@ -113,16 +113,19 @@ describe("the extractors read what omp is asked", () => {
 		]);
 	});
 
-	test("flags: written as strings, not in comments, not the stylesheets' custom properties", () => {
+	test("flags: ignore comments and CSS property access, not an actual argument with the same spelling", () => {
 		const flags = scanFlags(
 			["x.ts"],
 			only(`
 			const args = ["--resume", file, \`--model=\${m}\`];
 			// "--only-in-a-comment"
 			style.setProperty("--accent", color);
+			menu.style.setProperty("--inline-only", height);
+			menu.style.removeProperty("--inline-only");
+			args.push("--inline-only");
 		`),
 		);
-		expect(flags.map((f) => f.value)).toEqual(["--resume", "--model"]);
+		expect(flags.map((f) => f.value)).toEqual(["--resume", "--model", "--inline-only"]);
 	});
 
 	test("the table's choices are spelled out: `omp plugin enable\\|disable` names both commands", () => {
@@ -185,7 +188,6 @@ describe("docs/TECHNICAL.md › How it stays compatible with omp updates names",
 		"--get",
 		"--output",
 		"--sidebar-w",
-		"--vvh",
 		"--index-room",
 		"--env",
 		"--verify",

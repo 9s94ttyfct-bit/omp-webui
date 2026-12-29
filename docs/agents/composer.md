@@ -18,6 +18,8 @@ settings: quick-prompts, drop
 - Word prediction: ghost text from omp's `predict_word`; Tab accepts with a space, → without. If omp's prompt history database lacks its `history` table, Settings shows that prediction is unavailable.
 - A paused conversation's box says *Paused. Press Enter to resume and send, or use Resume*; the *Pause conversation* button freezes the conversation (see session-controls).
 - While the page has lost the server you can type, but Send is disabled until reconnected.
+- If the connection drops after Send, the page checks the original send with the host instead of sending it again. If delivery is uncertain, check the conversation and queue before using **Restore to draft**. The original message and attachments come back ahead of anything typed since. Removing a pending item does not withdraw a message already sent.
+- On a remote connection through Cloudflare Access, attachments upload before the message goes to omp. Cancel during upload to bring back the draft without submitting it.
 
 ### Files: drop, paste, Attach
 
@@ -70,6 +72,7 @@ In a conversation, when the controls do not fit in one row, the preset, model, p
 |---|---|---|---|
 | `/api/files` | GET | token | `@file` completion: `?cwd=<folder>&q=<text>`; paths under that folder (bounded walk: skips hidden, dependency and build folders). A page not on this computer and not signed in through Cloudflare Access is offered no dotfile and no name that looks like a secret, the Files tab's rule (see file-transfer). |
 | `/api/queue-image` | GET | token | `?live=<live id>&id=<image id>`: view an image while its message waits in this conversation's queue. Not cached. |
+| `/api/chat-upload` | POST, DELETE | Cloudflare Access, matching `x-omp-scope` and live conversation | `live` and `send` identify a pending message. POST stages a piece (up to 2 MiB) with `index`, `size`, `mime` and `offset`; DELETE discards the staged data. Neither submits the message nor writes files to the project. |
 | `/api/upload` | POST | token (refused to a page that holds only the access token, neither this computer's nor signed in through Cloudflare Access, unless Settings › Remote access › File transfer is full) | `?live=&file=&name=`, body = file bytes: saves into `<conversation folder>/.omp-webui/uploads/<date>/<name>` and returns the path. Only creates new files. |
 
 ## Limits and caveats
@@ -82,6 +85,6 @@ In a conversation, when the controls do not fit in one row, the preset, model, p
 
 ## Security notes
 
-- `/api/upload` follows the remote file-transfer setting: a tunnel or network page cannot upload unless file transfer is set to full on this computer. Uploads stay inside the conversation's folder; links are not followed.
+- **Insert path** uses `/api/upload`. A network page with only an access token needs full file transfer; this restriction does not apply to the host or a page signed in through Cloudflare Access. Uploads stay inside the conversation's folder; links are not followed.
 - `@` mentions in attached text make omp read the named files with no tool approval; check flagged files before sending.
 - Agents must not change quick prompts, drop choices or the side-question model unless the user asks.
